@@ -237,6 +237,10 @@ export class InstantiationService implements IInstantiationService {
     return (this._parent?.cascadeDepth ?? -1) + 1;
   }
 
+  get cascadeChildren(): ReadonlySet<InstantiationService> {
+    return this._children;
+  }
+
   private _ownerOf(id: ServiceIdentifier<any>): InstantiationService | undefined {
     if (this._services.has(id)) {
       return this;
