@@ -154,6 +154,13 @@ describe('LoadModel', () => {
     expect((await ask(model, [task], 'swarm_member')).status).toBe(200);
     expect((await model.stats()).members[0]).toMatchObject({ rateLimited: 1 });
   });
+
+  it('rejects every question once its process died, so a run can still stop its server', async () => {
+    const model = await start();
+    process.kill(model.pid, 'SIGKILL');
+    await expect(model.stats()).rejects.toThrow('The load model exited');
+    await expect(model.stats()).rejects.toThrow('The load model is gone');
+  });
 });
 
 describe('SwarmClient', () => {

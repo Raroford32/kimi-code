@@ -91,17 +91,22 @@ export class LoadModel {
     await this.command({ type: 'rate-limit', limit });
   }
 
+  private get exited(): boolean {
+    return this.child.exitCode !== null || this.child.signalCode !== null;
+  }
+
   async close(): Promise<void> {
-    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
+    if (this.exited) return;
     const exited = once(this.child, 'exit');
     this.child.disconnect();
     await exited;
   }
 
   private async command(input: CommandInput): Promise<LoadModelStats | null> {
+    if (this.exited || !this.child.connected) throw new TestkitError(`The load model is gone and cannot answer ${input.type}`);
     const id = (this.commands += 1);
     const reply = replyOf(this.child, id, `the load model to answer ${input.type}`);
-    this.child.send({ ...input, id });
+    this.child.send({ ...input, id }, () => undefined);
     const answer = await reply;
     return 'result' in answer ? answer.result : null;
   }
