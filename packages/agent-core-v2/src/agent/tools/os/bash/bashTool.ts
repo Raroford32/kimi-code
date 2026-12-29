@@ -64,7 +64,8 @@ const MAX_RELAY_OUTPUT_BYTES = 16 * 1024 * 1024;
 const MAX_OUTPUT_FILE_BYTES = 5 * 1024 * 1024 * 1024;
 const OUTPUT_FILE_SIZE_CHECK_MS = 5_000;
 
-const WAITING_FOR_FIELD = 'bash.waiting_for';
+// 0 while the command waits, then how long it waited.
+const MEMORY_WAIT_FIELD = 'bash.memory_wait_ms';
 
 const READ_ONLY_PARSE_OPTIONS = { timeoutMs: 500, maxNodes: 10_000 } as const;
 
@@ -263,7 +264,7 @@ export class BashTool implements IBashTool {
           signal,
           onWait: () => {
             waits = true;
-            ctx.set({ status: 'Waiting for memory. The command starts when others have ended.', statusReplace: true, [WAITING_FOR_FIELD]: 'memory' });
+            ctx.set({ status: 'Waiting for memory. The command starts when others have ended.', statusReplace: true, [MEMORY_WAIT_FIELD]: 0 });
           },
         });
         signal.throwIfAborted();
@@ -274,7 +275,7 @@ export class BashTool implements IBashTool {
       }
       if (waits) {
         waitedMs = performance.now() - askedAt;
-        ctx.set({ status: `Waited ${String(Math.max(1, Math.round(waitedMs / MS_PER_SECOND)))} s for memory.`, statusReplace: true, [WAITING_FOR_FIELD]: undefined });
+        ctx.set({ status: `Waited ${String(Math.max(1, Math.round(waitedMs / MS_PER_SECOND)))} s for memory.`, statusReplace: true, [MEMORY_WAIT_FIELD]: Math.ceil(waitedMs) });
       }
     }
     const builder = new ToolOutputAccumulator();

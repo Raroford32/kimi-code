@@ -671,6 +671,7 @@ export default {
   },
   output: {
     waiting: '等待输出…',
+    waitingForMemory: '等待内存',
     empty: '（无输出）',
     unavailable: '无法读取输出',
   },

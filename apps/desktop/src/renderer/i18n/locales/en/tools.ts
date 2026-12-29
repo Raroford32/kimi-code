@@ -672,6 +672,7 @@ export default {
   },
   output: {
     waiting: 'Waiting for output…',
+    waitingForMemory: 'Waiting for memory',
     empty: 'No output',
     unavailable: "Couldn't load output",
   },

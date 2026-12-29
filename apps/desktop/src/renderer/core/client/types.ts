@@ -93,6 +93,7 @@ export interface ToolCall {
   name: string;
   arg: string;
   status: ToolStatus;
+  waitsForMemory?: boolean;
   agentId?: string;
   startedAt?: string;
   timing?: string;

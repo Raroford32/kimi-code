@@ -2029,7 +2029,7 @@ describe('BashTool and the memory of the machine', () => {
       const handler = call({ command: 'pnpm test', timeout: 1 });
       await vi.advanceTimersByTimeAsync(0);
       memory.requests[0]!.onWait();
-      expect(handler.fields()).toMatchObject({ status: 'Waiting for memory. The command starts when others have ended.', statusReplace: true, 'bash.waiting_for': 'memory' });
+      expect(handler.fields()).toMatchObject({ status: 'Waiting for memory. The command starts when others have ended.', statusReplace: true, 'bash.memory_wait_ms': 0 });
       expect(handler.fields()['task']).toBeUndefined();
       await vi.advanceTimersByTimeAsync(90_000);
       expect(exec).not.toHaveBeenCalled();
@@ -2037,8 +2037,7 @@ describe('BashTool and the memory of the machine', () => {
       const response = await handler;
       expect(isToolDetachAck(response)).toBe(false);
       expect(response).toMatchObject({ outcome: { type: 'success' }, durationMs: 0 });
-      expect(handler.fields()).toMatchObject({ status: 'Waited 90 s for memory.' });
-      expect(handler.fields()['bash.waiting_for']).toBeUndefined();
+      expect(handler.fields()).toMatchObject({ status: 'Waited 90 s for memory.', 'bash.memory_wait_ms': 90_000 });
       expect(memory.admitted.started).toHaveBeenCalledWith(123);
       expect(memory.admitted.ended.mock.calls[0]).toEqual([0]);
     } finally {

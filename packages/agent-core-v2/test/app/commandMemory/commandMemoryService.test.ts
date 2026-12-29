@@ -157,22 +157,35 @@ describe('commands that need more memory together than there is', () => {
     expect(machine.kills).toBe(0);
   });
 
+  it('leave room for one that already takes more than others of its kind did, because it is likely to go on growing', async () => {
+    const { run, pass, waited } = open(new Machine(4, 16_000, 2500));
+    void run(small('pnpm test'));
+    void run({ command: 'pnpm build', cpuS: 1, mb: 7000 });
+    await pass(3);
+    void run({ command: 'pnpm test', cpuS: 20, mb: 5000, growS: 10 });
+    await pass(5);
+    void run({ command: 'pnpm build', cpuS: 1, mb: 7000 });
+    await pass(0);
+    expect(waited).toEqual(['pnpm build']);
+  });
+
   it('start fewer at once after the system killed one of them, and more again after each one that ends', async () => {
     const machine = new Machine(4, 16_000, 2500);
-    const { run, pass, kills, running } = open(machine);
-    const servers = Array.from({ length: 8 }, (_, index): Work => ({ command: `serve-${String(index)}`, cpuS: 0.1, mb: 50, neverEnds: true }));
-    for (const server of servers) void run(server);
+    const { run, pass, kills, running, started, waited } = open(machine);
+    const serve = (index: number): Work => ({ command: `serve-${String(index)}`, cpuS: 0.1, mb: 50, neverEnds: true });
+    for (let index = 0; index < 8; index += 1) void run(serve(index));
     await pass(1);
-    expect(running.size).toBe(8);
     machine.kills += 1;
     machine.end(running.get('serve-0')!.pid, 137);
     expect(kills).toEqual([{ command: 'serve-0', usedBytes: 50 * MB, alone: false }]);
-    void run(small('git add 1'));
+    void run(serve(8));
+    machine.end(running.get('serve-1')!.pid, 0);
+    machine.end(running.get('serve-2')!.pid, 0);
     await pass(1);
-    expect(running.has('git add 1')).toBe(false);
-    for (const command of ['serve-1', 'serve-2', 'serve-3', 'serve-4']) machine.end(running.get(command)!.pid, 0);
+    expect([started.length, waited]).toEqual([8, ['serve-8']]);
+    machine.end(running.get('serve-3')!.pid, 0);
     await pass(1);
-    expect(running.size).toBe(3);
+    expect(started.at(-1)).toBe('serve-8');
   });
 });
 
@@ -188,6 +201,21 @@ describe('a command that has to wait', () => {
     expect([started, running.size]).toEqual([['one', 'two'], 1]);
     await pass(3);
     expect(started).toEqual(['one', 'two', 'three']);
+  });
+
+  it('is not overtaken by a later one that needs less', async () => {
+    const { run, pass, started, waited } = open(new Machine(4, 16_000, 2500));
+    const build: Work = { command: 'pnpm build', cpuS: 2, mb: 7000, growS: 1 };
+    void run(build);
+    void run(small());
+    await pass(3);
+    void run(build);
+    void run(build);
+    void run(small());
+    await pass(1);
+    expect([started.slice(2), waited]).toEqual([['pnpm build'], ['pnpm build', 'git add a.ts']]);
+    await pass(2);
+    expect(started.slice(2)).toEqual(['pnpm build', 'pnpm build', 'git add a.ts']);
   });
 
   it('leaves the line as soon as it is stopped, and the next one moves up', async () => {
