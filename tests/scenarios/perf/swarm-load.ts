@@ -1,0 +1,146 @@
+import { execFileSync } from 'node:child_process';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { gzipSync } from 'node:zlib';
+
+import { kimiCliCommand, repoPath } from '@moonshot-ai/testkit/fixtures';
+import { runSwarmLoad, topFunctions, type SwarmLoad, type SwarmLoadResult } from '@moonshot-ai/testkit/load';
+
+const MINUTE = 60_000;
+
+const LOADS: Readonly<Record<string, SwarmLoad>> = {
+  '32': { members: 32 },
+  '127': { members: 127 },
+  '256': { members: 256 },
+  '512': { members: 512 },
+  '1000': { members: 1_000 },
+  rounds: { members: 127, rounds: 10, limitMs: 90 * MINUTE },
+  resume: { members: 127, resumes: 2 },
+  'parent-failure': { members: 127, interruption: { type: 'archive', afterReports: 0.3 } },
+  cancel: { members: 127, interruption: { type: 'cancel', afterReports: 0.3 } },
+  'rate-limit': { members: 127, interruption: { type: 'rate-limit', afterLaunches: 0.5, forMs: 3 * MINUTE }, limitMs: 20 * MINUTE },
+  reconnect: { members: 127, interruption: { type: 'reconnect', afterReports: 0.3, awayMs: 15_000 } },
+  'memory-2g': { members: 127, memoryMiB: 2_048 },
+};
+
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    out: { type: 'string' },
+    entry: { type: 'string' },
+    label: { type: 'string', default: 'current' },
+    env: { type: 'string', multiple: true, default: [] },
+    'cpu-profile': { type: 'boolean', default: false },
+    'heap-snapshot': { type: 'boolean', default: false },
+    compare: { type: 'boolean', default: false },
+  },
+});
+
+if (values.compare) {
+  const [before, after] = positionals;
+  if (before === undefined || after === undefined) throw new Error('--compare needs two result directories');
+  process.stdout.write(`${table(await resultsIn(before), await resultsIn(after))}\n`);
+} else {
+  await measure(positionals.length === 0 ? Object.keys(LOADS) : positionals);
+}
+
+async function measure(names: readonly string[]): Promise<void> {
+  const unknown = names.filter((name) => LOADS[name] === undefined);
+  if (unknown.length > 0) throw new Error(`Unknown load ${unknown.join(', ')}; choose from ${Object.keys(LOADS).join(', ')}`);
+  const out = resolve(values.out ?? repoPath('.tmp', 'swarm-load', values.label));
+  await mkdir(out, { recursive: true });
+  const command = values.entry === undefined ? kimiCliCommand('dist') : { entry: resolve(values.entry) };
+  const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoPath(), encoding: 'utf8' }).trim();
+  for (const name of names) {
+    const { result, series, results, cpuProfile } = await runSwarmLoad({
+      name,
+      load: LOADS[name]!,
+      command,
+      env: { KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS: '1000', ...Object.fromEntries(values.env.map((entry) => [entry.slice(0, entry.indexOf('=')), entry.slice(entry.indexOf('=') + 1)])) },
+      cpuProfile: values['cpu-profile'],
+      heapSnapshots: values['heap-snapshot'] ? { dir: out, atLaunches: LOADS[name]!.members } : undefined,
+      onProgress: (line) => process.stderr.write(`${line}\n`),
+    });
+    await writeFile(join(out, `${name}.json`), `${JSON.stringify({ label: values.label, commit, measuredAt: new Date().toISOString(), ...result }, null, 2)}\n`);
+    await writeFile(join(out, `${name}.series.json.gz`), gzipSync(JSON.stringify({ ...series, results })));
+    if (cpuProfile !== undefined) {
+      await writeFile(join(out, `${name}.cpuprofile.gz`), gzipSync(JSON.stringify(cpuProfile)));
+      await writeFile(join(out, `${name}.functions.json`), `${JSON.stringify(topFunctions(cpuProfile, 60), null, 1)}\n`);
+    }
+    process.stdout.write(`${table(new Map([[name, result]]))}\n`);
+  }
+}
+
+async function resultsIn(directory: string): Promise<ReadonlyMap<string, SwarmLoadResult>> {
+  const files = (await readdir(directory)).filter((file) => file.endsWith('.json') && !file.endsWith('.functions.json'));
+  const results = await Promise.all(files.map(async (file) => JSON.parse(await readFile(join(directory, file), 'utf8')) as SwarmLoadResult));
+  return new Map(results.map((result) => [result.name, result]));
+}
+
+function table(before: ReadonlyMap<string, SwarmLoadResult>, after?: ReadonlyMap<string, SwarmLoadResult>): string {
+  const names = [...new Set([...Object.keys(LOADS), ...before.keys(), ...(after?.keys() ?? [])])].filter((name) => before.has(name) || after?.has(name) === true);
+  return names
+    .map((name) => {
+      const left = before.get(name);
+      const right = after?.get(name);
+      const rows = METRICS.map(([label, read]) => [label, left === undefined ? '-' : shown(read(left)), ...(after === undefined ? [] : [right === undefined ? '-' : shown(read(right))])]);
+      const widths = [0, 1, 2].map((column) => Math.max(0, ...rows.map((row) => row[column]?.length ?? 0)));
+      return [`== ${name}`, ...rows.map((row) => row.map((cell, column) => cell.padEnd(widths[column]!)).join('  ').trimEnd())].join('\n');
+    })
+    .join('\n\n');
+}
+
+type Shown = string | number | undefined;
+
+const last = (result: SwarmLoadResult) => result.rounds.at(-1);
+
+const METRICS: readonly (readonly [string, (result: SwarmLoadResult) => Shown])[] = [
+  ['ending', (result) => result.ending],
+  ['total s', (result) => result.totalMs / 1_000],
+  ['health idle p50 ms', (result) => result.health.idle.p50],
+  ['health p50 ms', (result) => result.health.load.p50],
+  ['health p95 ms', (result) => result.health.load.p95],
+  ['health p99 ms', (result) => result.health.load.p99],
+  ['health max ms', (result) => result.health.load.max],
+  ['health over 800 ms', (result) => `${result.health.load.timeouts} of ${result.health.load.probes}`],
+  ['health failed', (result) => result.health.load.failures],
+  ['RSS start MiB', (result) => result.memory.rssStartMiB],
+  ['RSS peak MiB', (result) => result.memory.rssPeakMiB],
+  ['heap start MiB', (result) => result.memory.heapStartMiB],
+  ['heap peak MiB', (result) => result.memory.heapPeakMiB],
+  ['heap after collection MiB', (result) => result.memory.heapAfterCollectionMiB],
+  ['heap limit MiB', (result) => result.memory.heapLimitMiB],
+  ['CPU process %', (result) => result.cpu.processPct],
+  ['CPU main thread %', (result) => result.cpu.mainThreadPct],
+  ['CPU main thread peak %', (result) => result.cpu.mainThreadPeakPct],
+  ['open files peak', (result) => result.openFiles.peak],
+  ['open files end', (result) => result.openFiles.end],
+  ['child processes peak', (result) => result.processes.peak],
+  ['left after shutdown', (result) => result.processes.leftAfterShutdown.length],
+  ['first launch s', (result) => (result.rounds[0]?.firstLaunchMs ?? 0) / 1_000],
+  ['last launch s', (result) => (last(result)?.lastLaunchMs ?? 0) / 1_000],
+  ['completions per minute', (result) => last(result)?.completionsPerMinute],
+  ['peak active members', (result) => Math.max(0, ...result.rounds.map((round) => round.peakActive))],
+  ['reported (last round)', (result) => counted(result, (account) => account.model.reported)],
+  ['parent sees rows', (result) => counted(result, (account) => account.result?.rows ?? 0)],
+  ['parent sees whole reports', (result) => counted(result, (account) => account.result?.wholeReports ?? 0)],
+  ['page rows', (result) => counted(result, (account) => account.page.rows)],
+  ['page rows still running', (result) => last(result)?.account.page.running],
+  ['task frames: suspensions', (result) => last(result)?.account.frames.suspensions],
+  ['progress updates', (result) => last(result)?.account.progress.updates],
+  ['page frame lag p99 ms', (result) => result.clients.page.lagMs.p99],
+  ['page received MiB', (result) => result.clients.page.receivedMiB],
+  ['slow client received MiB', (result) => result.clients.slow.receivedMiB],
+  ['slow client lag max ms', (result) => result.clients.slow.lagMs.max],
+];
+
+function counted(result: SwarmLoadResult, read: (account: NonNullable<ReturnType<typeof last>>['account']) => number): string {
+  const account = last(result)?.account;
+  return account === undefined ? '-' : `${read(account)} of ${account.members}`;
+}
+
+function shown(value: Shown): string {
+  if (value === undefined) return '-';
+  return typeof value === 'number' ? String(Math.round(value * 10) / 10) : value;
+}

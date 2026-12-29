@@ -36,8 +36,8 @@ const LISTENING = '0A';
 
 export class ProcessSampler {
   readonly samples: ProcessSample[] = [];
+  readonly pid: number;
   private readonly seen = new Map<string, TrackedProcess>();
-  private readonly pid: number;
   private machine = machineTicks();
   private timer: NodeJS.Timeout | undefined;
   private endedAt: number | undefined;

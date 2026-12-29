@@ -13,6 +13,7 @@ export { cgroupCommand, memoryCgroup, type MemoryCgroup } from '#/load/memory-cg
 export { listeningProcess, processesWithEnvironment, ProcessSampler, type ProcessSample, type TrackedProcess } from '#/load/process-sampler';
 export { SlowLink } from '#/load/slow-link';
 export { SwarmClient, type Disconnection, type SwarmCall, type TaskFrame, type TaskList } from '#/load/swarm-client';
+export { runSwarmLoad, type SwarmInterruption, type SwarmLoad, type SwarmLoadOptions, type SwarmLoadResult, type SwarmLoadRun, type SwarmRound } from '#/load/swarm-load';
 export { swarmAccount, swarmRows, type SwarmAccount, type SwarmResultRow } from '#/load/swarm-account';
 export {
   LOAD_COMMAND_SCRIPT,

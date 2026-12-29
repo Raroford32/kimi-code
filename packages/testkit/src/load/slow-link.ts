@@ -49,8 +49,7 @@ function trickle(source: Socket, target: Socket, bytesPerSecond: number): void {
   const share = Math.max(1, Math.floor((bytesPerSecond * REFILL_MS) / 1_000));
   source.pause();
   const timer = setInterval(() => {
-    const available = source.readableLength;
-    const data = (source.read(Math.min(share, available === 0 ? share : available)) ?? source.read()) as Buffer | null;
+    const data = source.read(Math.min(share, source.readableLength)) as Buffer | null;
     if (data !== null) target.write(data);
   }, REFILL_MS);
   source.once('close', () => clearInterval(timer));

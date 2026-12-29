@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 
 import type { LoadModelMember } from '#/load/model';
-import type { TaskFrame } from '#/load/swarm-client';
+import type { SwarmCall, TaskFrame } from '#/load/swarm-client';
 import { memberItem, reportOf, type SwarmPlan } from '#/load/swarm-script';
 
 export interface SwarmResultRow {
@@ -40,7 +40,8 @@ export interface SwarmAccount {
     readonly lowestIndex?: number;
     readonly highestIndex?: number;
   };
-  readonly page: { readonly rows: number; readonly running: number; readonly outcomes: Readonly<Record<string, number>> };
+  readonly page: { readonly rows: number; readonly running: number; readonly outcomes: Readonly<Record<string, number>>; readonly callOutcome?: string; readonly sameResult?: boolean };
+  readonly progress: { readonly updates: number; readonly busiestSecond: number; readonly inconsistent: number; readonly last?: Readonly<Record<string, unknown>> };
 }
 
 export interface SwarmEvidence {
@@ -48,6 +49,7 @@ export interface SwarmEvidence {
   readonly reportChars: number;
   readonly members: readonly LoadModelMember[];
   readonly result?: string;
+  readonly call?: SwarmCall;
   readonly tasks: readonly TaskFrame[];
   readonly rows: readonly TaskFrame[];
 }
@@ -71,7 +73,7 @@ export function swarmRows(text: string): readonly SwarmResultRow[] {
   });
 }
 
-export function swarmAccount({ plan, reportChars, members, result, tasks, rows }: SwarmEvidence): SwarmAccount {
+export function swarmAccount({ plan, reportChars, members, result, call, tasks, rows }: SwarmEvidence): SwarmAccount {
   const items = Array.from({ length: plan.members }, (_, index) => memberItem(plan.round, index + 1));
   const ran = members.filter((member) => member.pass === plan.pass && items.includes(member.item));
   const started = new Map<string, TaskFrame>();
@@ -117,7 +119,22 @@ export function swarmAccount({ plan, reportChars, members, result, tasks, rows }
       rows: rows.length,
       running: rows.filter((row) => row.status === 'running').length,
       outcomes: countBy(rows.filter((row) => row.status === 'ended'), (row) => row.outcome ?? 'none'),
+      callOutcome: call?.outcome,
+      sameResult: call?.output === undefined || result === undefined ? undefined : call.output === result,
     },
+    progress: progressAccount(call),
+  };
+}
+
+const PROGRESS_COUNTS = ['queued', 'running', 'suspended', 'completed', 'failed', 'aborted'] as const;
+
+function progressAccount(call: SwarmCall | undefined): SwarmAccount['progress'] {
+  const updates = call?.progress ?? [];
+  return {
+    updates: updates.length,
+    busiestSecond: Math.max(0, ...Object.values(countBy(updates, ({ at }) => String(Math.floor(at / 1_000))))),
+    inconsistent: updates.filter(({ value }) => value['total'] !== PROGRESS_COUNTS.reduce((total, name) => total + Number(value[name]), 0)).length,
+    last: updates.at(-1)?.value,
   };
 }
 

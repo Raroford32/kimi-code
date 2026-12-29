@@ -77,6 +77,11 @@ export class ProcessInspector {
     return { usedMiB: usage.usedSize / MIB, totalMiB: usage.totalSize / MIB, externalMiB: ((usage.backingStorageSize ?? 0) + (usage.embedderHeapUsedSize ?? 0)) / MIB };
   }
 
+  async heapLimitMiB(): Promise<number> {
+    const { result } = await this.command<{ result: { value: number } }>('Runtime.evaluate', { expression: "process.getBuiltinModule('v8').getHeapStatistics().heap_size_limit", returnByValue: true });
+    return result.value / MIB;
+  }
+
   async collectGarbage(): Promise<void> {
     await this.command('HeapProfiler.collectGarbage');
   }
