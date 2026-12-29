@@ -2,11 +2,13 @@ import { IAgentToolPolicyService } from '#/agent/toolPolicy/toolPolicy';
 import { AgentToolPolicyService } from '#/agent/toolPolicy/toolPolicyService';
 import { ISessionSnapshotService } from '#/session/sessionSnapshot/sessionSnapshot';
 import { SessionSnapshotService } from '#/session/sessionSnapshot/sessionSnapshotService';
-import { ScopeActivation, type IAgentScopeHandle, type ScopedServiceAdder } from '#/_base/di/scope';
+import { ScopeActivation, type IAgentScopeHandle, type ISessionScopeHandle, type ScopedServiceAdder } from '#/_base/di/scope';
 import { IAgentEnvironmentBindingService } from '#/agent/environmentBinding/environmentBinding';
 import { IAgentMcpService } from '#/features/mcp/agent/mcp';
 import { IAgentToolActivationService } from '#/agent/toolActivation/toolActivation';
 import { IEventBus, ISessionEventBus } from '#/app/event/eventBus';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+
 import { createControlledPromise } from '@antfu/utils';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
@@ -80,6 +82,7 @@ import { IProjectTrust } from '#/project/projectTrust/projectTrust';
 import { IAgentLifecycleService } from '#/session/agentLifecycle/agentLifecycle';
 import { AgentLifecycleService } from '#/session/agentLifecycle/agentLifecycleService';
 import { createAgentAwaitingClose } from '#/session/agentLifecycle/createAwaitingClose';
+import { getOrRestoreAgent } from '#/session/agentLifecycle/getOrRestoreAgent';
 import { ISessionMcpHandle } from '#/features/mcp/session/sessionMcpHandle';
 import { ISessionPermissionModeCoordinator } from '#/session/permissionMode/sessionPermissionModeCoordinator';
 import { SessionPermissionModeCoordinator } from '#/session/permissionMode/sessionPermissionModeCoordinatorService';
@@ -115,6 +118,7 @@ import { EventDispatcherService } from '#/state/eventDispatcherService';
 import { stubToolExecutorEvents } from '../../../agent/toolExecutor/stubs';
 import { ScopedAppendLogStore } from '../../../session/scopedAppendLogStore';
 import { AGENT_WIRE_RECORD_KEY } from '#/wire/record';
+import { IWireService } from '#/wire/wire';
 
 import { AgentEnvironmentService, IAgentEnvironmentService, IAgentEnvironmentOverlay } from '#/agent/environmentBinding/agentEnvironment';
 import { AgentEnvironmentBindingService } from '#/agent/environmentBinding/environmentBindingService';
@@ -703,6 +707,41 @@ describe('SessionSubagentScopeCacheService', () => {
     expect(svc.handleOf('agent-1')).toBeDefined();
   });
 
+  it('subagents that a request loaded again go back under the cache once the request had time to use them', async () => {
+    cacheService('1');
+    const agentIds = ['agent-1', 'agent-2', 'agent-3', 'agent-4'];
+    ix.stub(ISessionMetadata, {
+      read: () => Promise.resolve({
+        id: 'sess_test',
+        createdAt: 0,
+        updatedAt: 0,
+        archived: false,
+        agents: Object.fromEntries(agentIds.map((agentId) => [agentId, { type: 'sub' as const }])),
+      }),
+    });
+    const svc = ix.get(IAgentLifecycleService);
+    const loaded = (): string[] => svc.list().map(({ agentId }) => agentId);
+    for (const agentId of agentIds) await svc.create({ agentId });
+    for (const agentId of agentIds) completed(agentId);
+    await vi.waitFor(() => {
+      expect(loaded()).toEqual(['agent-4']);
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const session = { id: 'sess_test', kind: LifecycleScope.Session, accessor: ix, dispose: () => {} } as ISessionScopeHandle;
+      for (const agentId of agentIds) expect(await getOrRestoreAgent(session, agentId)).toBe(svc.handleOf(agentId));
+      expect(loaded().toSorted()).toEqual(agentIds);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(loaded()).toHaveLength(1);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('rebuild waits out an in-flight eviction remove and recreates the scope', async () => {
     vi.stubEnv(SUBAGENT_SCOPE_EVICT_TIMEOUT_ENV, '50');
     cacheService('1');
@@ -903,6 +942,7 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
     agentId: string,
     snapshot: () => LoopSnapshot,
     flush: () => Promise<void> = async () => {},
+    wire?: Partial<IWireService>,
   ): IAgentScopeHandle {
     return {
       id: agentId,
@@ -917,20 +957,43 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
               ? ({ _serviceBrand: undefined, list: () => [] } as unknown as IAgentTaskService)
               : serviceId === IEventDispatcher
                 ? ({ _serviceBrand: undefined, flush } as unknown as IEventDispatcher)
-                : undefined,
+                : serviceId === IWireService
+                  ? (wire as IWireService | undefined)
+                  : undefined,
       } as IAgentScopeHandle['accessor'],
       dispose: () => {},
     };
   }
 
+  const idleLoop = (): LoopSnapshot => ({
+    state: 'idle',
+    queue: [],
+    notificationCount: 0,
+    paused: false,
+    hasPendingRequests: false,
+  });
+
   function idleHandle(agentId: string): IAgentScopeHandle {
-    return loopHandle(agentId, () => ({
-      state: 'idle',
-      queue: [],
-      notificationCount: 0,
-      paused: false,
-      hasPendingRequests: false,
-    }));
+    return loopHandle(agentId, idleLoop);
+  }
+
+  function finish(...agentIds: string[]): void {
+    for (const agentId of agentIds) {
+      bus.publish(new SubagentCompleted({ subagentId: agentId, resultSummary: 'done' }));
+    }
+  }
+
+  function finishIdle(count: number, journalBytes = 0): string[] {
+    const agentIds = Array.from({ length: count }, (_, index) => `agent-${String(index)}`);
+    for (const agentId of agentIds) {
+      handles.set(agentId, loopHandle(agentId, idleLoop, undefined, { journalBytes: () => journalBytes }));
+    }
+    finish(...agentIds);
+    return agentIds;
+  }
+
+  async function evictionsSettled(): Promise<void> {
+    for (let turn = 0; turn < 20; turn += 1) await yieldToEventLoop();
   }
 
   it('skips a running subagent without letting it jam the eviction queue', async () => {
@@ -1197,5 +1260,209 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
     expect(removeAgent.mock.calls[1]![0]).toMatchObject({ agentId: 'agent-1' });
     expect(flush).toHaveBeenCalledTimes(2);
     expect(handles.has('agent-3')).toBe(true);
+  });
+
+  it('one subagent that cannot save its journal does not keep the other finished ones in memory', async () => {
+    startCache({ [SUBAGENT_SCOPE_CACHE_SIZE_ENV]: '32' });
+    const saved = createControlledPromise<void>();
+    const agentIds = Array.from({ length: 127 }, (_, index) => `agent-${String(index)}`);
+    for (const agentId of agentIds) {
+      handles.set(agentId, agentId === 'agent-0' ? loopHandle(agentId, idleLoop, () => saved) : idleHandle(agentId));
+    }
+
+    finish(...agentIds);
+    await vi.waitFor(() => {
+      expect(handles.size).toBe(33);
+    });
+    expect(handles.has('agent-0')).toBe(true);
+
+    saved.resolve();
+    await vi.waitFor(() => {
+      expect(handles.has('agent-0')).toBe(false);
+    });
+    expect([...handles.keys()]).toEqual(agentIds.slice(-32));
+  });
+
+  it('evicts another subagent in place of one that keeps saving, and keeps the slow one once there is room', async () => {
+    startCache({ [SUBAGENT_SCOPE_CACHE_SIZE_ENV]: '2', [SUBAGENT_SCOPE_EVICT_TIMEOUT_ENV]: '25' });
+    const saved = createControlledPromise<void>();
+    handles.set('slow', loopHandle('slow', idleLoop, () => saved));
+    for (const agentId of ['agent-1', 'agent-2']) handles.set(agentId, idleHandle(agentId));
+
+    finish('slow', 'agent-1', 'agent-2');
+    await vi.waitFor(() => {
+      expect([...handles.keys()]).toEqual(['slow', 'agent-2']);
+    });
+
+    saved.resolve();
+    await evictionsSettled();
+    expect([...handles.keys()]).toEqual(['slow', 'agent-2']);
+  });
+
+  it('keeps a subagent whose records are still unsaved after the flush, and evicts it once they are saved', async () => {
+    startCache();
+    let unsaved = 3;
+    handles.set('agent-1', loopHandle('agent-1', idleLoop, undefined, { unsavedRecords: () => unsaved }));
+    for (const agentId of ['agent-2', 'agent-3']) handles.set(agentId, idleHandle(agentId));
+
+    finish('agent-1', 'agent-2');
+    await vi.waitFor(() => {
+      expect([...handles.keys()]).toEqual(['agent-1', 'agent-3']);
+    });
+
+    unsaved = 0;
+    finish('agent-3');
+    await vi.waitFor(() => {
+      expect([...handles.keys()]).toEqual(['agent-3']);
+    });
+  });
+
+  it('keeps a subagent that is resumed while its journal is being saved', async () => {
+    startCache();
+    const saved = createControlledPromise<void>();
+    const flush = vi.fn(() => saved);
+    handles.set('agent-1', loopHandle('agent-1', idleLoop, flush));
+    handles.set('agent-2', idleHandle('agent-2'));
+    finish('agent-1', 'agent-2');
+    await vi.waitFor(() => {
+      expect(flush).toHaveBeenCalledOnce();
+    });
+
+    bus.publish(new SubagentStarted({ subagentId: 'agent-1' }));
+    saved.resolve();
+    await evictionsSettled();
+
+    expect([...handles.keys()]).toEqual(['agent-1', 'agent-2']);
+  });
+
+  it('does not remove an agent that was loaded again under the same ID while the old one was being saved', async () => {
+    startCache();
+    const saved = createControlledPromise<void>();
+    const flush = vi.fn(() => saved);
+    handles.set('agent-1', loopHandle('agent-1', idleLoop, flush));
+    handles.set('agent-2', idleHandle('agent-2'));
+    finish('agent-1', 'agent-2');
+    await vi.waitFor(() => {
+      expect(flush).toHaveBeenCalledOnce();
+    });
+
+    const reloaded = idleHandle('agent-1');
+    handles.set('agent-1', reloaded);
+    saved.resolve();
+    await evictionsSettled();
+
+    expect(handles.get('agent-1')).toBe(reloaded);
+  });
+
+  it('keeps a subagent that a client is showing until the last client stops showing it', async () => {
+    startCache();
+    const cache = ix.get(ISessionSubagentScopeCacheService);
+    for (const agentId of ['shown', 'agent-1', 'agent-2']) handles.set(agentId, idleHandle(agentId));
+    const [first, second] = [cache.hold('shown'), cache.hold('shown')];
+
+    finish('shown', 'agent-1', 'agent-2');
+    await vi.waitFor(() => {
+      expect([...handles.keys()]).toEqual(['shown', 'agent-2']);
+    });
+
+    first.dispose();
+    first.dispose();
+    await evictionsSettled();
+    expect(handles.has('shown')).toBe(true);
+
+    second.dispose();
+    await vi.waitFor(() => {
+      expect([...handles.keys()]).toEqual(['shown']);
+    });
+  });
+
+  it('starts one eviction per turn of the event loop', async () => {
+    startCache();
+    finishIdle(41);
+
+    const evictedPerTurn: number[] = [];
+    for (let before = 0; removeAgent.mock.calls.length < 40; before = removeAgent.mock.calls.length) {
+      await yieldToEventLoop();
+      evictedPerTurn.push(removeAgent.mock.calls.length - before);
+    }
+
+    expect(Math.max(...evictedPerTurn)).toBe(1);
+  });
+
+  describe('without a configured size', () => {
+    const MB = 1024 * 1024;
+
+    beforeEach(() => {
+      startCache({ [SUBAGENT_SCOPE_CACHE_SIZE_ENV]: '' });
+    });
+
+    it('keeps every finished subagent while live data fits in half of the heap', async () => {
+      const agentIds = finishIdle(500);
+      heap.fire({ liveBytes: 1_100 * MB, limitBytes: 2_240 * MB });
+      await evictionsSettled();
+
+      expect([...handles.keys()]).toEqual(agentIds);
+    });
+
+    it('releases as many as it takes to get back there, the ones unused for longest first', async () => {
+      const agentIds = finishIdle(100);
+      heap.fire({ liveBytes: 1_184 * MB, limitBytes: 2_240 * MB });
+
+      await vi.waitFor(() => {
+        expect([...handles.keys()]).toEqual(agentIds.slice(50));
+      });
+      await evictionsSettled();
+      expect(handles.size).toBe(50);
+    });
+
+    it('releases the subagent unused for longest whichever session it belongs to', async () => {
+      const other = new Map([['other-1', idleHandle('other-1')], ['other-2', idleHandle('other-2')]]);
+      const otherBus = disposables.add(new EventBusService());
+      const lifecycle = {
+        onDidCreate: Event.None,
+        onDidClose: Event.None,
+        get: (agentId: string) => stubAgentContext(agentId),
+        handleOf: (agentId: string) => other.get(agentId),
+        remove: async (context: AgentContext) => {
+          other.delete(context.agentId);
+        },
+      } as unknown as IAgentLifecycleService;
+      disposables.add(new SessionSubagentScopeCacheService(lifecycle, otherBus, logs.log, ix.get(ISubagentScopeBudget)));
+      for (const agentId of ['agent-1', 'agent-2']) handles.set(agentId, idleHandle(agentId));
+      finish('agent-1');
+      otherBus.publish(new SubagentCompleted({ subagentId: 'other-1', resultSummary: 'done' }));
+      finish('agent-2');
+      otherBus.publish(new SubagentCompleted({ subagentId: 'other-2', resultSummary: 'done' }));
+
+      heap.fire({ liveBytes: 1_122 * MB, limitBytes: 2_240 * MB });
+
+      await vi.waitFor(() => {
+        expect([...handles.keys(), ...other.keys()]).toEqual(['agent-2', 'other-2']);
+      });
+    });
+
+    it('releases sooner when the heap is small, and fewer when each holds a long history', async () => {
+      const agentIds = finishIdle(100, 10 * MB);
+      heap.fire({ liveBytes: 400 * MB, limitBytes: 600 * MB });
+
+      await vi.waitFor(() => {
+        expect([...handles.keys()]).toEqual(agentIds.slice(8));
+      });
+      await evictionsSettled();
+      expect(handles.size).toBe(92);
+    });
+
+    it('releases a subagent as soon as it finishes while running ones fill the heap', async () => {
+      heap.fire({ liveBytes: 1_800 * MB, limitBytes: 2_240 * MB });
+      finishIdle(3);
+      await vi.waitFor(() => {
+        expect(handles.size).toBe(0);
+      });
+
+      heap.fire({ liveBytes: 700 * MB, limitBytes: 2_240 * MB });
+      const agentIds = finishIdle(3);
+      await evictionsSettled();
+      expect([...handles.keys()]).toEqual(agentIds);
+    });
   });
 });
