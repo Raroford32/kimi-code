@@ -13,7 +13,6 @@ import {
   ILogService,
   InteractionRequestEvent,
   InteractionResolvedEvent,
-  ISessionSubagentScopeCacheService,
   PromptCompleted,
   retryErrorFields,
   SubagentSpawned,
@@ -168,7 +167,6 @@ export class ConversationFeed implements IDisposable {
   private readonly tools = new Map<string, LiveTool>();
   private readonly listeners = new Set<FeedSubscriber>();
   private readonly disposables: IDisposable[] = [];
-  private readonly scopeCache: ISessionSubagentScopeCacheService | undefined;
   private undoQueue: Promise<unknown> = Promise.resolve();
   readonly ready: Promise<ConversationFeed>;
 
@@ -177,7 +175,6 @@ export class ConversationFeed implements IDisposable {
     fork?: ConversationFork,
   ) {
     this.state = createConversationState(handle.id, fork, true);
-    this.scopeCache = handle.accessor.get(ISessionSubagentScopeCacheService);
     this.ready = this.start().then(
       () => this,
       (error: unknown) => {
@@ -262,13 +259,7 @@ export class ConversationFeed implements IDisposable {
 
   private addSubscriber(subscriber: FeedSubscriber): IDisposable {
     this.listeners.add(subscriber);
-    const shown = this.scopeCache?.hold(this.handle.id);
-    return {
-      dispose: () => {
-        this.listeners.delete(subscriber);
-        shown?.dispose();
-      },
-    };
+    return { dispose: () => { this.listeners.delete(subscriber); } };
   }
 
   modelContextSnapshot(): ModelContextSnapshot {
