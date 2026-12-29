@@ -10,7 +10,7 @@ import { runSwarmLoad, STANDARD_MEMBER, topFunctions, type SwarmLoad, type Swarm
 const MINUTE = 60_000;
 const SLICE_MS = 20_000;
 const LONG_HISTORY = { work: 'reading', toolSteps: 44, firstTokenMs: 3_000, deltasPerStep: 50, command: { lines: 55, lineBytes: 200, intervalMs: 5 } } as const;
-const EVERY_MEMBER_LOGS = { ...STANDARD_MEMBER.log, every: 1 };
+const EVERY_MEMBER_LOGS = { ...STANDARD_MEMBER.log, every: 1, intervalMs: 2.6 };
 
 const LOADS: Readonly<Record<string, SwarmLoad>> = {
   '32': { members: 32 },
@@ -25,8 +25,8 @@ const LOADS: Readonly<Record<string, SwarmLoad>> = {
   'rate-limit': { members: 40, interruption: { type: 'rate-limit', afterLaunches: 0.5, forMs: 3 * MINUTE }, limitMs: 20 * MINUTE },
   reconnect: { members: 40, interruption: { type: 'reconnect', afterReports: 0.3, awayMs: 15_000 } },
   'memory-2g': { members: 127, memoryMiB: 2_048 },
-  logs: { members: 127, member: { log: EVERY_MEMBER_LOGS } },
-  'logs-2g': { members: 127, member: { log: EVERY_MEMBER_LOGS }, memoryMiB: 2_048 },
+  logs: { members: 127, member: { log: EVERY_MEMBER_LOGS }, limitMs: 15 * MINUTE },
+  'logs-2g': { members: 127, member: { log: EVERY_MEMBER_LOGS }, memoryMiB: 2_048, limitMs: 15 * MINUTE },
   histories: { members: 127, member: LONG_HISTORY },
   compilers: { members: 127, member: { work: 'compiling', toolSteps: 6, deltasPerStep: 50 }, memoryMiB: 4_096 },
 };
