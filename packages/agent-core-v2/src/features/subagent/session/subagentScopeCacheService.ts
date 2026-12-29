@@ -1,13 +1,16 @@
-import { Disposable } from '#/_base/di/lifecycle';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+
+import { Disposable, toDisposable, type IDisposable } from '#/_base/di/lifecycle';
 import type { IAgentScopeHandle } from '#/_base/di/scope';
-import { onUnexpectedError } from '#/_base/errors/unexpectedError';
 import { ISessionEventBus } from '#/app/event/eventBus';
 import { IAgentLoopService } from '#/agent/loop/loop';
 import { IAgentToolExecutorService } from '#/agent/toolExecutor/toolExecutor';
+import { IAgentFullCompactionService } from '#/features/compaction/fullCompaction';
 import { SubagentSuspended } from '#/features/swarm/session/sessionSwarmService';
-import { IAgentLifecycleService } from '#/session/agentLifecycle/agentLifecycle';
+import { IAgentLifecycleService, MAIN_AGENT_ID } from '#/session/agentLifecycle/agentLifecycle';
 import { ILogService } from '#/_base/log/log';
 import { IEventDispatcher } from '#/state/eventDispatcher';
+import { IWireService } from '#/wire/wire';
 
 import { SubagentCancelled, SubagentCompleted, SubagentFailed, SubagentStarted } from './mirrorAgentRun';
 import {
@@ -15,10 +18,16 @@ import {
   resolveSubagentScopeCacheSize,
   resolveSubagentScopeEvictTimeoutMs,
 } from './subagentScopeCache';
+import { idleScopeBytes, ISubagentScopeBudget } from './subagentScopeCacheBudget';
+import { FixedIdleScopeLimit, IdleScopePool, type IdleScope } from './subagentScopeCachePool';
 
-const MAX_EVICT_ATTEMPTS = 3;
+// Long enough for a request to use the agent it looked up. Loading a 20 MB journal and reading a page of it takes 250 ms.
+const LOOKUP_HOLD_MS = 10_000;
 
-type EvictOutcome = 'removed' | 'missing' | 'closing' | 'deferred' | 'timeout' | 'failed';
+interface IdleSubagentScope extends IdleScope {
+  readonly agentId: string;
+  readonly handle: IAgentScopeHandle;
+}
 
 export class SessionSubagentScopeCacheService
   extends Disposable
@@ -26,167 +35,167 @@ export class SessionSubagentScopeCacheService
 {
   declare readonly _serviceBrand: undefined;
 
-  private readonly capacity: number;
-  private readonly removeTimeoutMs: number;
-  private readonly retired = new Map<string, number>();
-  private readonly closing = new Set<string>();
-  private evictions: Promise<void> = Promise.resolve();
+  private readonly pool: IdleScopePool | undefined;
+  private readonly idle = new Map<string, IdleSubagentScope>();
+  private readonly running = new Set<string>();
+  private readonly holds = new Map<string, number>();
+  private readonly lookups = new Map<string, NodeJS.Timeout>();
 
   constructor(
     @IAgentLifecycleService private readonly agentLifecycle: IAgentLifecycleService,
     @ISessionEventBus bus: ISessionEventBus,
     @ILogService private readonly log: ILogService,
+    @ISubagentScopeBudget budget: ISubagentScopeBudget,
   ) {
     super();
-    this.capacity = resolveSubagentScopeCacheSize();
-    this.removeTimeoutMs = resolveSubagentScopeEvictTimeoutMs();
-    if (this.capacity === 0) return;
-    this._register(
-      bus.subscribe(SubagentCompleted, (event) => {
-        this.retire(event.subagentId);
-      }),
-    );
-    this._register(
-      bus.subscribe(SubagentFailed, (event) => {
-        this.retire(event.subagentId);
-      }),
-    );
-    this._register(
-      bus.subscribe(SubagentCancelled, (event) => {
-        this.retire(event.subagentId);
-      }),
-    );
-    this._register(
-      bus.subscribe(SubagentStarted, (event) => {
-        this.revive(event.subagentId);
-      }),
-    );
-    this._register(
-      bus.subscribe(SubagentSuspended, (event) => {
-        this.revive(event.subagentId);
-      }),
-    );
+    const capacity = resolveSubagentScopeCacheSize();
+    if (capacity === 0) return;
+    this.pool = capacity === undefined
+      ? budget.pool
+      : this._register(new IdleScopePool(new FixedIdleScopeLimit(capacity), resolveSubagentScopeEvictTimeoutMs()));
+    const finished = ({ subagentId }: { readonly subagentId: string }): void => {
+      this.running.delete(subagentId);
+      this.retire(subagentId);
+    };
+    const started = ({ subagentId }: { readonly subagentId: string }): void => {
+      this.running.add(subagentId);
+      this.revive(subagentId);
+    };
+    this._register(bus.subscribe(SubagentCompleted, finished));
+    this._register(bus.subscribe(SubagentFailed, finished));
+    this._register(bus.subscribe(SubagentCancelled, finished));
+    this._register(bus.subscribe(SubagentStarted, started));
+    this._register(bus.subscribe(SubagentSuspended, started));
     this._register(
       this.agentLifecycle.onDidCreate((agent) => {
         this.revive(agent.agentId);
       }),
     );
     this._register(
-      this.agentLifecycle.onWillClose((agent) => {
-        this.closing.add(agent.agentId);
+      this.agentLifecycle.onDidClose((agent) => {
+        this.running.delete(agent.agentId);
+        const scope = this.idle.get(agent.agentId);
+        if (scope === undefined) return;
+        this.idle.delete(agent.agentId);
+        this.pool?.closed(scope);
       }),
     );
     this._register(
-      this.agentLifecycle.onDidClose((agent) => {
-        this.closing.delete(agent.agentId);
-        this.revive(agent.agentId);
+      toDisposable(() => {
+        for (const timer of this.lookups.values()) clearTimeout(timer);
+        for (const scope of this.idle.values()) this.pool?.delete(scope);
+        this.idle.clear();
       }),
     );
   }
 
+  hold(agentId: string): IDisposable {
+    this.holds.set(agentId, (this.holds.get(agentId) ?? 0) + 1);
+    const held = this.idle.get(agentId);
+    if (held !== undefined) this.pool?.delete(held);
+    return toDisposable(() => {
+      const others = this.holds.get(agentId)! - 1;
+      if (others > 0) {
+        this.holds.set(agentId, others);
+        return;
+      }
+      this.holds.delete(agentId);
+      const scope = this.idle.get(agentId);
+      if (scope !== undefined) this.pool?.add(scope);
+    });
+  }
+
+  lookedUp(agentId: string): void {
+    if (this.pool === undefined) return;
+    const pending = this.lookups.get(agentId);
+    if (pending !== undefined) {
+      pending.refresh();
+      return;
+    }
+    const hold = this.hold(agentId);
+    const timer = setTimeout(() => {
+      this.lookups.delete(agentId);
+      hold.dispose();
+    }, LOOKUP_HOLD_MS);
+    timer.unref?.();
+    this.lookups.set(agentId, timer);
+  }
+
+  restored(agentId: string): void {
+    this.lookedUp(agentId);
+    if (agentId !== MAIN_AGENT_ID && !this.running.has(agentId)) this.retire(agentId);
+  }
+
   private retire(agentId: string): void {
-    this.retired.delete(agentId);
-    this.retired.set(agentId, 0);
-    this.evictions = this.evictions.then(() => this.evictOverflow()).catch(onUnexpectedError);
+    this.revive(agentId);
+    const handle = this.agentLifecycle.handleOf(agentId);
+    if (handle === undefined) return;
+    const scope: IdleSubagentScope = {
+      agentId,
+      handle,
+      bytes: idleScopeBytes(handle.accessor.get(IWireService)?.journalBytes?.() ?? 0),
+      evictable: () => this.evictable(scope),
+      evict: (needed) => this.evict(scope, needed),
+      stalled: (durationMs) => {
+        this.log.warn('subagent scope eviction timed out; moving on to the next eviction', { agentId, durationMs });
+      },
+    };
+    this.idle.set(agentId, scope);
+    if (!this.holds.has(agentId)) this.pool?.add(scope);
   }
 
   private revive(agentId: string): void {
-    this.retired.delete(agentId);
+    const scope = this.idle.get(agentId);
+    if (scope === undefined) return;
+    this.idle.delete(agentId);
+    this.pool?.delete(scope);
   }
 
-  private async evictOverflow(): Promise<void> {
-    const skipped = new Set<string>();
-    while (this.retired.size > this.capacity) {
-      const candidate = this.oldestCandidate(skipped);
-      if (candidate === undefined) return;
-      const [agentId, attempts] = candidate;
-      this.retired.delete(agentId);
-      const outcome = await this.evict(agentId);
-      if (outcome === 'removed' || outcome === 'missing') continue;
-      skipped.add(agentId);
-      if (outcome === 'deferred') {
-        this.log.debug('subagent scope eviction deferred; agent still busy', { agentId });
-        if (!this.retired.has(agentId)) this.retired.set(agentId, attempts);
-        continue;
-      }
-      if (outcome === 'closing' || outcome === 'failed') {
-        if (!this.retired.has(agentId)) this.retired.set(agentId, attempts);
-        continue;
-      }
-      const nextAttempt = attempts + 1;
-      if (nextAttempt >= MAX_EVICT_ATTEMPTS) {
-        this.log.warn('subagent scope eviction abandoned; agent still busy', {
-          agentId,
-          attempts: nextAttempt,
-        });
-      }
-      if (!this.retired.has(agentId)) this.retired.set(agentId, nextAttempt);
-    }
+  private evictable(scope: IdleSubagentScope): boolean {
+    const { agentId, handle } = scope;
+    if (this.idle.get(agentId) !== scope || this.holds.has(agentId)) return false;
+    if (this.agentLifecycle.handleOf(agentId) !== handle) return false;
+    if (!isBusy(handle)) return true;
+    this.log.debug('subagent scope eviction deferred; agent still busy', { agentId });
+    return false;
   }
 
-  private oldestCandidate(skipped: ReadonlySet<string>): [string, number] | undefined {
-    for (const entry of this.retired) {
-      if (entry[1] < MAX_EVICT_ATTEMPTS && !skipped.has(entry[0])) return entry;
-    }
-    return undefined;
-  }
-
-  private async evict(agentId: string): Promise<EvictOutcome> {
-    const context = this.agentLifecycle.get(agentId);
-    if (context === undefined) return this.closing.has(agentId) ? 'closing' : 'missing';
-    const handle = this.agentLifecycle.handleOf(agentId);
-    if (handle === undefined) return this.closing.has(agentId) ? 'closing' : 'missing';
-    if (this.busy(handle)) return 'deferred';
+  private async evict(scope: IdleSubagentScope, needed: () => boolean): Promise<boolean> {
+    const { agentId, handle } = scope;
+    const startedAt = Date.now();
     try {
       await handle.accessor.get(IEventDispatcher).flush();
     } catch (error) {
       this.log.warn('subagent scope eviction skipped; wire flush failed', { agentId, error });
-      return 'failed';
+      return false;
     }
-    if (this.agentLifecycle.handleOf(agentId) !== handle) {
-      return this.closing.has(agentId) ? 'closing' : 'missing';
+    // Whoever is taking this agent into use right now does so without giving up the event loop, so by the next turn it holds the agent or runs in it.
+    await yieldToEventLoop();
+    if (!needed() || !this.evictable(scope)) return false;
+    const unsaved = handle.accessor.get(IWireService)?.unsavedRecords?.() ?? 0;
+    if (unsaved > 0) {
+      this.log.warn('subagent scope eviction skipped; records are not saved yet', { agentId, unsaved });
+      return false;
     }
-    if (this.busy(handle)) return 'deferred';
-    const startedAt = Date.now();
-    const removal = this.agentLifecycle.remove(context).then(
-      () => 'removed' as const,
-      (error: unknown) => ({ error }),
-    );
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const outcome = await Promise.race([
-      removal,
-      new Promise<'timeout'>((resolve) => {
-        timer = setTimeout(() => resolve('timeout'), this.removeTimeoutMs);
-      }),
-    ]);
-    if (timer !== undefined) clearTimeout(timer);
-    const durationMs = Date.now() - startedAt;
-    if (outcome === 'timeout') {
-      this.log.warn('subagent scope eviction timed out; moving on to the next eviction', {
-        agentId,
-        durationMs,
-      });
-      return 'timeout';
+    const context = this.agentLifecycle.get(agentId);
+    if (context === undefined) return false;
+    try {
+      await this.agentLifecycle.remove(context);
+    } catch (error) {
+      this.log.warn('subagent scope eviction failed', { agentId, durationMs: Date.now() - startedAt, error });
+      return this.idle.get(agentId) !== scope;
     }
-    if (outcome === 'removed') {
-      this.log.debug('subagent scope evicted', { agentId, durationMs });
-      return 'removed';
-    }
-    const gone = this.agentLifecycle.get(agentId) === undefined && !this.closing.has(agentId);
-    this.log.warn('subagent scope eviction failed', {
-      agentId,
-      durationMs,
-      error: outcome.error,
-    });
-    return gone ? 'removed' : 'failed';
+    this.log.debug('subagent scope evicted', { agentId, durationMs: Date.now() - startedAt });
+    return true;
   }
+}
 
-  private busy(handle: IAgentScopeHandle): boolean {
-    const snapshot = handle.accessor.get(IAgentLoopService).snapshot();
-    if (snapshot.state === 'running' || snapshot.hasPendingRequests) return true;
-    return handle.accessor.get(IAgentToolExecutorService).handlers().some((handler) => {
-      const status = handler.snapshot().status;
-      return status === 'running' || status === 'stopping';
-    });
-  }
+function isBusy(handle: IAgentScopeHandle): boolean {
+  const snapshot = handle.accessor.get(IAgentLoopService).snapshot();
+  if (snapshot.state === 'running' || snapshot.hasPendingRequests) return true;
+  if (handle.accessor.get(IAgentFullCompactionService)?.busy === true) return true;
+  return handle.accessor.get(IAgentToolExecutorService).handlers().some((handler) => {
+    const status = handler.snapshot().status;
+    return status === 'running' || status === 'stopping';
+  });
 }

@@ -152,11 +152,13 @@ export class DebugCascadeService implements IDebugCascadeService {
     if (this.engineSubscriptions.has(engine)) {
       return;
     }
+    let scope: string | undefined;
     this.engineSubscriptions.set(
       engine,
       engine.onDidChangeUnitState((change) => {
+        scope ??= scopePathOfEngine(this.root, engine);
         const payload: DiUnitChangedPayload = {
-          scope: scopePathOfEngine(this.root, engine) ?? '#unknown',
+          scope: scope ?? '#unknown',
           token: change.token,
           state: change.state,
           error: change.error,

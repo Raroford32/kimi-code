@@ -401,6 +401,10 @@ export class AppendLogStore {
     return state !== undefined && this.modified(state, this.diskState(scope, key));
   }
 
+  pendingCount(scope: string, key: string): number {
+    return this.logs.get(logId(scope, key))?.pending.length ?? 0;
+  }
+
   unflushedCount(scopePrefix: string): number {
     let total = 0;
     for (const state of this.logs.values()) {

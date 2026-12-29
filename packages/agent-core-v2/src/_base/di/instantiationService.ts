@@ -237,6 +237,10 @@ export class InstantiationService implements IInstantiationService {
     return (this._parent?.cascadeDepth ?? -1) + 1;
   }
 
+  get cascadeChildren(): ReadonlySet<InstantiationService> {
+    return this._children;
+  }
+
   private _ownerOf(id: ServiceIdentifier<any>): InstantiationService | undefined {
     if (this._services.has(id)) {
       return this;
@@ -728,7 +732,16 @@ export class InstantiationService implements IInstantiationService {
         this._parent._children.delete(this);
       }
     }
-    return Promise.all([...childTeardowns, Promise.resolve(teardown)]).then(() => undefined);
+    return Promise.all([...childTeardowns, Promise.resolve(teardown)]).then(() => {
+      this._releaseInstances();
+    });
+  }
+
+  // Handles and views of a closed scope outlive it. They must not keep its services alive.
+  private _releaseInstances(): void {
+    this._services.clear();
+    this._provideEntries.clear();
+    this._instanceEntries.clear();
   }
 
   private _createInstance<T>(ctor: any, args: unknown[], _trace: Trace, unit?: {

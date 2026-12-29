@@ -702,6 +702,11 @@ export class WireService extends Service implements IWireService, IAgentJournal 
     return this.log.externallyModified(this.wireScope, AGENT_WIRE_RECORD_KEY);
   }
 
+  // A flush also settles when the session belongs to another process by now. The records then stay in memory, and only this count tells.
+  unsavedRecords(): number {
+    return this.writeBuffer.length + this.log.pendingCount(this.wireScope, AGENT_WIRE_RECORD_KEY);
+  }
+
   private async rewriteJournal(records: WireRecord[]): Promise<void> {
     if (
       !this.sessionLocks.tryHold(this.sessionContext.sessionId) ||

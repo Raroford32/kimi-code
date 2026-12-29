@@ -133,6 +133,10 @@ export class ServiceCollection {
     this._emitters.clear();
   }
 
+  clear(): void {
+    this._entries.clear();
+  }
+
   private _emitterFor<T>(id: ServiceIdentifier<T>): Emitter<AvailabilityChange> {
     let emitter = this._emitters.get(id);
     if (emitter === undefined) {
