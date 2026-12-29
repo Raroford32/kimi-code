@@ -37,7 +37,7 @@ export function memoryCgroup(name: string, limitMiB: number): MemoryCgroup {
     events: () => Object.fromEntries(readFileSync(join(dir, 'memory.events'), 'utf8').trim().split('\n').map((line) => [line.split(' ')[0]!, Number(line.split(' ')[1])])),
     peakMiB: () => Number(readFileSync(join(dir, 'memory.peak'), 'utf8')) / MIB,
     remove: () => {
-      asRoot(`rmdir ${dir}`);
+      asRoot(`echo 1 > ${dir}/cgroup.kill; for attempt in $(seq 100); do rmdir ${dir} 2>/dev/null && exit 0; sleep 0.1; done; rmdir ${dir}`);
     },
   };
 }
