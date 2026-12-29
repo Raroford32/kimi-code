@@ -4,6 +4,8 @@ import { Feature } from '#/features/feature';
 
 import { IAgentSwarmService } from './agent/swarm';
 import { AgentSwarmService } from './agent/swarmService';
+import { IHostPressureService } from './app/hostPressure';
+import { HostPressureService } from './app/hostPressureService';
 import { ISessionSwarmService } from './session/sessionSwarm';
 import { SessionSwarmService } from './session/sessionSwarmService';
 import { IAgentSwarmTool } from './tools/agent-swarm/agent-swarm';
@@ -14,6 +16,7 @@ export class SwarmFeature extends Feature {
 
   constructor() {
     super();
+    this.contributeService(LifecycleScope.App, IHostPressureService, HostPressureService);
     this.contributeAgentService(IAgentSwarmService, AgentSwarmService, {
       activation: ScopeActivation.OnScopeCreated,
     });

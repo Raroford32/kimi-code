@@ -41,6 +41,11 @@ export class LaunchPacer {
     this.lastLaunchAt = Number.NEGATIVE_INFINITY;
   }
 
+  startOver(): void {
+    this.pace += 1;
+    this.intervalMs = Math.max(this.intervalMs, this.baseIntervalMs);
+  }
+
   // Starting a member is work for the server's one main thread, and starting many at once takes longer than starting them in turn.
   nextLaunchAt(startingUp: boolean): number {
     const at = Math.max(this.notBefore, this.lastLaunchAt + this.intervalMs);

@@ -30,12 +30,8 @@ import { ISessionMetadata, type AgentMeta } from '#/session/sessionMetadata/sess
 import { IEventDispatcher } from '#/state/eventDispatcher';
 import { IAgentTaskLifecycleBridge } from '#/features/task/agent/taskLifecycle';
 
-import {
-  resolveSwarmLaunchIntervalMs,
-  resolveSwarmRetryBudgetMs,
-  resolveSwarmRetryMaxDelayMs,
-  resolveSwarmStopGraceMs,
-} from '../configSection';
+import { IHostPressureService } from '../app/hostPressure';
+import { resolveSwarmScheduling } from '../configSection';
 import {
   ISessionSwarmService,
   type SessionSwarmRunArgs,
@@ -81,6 +77,7 @@ export class SessionSwarmService implements ISessionSwarmService {
     @ISessionSubagentService private readonly subagents: ISessionSubagentService,
     @ISessionMetadata private readonly metadata: ISessionMetadata,
     @IConfigService private readonly config: IConfigService,
+    @IHostPressureService private readonly hostPressure: IHostPressureService,
   ) {}
 
   async getSwarmItem(args: {
@@ -147,10 +144,8 @@ export class SessionSwarmService implements ISessionSwarmService {
     };
     const promise = new AgentRunBatch(launcher, linkedTasks, {
       maxConcurrency,
-      launchIntervalMs: resolveSwarmLaunchIntervalMs(this.config),
-      retryMaxDelayMs: resolveSwarmRetryMaxDelayMs(this.config),
-      retryBudgetMs: resolveSwarmRetryBudgetMs(this.config),
-      stopGraceMs: resolveSwarmStopGraceMs(this.config),
+      ...resolveSwarmScheduling(this.config),
+      hostPressure: this.hostPressure,
       signal: controller.signal,
       onStarted: (task, handle) => members.started(task, handle),
       onSettled: (result) => members.settled(result),

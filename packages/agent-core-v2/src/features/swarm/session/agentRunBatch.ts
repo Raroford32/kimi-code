@@ -3,11 +3,13 @@ import { type TokenUsage } from '@moonshot-ai/core/llm/usage';
 import { DEFAULT_TASK_STOP_GRACE_MS } from '@moonshot-ai/core/task/control';
 import * as retry from 'retry';
 
+import type { IDisposable } from '#/_base/di/lifecycle';
 import { isUserCancellation } from '#/_base/utils/abort';
 import { readRetryAfterMs } from '#/_base/utils/retry';
 import { MAX_TIMER_DELAY_MS, setClampedTimeout } from '#/_base/utils/timer';
 import { BugIndicatingError, Error2, ErrorCodes } from '#/errors';
 import type { SubagentSpawnPlan } from '#/features/subagent/session/spawn';
+import type { IHostPressureService } from '#/features/swarm/app/hostPressure';
 import { DEFAULT_SWARM_RETRY_MAX_DELAY_MS, DEFAULT_SWARM_STOP_GRACE_MS } from '#/features/swarm/configSection';
 import { LaunchPacer } from './launchPacer';
 import type { SessionSwarmRunResult, SessionSwarmTask } from './sessionSwarm';
@@ -130,6 +132,7 @@ export type AgentRunBatchOptions<T = unknown> = {
   readonly retryMaxDelayMs?: number;
   readonly retryBudgetMs?: number;
   readonly stopGraceMs?: number;
+  readonly hostPressure?: Pick<IHostPressureService, 'watch'>;
   readonly signal?: AbortSignal;
   readonly onStarted?: (task: QueuedAgentRunTask<T>, handle: AgentRunAttemptHandle) => void;
   readonly onSettled?: (result: AgentRunResult<T>) => void;
@@ -158,6 +161,8 @@ export class AgentRunBatch<T> {
   private launched = false;
   private warmupEndsAt = Number.NEGATIVE_INFINITY;
   private refusalHoldSince = Number.NEGATIVE_INFINITY;
+  private hostPressureWatch: IDisposable | undefined;
+  private activeUnderPressure = Number.POSITIVE_INFINITY;
   private epochOffset = Date.now() - performance.now();
   private wakeupTimer: ReturnType<typeof setTimeout> | undefined;
   private wait: LaunchWait | undefined;
@@ -226,6 +231,7 @@ export class AgentRunBatch<T> {
 
       this.batchSignal?.addEventListener('abort', this.batchAbortListener, { once: true });
       for (const state of this.states) this.watchPendingStop(state);
+      this.hostPressureWatch = this.options.hostPressure?.watch((high) => this.hostPressureChanged(high));
       this.schedule();
     });
   }
@@ -268,6 +274,7 @@ export class AgentRunBatch<T> {
     if (this.maxConcurrency !== undefined && this.active.size >= this.maxConcurrency) {
       return { reason: 'concurrency_limit' };
     }
+    if (this.active.size >= this.activeUnderPressure) return { reason: 'host_pressure' };
     const pacedAt = this.warmupEndsAt > now ? this.warmupEndsAt : this.pacer.nextLaunchAt(this.startingUp > 0);
     // While the provider refuses a running member, more members would only be refused too. One is still launched now and then to find out.
     const heldUntil = this.refused.size > 0 ? this.refusalHoldSince + this.refusalHoldMs : now;
@@ -276,6 +283,13 @@ export class AgentRunBatch<T> {
     if (at <= now) return undefined;
     const limited = this.pacer.slowedDown || heldUntil > now || retryAt > now;
     return { at, reason: limited ? 'rate_limit' : 'launch_pacing' };
+  }
+
+  // Members that end free memory only when V8 collects it, so a member may take the place of one that ended. Each reading that still finds pressure takes away one more place, but never the last.
+  private hostPressureChanged(high: boolean): void {
+    this.activeUnderPressure = high ? Math.max(1, this.active.size - 1) : Number.POSITIVE_INFINITY;
+    if (high) this.pacer.startOver();
+    this.schedule();
   }
 
   private takeNext(now: number): TaskState<T> {
@@ -705,6 +719,7 @@ export class AgentRunBatch<T> {
     this.batchSignal?.removeEventListener('abort', this.batchAbortListener);
     for (const unlink of this.pendingStopUnlinks) unlink();
     this.pendingStopUnlinks.length = 0;
+    this.hostPressureWatch?.dispose();
     this.clearWakeup();
     for (const attempt of this.active.values()) {
       attempt.cleanup();

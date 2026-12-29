@@ -518,6 +518,9 @@ timeout_ms = 7200000
 #     launch_interval_ms <- KIMI_CODE_SWARM_LAUNCH_INTERVAL_MS (custom parse)
 #     retry_max_delay_ms <- KIMI_CODE_SWARM_RETRY_MAX_DELAY_MS (custom parse)
 #     retry_budget_ms <- KIMI_CODE_SWARM_RETRY_BUDGET_MS (custom parse)
+#     max_heap_percent <- KIMI_CODE_SWARM_MAX_HEAP_PERCENT (custom parse)
+#     min_available_memory_mb <- KIMI_CODE_SWARM_MIN_AVAILABLE_MEMORY_MB (custom parse)
+#     max_loop_delay_ms <- KIMI_CODE_SWARM_MAX_LOOP_DELAY_MS (custom parse)
 # ##########################################################################
 
 [swarm]
@@ -527,6 +530,9 @@ stop_grace_ms = 15000
 # launch_interval_ms: integer
 retry_max_delay_ms = 60000
 retry_budget_ms = 0
+max_heap_percent = 70
+# min_available_memory_mb: integer
+max_loop_delay_ms = 250
 
 # ##########################################################################
 # task

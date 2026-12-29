@@ -3,10 +3,12 @@ import { agent as subagent, bash, call, held, httpError, reply, say, type Script
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { IAgentLoopService } from '#/agent/loop/loop';
+import { IHostPressureService } from '#/features/swarm/app/hostPressure';
 import { InMemoryStorageService } from '#/persistence/backends/memory/inMemoryStorageService';
 import { IAgentLifecycleService } from '#/session/agentLifecycle/agentLifecycle';
 
 import {
+  appService,
   createCommandRunner,
   execEnvServices,
   externalHookServices,
@@ -760,4 +762,34 @@ it('no subagent is started while the provider makes a running one wait and ask a
   expect(timeline()).toEqual([[0, 1], [0, 2], [5000, 2], [5000, 3], [6500, 4]]);
   expect(told('subagent.suspended')).toEqual([]);
   expect(report()).toEqual(['<summary>completed: 4</summary>', ...[1, 2, 3, 4].map(fine)]);
+});
+
+it('subagents wait to start while the server is short of room, and one always runs so that the swarm finishes', async () => {
+  let tell = (_high: boolean): void => {};
+  await open(appService(IHostPressureService, {
+    _serviceBrand: undefined,
+    watch: (listener) => {
+      tell = listener;
+      return { dispose: () => { tell = () => {}; } };
+    },
+  }));
+  heldParts(1, 2, 3, 4, 5);
+  const ended = session.untilTurnEnd();
+  await start(check(1, 5), say('Done.'));
+  await pass(0, 2);
+  tell(true);
+  await pass(5 * MINUTE);
+  await finish(1);
+  await pass(MINUTE);
+  await finish(2);
+  await pass(0, 1);
+  await pass(MINUTE);
+  tell(false);
+  await pass(0, 1);
+  await pass(700, 1);
+  await finish(3, 4, 5);
+  await ended;
+
+  expect(timeline()).toEqual([[0, 1], [0, 2], [360_000, 3], [420_000, 4], [420_700, 5]]);
+  expect(report()).toEqual(['<summary>completed: 5</summary>', ...[1, 2, 3, 4, 5].map(fine)]);
 });

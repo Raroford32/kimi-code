@@ -13,6 +13,7 @@ import {
   type AgentRunResult,
 } from '#/features/swarm/session/agentRunBatch';
 import type { SessionSwarmTask } from '#/features/swarm/session/sessionSwarm';
+import type { SwarmProgress } from '#/features/swarm/session/swarmProgress';
 
 type Completion = Awaited<AgentRunAttemptHandle['completion']>;
 
@@ -511,5 +512,167 @@ describe('a rate limit', () => {
     await pass(400 * 24 * 60 * MINUTE);
     expect(swarm.attempts.length).toBeGreaterThan(40);
     expect(Math.max(...delays.mock.calls.map(([, delay]) => delay ?? 0))).toBeLessThanOrEqual(0x7fffffff);
+  });
+});
+
+function pressure() {
+  let tell: ((high: boolean) => void) | undefined;
+  return {
+    watch: (listener: (high: boolean) => void) => {
+      tell = listener;
+      return { dispose: () => { tell = undefined; } };
+    },
+    set: (high: boolean) => tell?.(high),
+    get watched() {
+      return tell !== undefined;
+    },
+  };
+}
+
+describe('a server close to its limits', () => {
+  it('lets no more subagents start until it has room again, and leaves the running ones alone', async () => {
+    const hostPressure = pressure();
+    const swarm = run(60, { hostPressure, onLaunch: (attempt) => attempt.answer() });
+    await pass(612);
+    expect(swarm.attempts).toHaveLength(5);
+    hostPressure.set(true);
+    await pass(10 * MINUTE);
+    expect(swarm.attempts).toHaveLength(5);
+    expect(swarm.attempts.some(({ signal }) => signal.aborted)).toBe(false);
+    hostPressure.set(false);
+    await pass(700);
+    expect(swarm.launches().slice(5, 8)).toEqual([[10 * MINUTE + 612, 6], [10 * MINUTE + 612 + 350, 7], [10 * MINUTE + 612 + 525, 8]]);
+  });
+
+  it('still finishes a swarm, one subagent at a time if need be', async () => {
+    const hostPressure = pressure();
+    let most = 0;
+    let running = 0;
+    const swarm = run(20, {
+      hostPressure,
+      onLaunch: (attempt) => {
+        most = Math.max(most, running += 1);
+        attempt.answer();
+        setTimeout(() => {
+          running -= 1;
+          attempt.finish();
+        }, 5000);
+      },
+    });
+    hostPressure.set(true);
+    await pass(10 * MINUTE);
+    expect((await swarm.result).every(({ status }) => status === 'completed')).toBe(true);
+    expect(most).toBe(1);
+    expect(hostPressure.watched).toBe(false);
+  });
+
+  it('gives the place of a subagent that ended to the next one, and takes one place away with each reading that confirms the pressure', async () => {
+    const hostPressure = pressure();
+    const swarm = run(30, { hostPressure, launchIntervalMs: 0, maxConcurrency: 10, onLaunch: (attempt) => attempt.answer() });
+    await pass(0);
+    const running = () => swarm.attempts.length - swarm.settled.length;
+    const finishOne = async () => {
+      swarm.attempts.find(({ member }) => !swarm.settled.some(({ task }) => task.data === member))!.finish();
+      await pass(0);
+    };
+    expect(running()).toBe(10);
+    hostPressure.set(true);
+    await finishOne();
+    expect(running()).toBe(9);
+    for (let ended = 0; ended < 5; ended += 1) await finishOne();
+    expect(running()).toBe(9);
+    hostPressure.set(true);
+    await finishOne();
+    expect(running()).toBe(8);
+    hostPressure.set(false);
+    await pass(0);
+    expect(running()).toBe(10);
+  });
+
+  it.each([['fails', () => new Error('The parent failed.')], ['is stopped', () => userCancellationReason()]])('is not watched any more once the swarm %s', async (_, reasonOf) => {
+    const hostPressure = pressure();
+    const tool = new AbortController();
+    const swarm = run(3, { hostPressure, memberSignal: () => tool.signal });
+    expect(hostPressure.watched).toBe(true);
+    tool.abort(reasonOf());
+    await swarm.result.catch(() => {});
+    expect(hostPressure.watched).toBe(false);
+  });
+});
+
+describe('the progress of a swarm', () => {
+  function follow(size: number, options: SwarmOptions = {}) {
+    const reports: (SwarmProgress & { readonly at: number })[] = [];
+    const startedAt = Date.now();
+    const swarm = run(size, {
+      ...options,
+      onProgress: (progress) => {
+        const { total, queued, running, suspended, completed, failed, aborted } = progress;
+        expect(queued + running + suspended + completed + failed + aborted).toBe(total);
+        reports.push({ ...progress, at: Date.now() - startedAt, nextAttemptAt: progress.nextAttemptAt === undefined ? undefined : progress.nextAttemptAt - startedAt });
+      },
+    });
+    const latest = () => {
+      const { total: _total, at: _at, ...rest } = reports.at(-1)!;
+      return Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== 0 && value !== undefined));
+    };
+    return { swarm, reports, latest };
+  }
+
+  it('says what runs, what waits, why and until when', async () => {
+    const hostPressure = pressure();
+    const { swarm, latest } = follow(6, { hostPressure, maxConcurrency: 3 });
+    expect(latest()).toEqual({ queued: 5, running: 1, waitReason: 'launch_pacing', nextAttemptAt: 10_000 });
+    swarm.latest(1).answer();
+    expect(latest()).toEqual({ queued: 4, running: 2, waitReason: 'launch_pacing', nextAttemptAt: 700 });
+    await pass(700);
+    expect(latest()).toEqual({ queued: 3, running: 3, waitReason: 'concurrency_limit' });
+    swarm.latest(1).finish();
+    await pass(0);
+    expect(latest()).toEqual({ queued: 3, running: 2, completed: 1, waitReason: 'launch_pacing', nextAttemptAt: 1400 });
+    hostPressure.set(true);
+    expect(latest()).toEqual({ queued: 3, running: 2, completed: 1, waitReason: 'host_pressure' });
+    hostPressure.set(false);
+    swarm.latest(2).refuse();
+    await pass(0);
+    expect(latest()).toEqual({ queued: 3, running: 1, suspended: 1, completed: 1, waitReason: 'rate_limit', nextAttemptAt: 3700, lastError: 'Slow down.' });
+    swarm.latest(3).refuse(new Error('Crashed.'));
+    await pass(0);
+    expect(latest()).toEqual({ queued: 3, suspended: 1, completed: 1, failed: 1, waitReason: 'rate_limit', nextAttemptAt: 3700, lastError: 'Slow down.' });
+  });
+
+  it('has no wait once everything has started, and ends with every subagent accounted for', async () => {
+    const { swarm, latest, reports } = follow(40, { onLaunch: (attempt) => attempt.answer() });
+    await pass(1000);
+    expect(latest()).toEqual({ running: 40 });
+    for (const attempt of swarm.attempts) attempt.finish();
+    await swarm.result;
+    expect(latest()).toEqual({ completed: 40 });
+    expect(new Set(reports.map(({ at: _at, ...report }) => JSON.stringify(report))).size).toBe(reports.length);
+  });
+
+  it.each([
+    { how: 'the user stops it', reason: () => userCancellationReason(), ending: { completed: 1, aborted: 5 } },
+    { how: 'it fails', reason: () => new Error('The parent failed.'), ending: { completed: 1, failed: 5 } },
+  ])('counts the unfinished subagents when $how', async ({ reason, ending }) => {
+    const tool = new AbortController();
+    const { swarm, latest } = follow(6, { memberSignal: () => tool.signal, launchIntervalMs: 700, onLaunch: (attempt) => attempt.answer() });
+    await pass(700);
+    swarm.latest(1).finish();
+    await pass(0);
+    tool.abort(reason());
+    await swarm.result.catch(() => {});
+    expect(latest()).toEqual(ending);
+  });
+
+  it('keeps the time of the next attempt right when the clock of the machine changes', async () => {
+    const startedAt = Date.now();
+    const { swarm, latest } = follow(2);
+    await pass(1000);
+    vi.setSystemTime(Date.now() + 60 * MINUTE);
+    swarm.latest(1).refuse();
+    await pass(0);
+    expect(latest()).toMatchObject({ waitReason: 'rate_limit', nextAttemptAt: Date.now() - startedAt + 3000 });
+    expect(swarm.suspended[0]!.retryIn).toBe(3000);
   });
 });
