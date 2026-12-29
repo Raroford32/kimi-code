@@ -822,7 +822,21 @@ function changedFields<T extends object>(before: T, after: T): Partial<T> {
 }
 
 function sameJson(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === undefined || b === undefined || (typeof a === 'string' && typeof b === 'string')) return false;
+  if (isPlainRecord(a) && isPlainRecord(b)) {
+    return [...new Set([...Object.keys(a), ...Object.keys(b)])].every((key) => sameJson(a[key], b[key]));
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((entry, index) => sameJson(entry ?? null, (b[index] as unknown) ?? null));
+  }
   return canonicalJson(a) === canonicalJson(b);
+}
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  if (typeof value !== 'object' || value === null) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
 function canonicalJson(value: unknown): string | undefined {

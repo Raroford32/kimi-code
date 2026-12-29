@@ -1845,6 +1845,40 @@ describe('conversation feed', () => {
     h.dispatcher.dispose();
   });
 
+  async function runningCall(h: FeedHarness, args: unknown = { command: 'make' }, toolCallId = 'call-1'): Promise<void> {
+    await h.dispatcher.dispatch(loopEvent({ type: 'tool.call', stepUuid: 's1', toolCallId, name: 'Bash', args, turnId: '0', step: 1 }));
+    await flushed();
+    h.events.length = 0;
+  }
+
+  it('does not serialize the output so far or an unchanged field again for every chunk of a running call', async () => {
+    const h = feedHarness([]);
+    await runningTurn(h);
+    const command = 'x'.repeat(256 * 1024);
+    await runningCall(h, { command });
+    const task = { kind: 'process', command };
+    const chunk = 'y'.repeat(1024);
+
+    const stringify = vi.spyOn(JSON, 'stringify');
+    let serialized = 0;
+    try {
+      for (let index = 0; index < 512; index += 1) {
+        await h.dispatcher.dispatch(updated({ task, progress: { percent: Math.floor(index / 256) } }, { offset: index * 1024, text: chunk }));
+      }
+      for (const result of stringify.mock.results) serialized += String(result.value).length;
+    } finally {
+      stringify.mockRestore();
+    }
+
+    expect(serialized).toBeLessThan(1024);
+    expect(h.events.filter((event) => event.type === 'item.updated')).toEqual([
+      expect.objectContaining({ set: { fields: { task, progress: { percent: 0 } } } }),
+      expect.objectContaining({ set: { fields: { task, progress: { percent: 1 } } } }),
+    ]);
+    expect(h.events.filter((event) => event.type === 'item.delta')).toHaveLength(512);
+    h.dispatcher.dispose();
+  });
+
   it('keeps a page within 1 MiB by dropping its oldest turns and always keeps the newest turn', async () => {
     const turnRecords = (turnId: number, text: string): WireRecord[] => [
       prompt(turnId, `p${turnId}`).serialize(),
