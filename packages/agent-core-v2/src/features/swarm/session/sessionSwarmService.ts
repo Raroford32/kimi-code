@@ -125,7 +125,7 @@ export class SessionSwarmService implements ISessionSwarmService {
             reason: event.reason,
           }),
         );
-        members.suspended(event.task, event.reason);
+        members.suspended(event);
       },
       abandoned: (event) => {
         terminalize(
@@ -144,6 +144,7 @@ export class SessionSwarmService implements ISessionSwarmService {
       signal: controller.signal,
       onStarted: (task, handle) => members.started(task, handle),
       onSettled: (result) => members.settled(result),
+      onProgress: args.onProgress,
     }).run();
     void promise.then(
       (results) => {
