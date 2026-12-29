@@ -36,13 +36,14 @@ export interface SupervisedServerHandlers {
 
 let supervised = false;
 
+export function startSupervised(startApp: () => void): void {
+  if (isServerArgv(process.argv) && process.env[KIMI_CODE_SUPERVISED_SERVER_ENV] === undefined) superviseServer(startApp);
+  else startApp();
+}
+
 export function isServerArgv(argv: readonly string[]): boolean {
   const [command, first] = argv.slice(2);
   return command !== undefined && SERVER_COMMANDS.has(command) && (first === undefined || !NOT_A_SERVER.has(first));
-}
-
-export function isSupervisedServer(): boolean {
-  return process.env[KIMI_CODE_SUPERVISED_SERVER_ENV] !== undefined;
 }
 
 export function restoreServerEnv(): void {
@@ -71,7 +72,7 @@ export function followSupervisor(handlers: SupervisedServerHandlers): void {
   process.send?.('handles-signals');
 }
 
-export function superviseServer(runInThisProcess: () => void): void {
+function superviseServer(startApp: () => void): void {
   const heapReport = join(getDataDir(), 'server', `out-of-memory-${process.pid}.json`);
   let child: ChildProcess;
   try {
@@ -82,7 +83,7 @@ export function superviseServer(runInThisProcess: () => void): void {
   }
   const { pid } = child;
   if (pid === undefined) {
-    child.once('error', runInThisProcess);
+    child.once('error', startApp);
     return;
   }
   child.on('error', () => {});

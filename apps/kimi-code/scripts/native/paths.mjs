@@ -34,6 +34,10 @@ export function nativeEarlyBundlePath() {
   return resolve(nativeIntermediatesDir(), 'early.cjs');
 }
 
+export function nativeSupervisorBundlePath() {
+  return resolve(nativeIntermediatesDir(), 'supervisor.cjs');
+}
+
 export function nativeBlobPath() {
   return resolve(nativeIntermediatesDir(), 'kimi.blob');
 }
