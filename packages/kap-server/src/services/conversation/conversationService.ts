@@ -3,6 +3,7 @@ import {
   Error2,
   ErrorCodes,
   IAgentLifecycleService,
+  IEventBus,
   ISessionManager,
   ISessionStateService,
   MAIN_AGENT_ID,
@@ -21,20 +22,31 @@ import type { ConversationTurn } from '../../protocol/conversation';
 import { ensureMainAgent } from '../../transport/mainAgent';
 import { ConversationFeed } from './conversationFeed';
 import type { ConversationFork } from './conversationFold';
+import { LiveStep } from './liveStep';
+
+const UNUSED_FEED_MS = 60_000;
 
 export interface ConversationFeedCreated {
   readonly sessionId: string;
   readonly agentId: string;
 }
 
-interface SessionFeeds {
+interface AgentConversation {
+  readonly context: AgentContext;
+  readonly handle: IAgentScopeHandle;
+  readonly step: LiveStep;
+  feed?: ConversationFeed;
+  release?: ReturnType<typeof setTimeout>;
+}
+
+interface SessionConversations {
   readonly session: ISessionScopeHandle;
-  readonly feeds: Map<string, { readonly context: AgentContext; readonly feed: ConversationFeed }>;
+  readonly agents: Map<string, AgentConversation>;
   readonly watches: IDisposable[];
 }
 
 export class ConversationService implements IDisposable {
-  private readonly sessions = new Map<string, SessionFeeds>();
+  private readonly sessions = new Map<string, SessionConversations>();
   private readonly listeners = new Set<(created: ConversationFeedCreated) => void>();
   private readonly creations: IDisposable | undefined;
 
@@ -64,7 +76,7 @@ export class ConversationService implements IDisposable {
     if (handle === undefined) {
       throw new Error2(ErrorCodes.AGENT_NOT_FOUND, `agent not found: ${agentId}`);
     }
-    return this.attach(sessionId, this.watch(sessionId, session), handle).ready;
+    return this.attached(sessionId, session, handle);
   }
 
   async mainTurns(sessionId: string): Promise<readonly ConversationTurn[] | undefined> {
@@ -72,7 +84,7 @@ export class ConversationService implements IDisposable {
     if (session === undefined) return undefined;
     const handle = await getOrRestoreAgent(session, MAIN_AGENT_ID);
     if (handle === undefined) return undefined;
-    return (await this.attach(sessionId, this.watch(sessionId, session), handle).ready).turns();
+    return (await this.attached(sessionId, session, handle)).turns();
   }
 
   onDidCreateFeed(listener: (created: ConversationFeedCreated) => void): IDisposable {
@@ -86,43 +98,79 @@ export class ConversationService implements IDisposable {
     this.listeners.clear();
   }
 
-  private watch(sessionId: string, session: ISessionScopeHandle): SessionFeeds {
+  private watch(sessionId: string, session: ISessionScopeHandle): SessionConversations {
     const existing = this.sessions.get(sessionId);
     if (existing?.session === session) return existing;
     if (existing !== undefined) this.drop(sessionId, existing.session);
     const agents = session.accessor.get(IAgentLifecycleService);
-    const entry: SessionFeeds = { session, feeds: new Map(), watches: [] };
+    const entry: SessionConversations = { session, agents: new Map(), watches: [] };
     this.sessions.set(sessionId, entry);
     entry.watches.push(
       agents.onDidCreateScope(({ handle }) => {
-        this.attach(sessionId, entry, handle);
+        this.track(sessionId, entry, handle);
       }),
       agents.onDidClose((agent) => {
-        const closed = entry.feeds.get(agent.agentId);
+        const closed = entry.agents.get(agent.agentId);
         if (closed?.context !== agent) return;
-        entry.feeds.delete(agent.agentId);
-        closed.feed.dispose();
+        entry.agents.delete(agent.agentId);
+        closeConversation(closed);
       }),
     );
     for (const agent of agents.list()) {
       const handle = agents.handleOf(agent.agentId);
-      if (handle !== undefined) this.attach(sessionId, entry, handle);
+      if (handle !== undefined) this.track(sessionId, entry, handle);
     }
     return entry;
   }
 
-  private attach(sessionId: string, entry: SessionFeeds, handle: IAgentScopeHandle): ConversationFeed {
+  private track(sessionId: string, entry: SessionConversations, handle: IAgentScopeHandle): AgentConversation {
     const context = agentContextOf(handle);
-    const previous = entry.feeds.get(handle.id);
-    if (previous?.context === context) return previous.feed;
-    previous?.feed.dispose();
-    const feed = new ConversationFeed(handle, forkOf(entry.session, handle.id));
-    entry.feeds.set(handle.id, { context, feed });
-    feed.ready.catch(() => {
-      if (entry.feeds.get(handle.id)?.feed === feed) entry.feeds.delete(handle.id);
-    });
-    for (const listener of this.listeners) listener({ sessionId, agentId: handle.id });
+    const previous = entry.agents.get(handle.id);
+    if (previous?.context === context) return previous;
+    if (previous !== undefined) closeConversation(previous);
+    const agent: AgentConversation = { context, handle, step: new LiveStep(handle.accessor.get(IEventBus)) };
+    entry.agents.set(handle.id, agent);
+    if (handle.id === MAIN_AGENT_ID) this.attach(sessionId, entry, agent);
+    else this.announce(sessionId, handle.id);
+    return agent;
+  }
+
+  private async attached(sessionId: string, session: ISessionScopeHandle, handle: IAgentScopeHandle): Promise<ConversationFeed> {
+    const entry = this.watch(sessionId, session);
+    const agent = this.track(sessionId, entry, handle);
+    const feed = await this.attach(sessionId, entry, agent).ready;
+    this.releaseWhenUnused(agent);
     return feed;
+  }
+
+  private attach(sessionId: string, entry: SessionConversations, agent: AgentConversation): ConversationFeed {
+    if (agent.feed !== undefined) return agent.feed;
+    const feed = new ConversationFeed(agent.handle, {
+      fork: forkOf(entry.session, agent.handle.id),
+      step: agent.step,
+      onUnwatched: () => { this.releaseWhenUnused(agent); },
+    });
+    agent.feed = feed;
+    feed.ready.catch(() => {
+      if (agent.feed === feed) agent.feed = undefined;
+    });
+    this.announce(sessionId, agent.handle.id);
+    return feed;
+  }
+
+  private releaseWhenUnused(agent: AgentConversation): void {
+    if (agent.handle.id === MAIN_AGENT_ID || agent.feed === undefined) return;
+    clearTimeout(agent.release);
+    agent.release = setTimeout(() => {
+      if (agent.feed?.watched !== false) return;
+      agent.feed.dispose();
+      agent.feed = undefined;
+    }, UNUSED_FEED_MS);
+    agent.release.unref?.();
+  }
+
+  private announce(sessionId: string, agentId: string): void {
+    for (const listener of this.listeners) listener({ sessionId, agentId });
   }
 
   private drop(sessionId: string, session: ISessionScopeHandle): void {
@@ -130,8 +178,14 @@ export class ConversationService implements IDisposable {
     if (entry?.session !== session) return;
     this.sessions.delete(sessionId);
     for (const watch of entry.watches) watch.dispose();
-    for (const { feed } of entry.feeds.values()) feed.dispose();
+    for (const agent of entry.agents.values()) closeConversation(agent);
   }
+}
+
+function closeConversation({ step, feed, release }: AgentConversation): void {
+  clearTimeout(release);
+  step.dispose();
+  feed?.dispose();
 }
 
 function forkOf(session: ISessionScopeHandle, agentId: string): ConversationFork | undefined {
