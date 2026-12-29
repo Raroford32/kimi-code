@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { IConfigService, IHostProcessService, resolveAgentTaskConfig } from '@moonshot-ai/agent-core-v2';
 import type { IAuthTokenService, ServerLogger } from '@moonshot-ai/kap-server';
 import { KIMI_AGENT_PROTOCOL_VERSION } from '@moonshot-ai/kap-server/protocol-version';
-import { flushDiagnosticLogs, log } from '@moonshot-ai/kimi-code-sdk';
+import { flushDiagnosticLogs, log } from '@moonshot-ai/kimi-code-sdk/lite';
 import { shutdownTelemetry, track } from '@moonshot-ai/kimi-telemetry';
 import chalk from 'chalk';
 import { type Command, Option } from 'commander';
