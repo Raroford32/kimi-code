@@ -261,7 +261,7 @@ export class WsConnectionV1 implements BroadcastTarget {
 
   private sendSubscribedFrame(frame: OutboundFrame): void {
     if (this.closed) return;
-    this.outbound.push(frame);
+    this.outbound.push(frame, !this.canSend());
     if (this.isAwaitedPage(frame)) {
       this.sendQueued();
       return;
@@ -275,7 +275,7 @@ export class WsConnectionV1 implements BroadcastTarget {
 
   private sendImmediateFrame(frame: OutboundFrame): void {
     if (this.closed) return;
-    this.outbound.push(frame);
+    this.outbound.push(frame, !this.canSend());
     this.flush();
   }
 

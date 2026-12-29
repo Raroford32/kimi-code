@@ -55,14 +55,14 @@ export class OutboundQueue {
     return this.behind.size > 0;
   }
 
-  push(frame: OutboundFrame): void {
+  push(frame: OutboundFrame, join: boolean): void {
     const conversation = isRestoredByPage(frame) ? { sessionId: frame.session_id, agentId: frame.agent_id } : undefined;
     const stream = conversation === undefined ? outputStreamOf(frame) : streamKey('conversation', conversation.sessionId, conversation.agentId);
     if (conversation !== undefined && this.behind.has(stream!)) {
       if (frame.type === 'turns') this.onFallBehind(conversation);
       return;
     }
-    const newest = stream === undefined ? undefined : this.newest.get(stream);
+    const newest = stream === undefined || !join ? undefined : this.newest.get(stream);
     const merged = newest === undefined ? undefined : mergeFrames(newest.frame, frame);
     if (newest !== undefined && merged !== undefined) {
       const added = deltaBytes(frame);

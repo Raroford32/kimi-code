@@ -10,7 +10,7 @@ interface Frame extends OutboundFrame {
 function open(limitBytes = 10_000) {
   const behind: ConversationAddress[] = [];
   const queue = new OutboundQueue(limitBytes, (conversation) => { behind.push(conversation); });
-  const send = (...frames: readonly Frame[]): void => { for (const frame of frames) queue.push(frame); };
+  const send = (...frames: readonly Frame[]): void => { for (const frame of frames) queue.push(frame, true); };
   const read = (count = Number.POSITIVE_INFINITY): Frame[] => {
     const sent: Frame[] = [];
     queue.drain(() => sent.length < count, (text) => { sent.push(JSON.parse(text) as Frame); });
@@ -60,6 +60,12 @@ describe('frames that wait for a client', () => {
 
     send(delta('again'), delta('x', { itemId: 'b' }), delta('y', { itemId: 'b', field: 'output' }), delta('z', { agentId: 'child', itemId: 'b' }), delta('!', { itemId: 'b', field: 'output' }));
     expect(read()).toEqual([delta('again'), delta('x', { itemId: 'b' }), delta('y!', { itemId: 'b', field: 'output' }), delta('z', { agentId: 'child', itemId: 'b' })]);
+  });
+
+  it('leaves frames as they are for a client that keeps up', () => {
+    const { queue, read } = open();
+    for (const text of ['Hel', 'lo ']) queue.push(delta(text), false);
+    expect(read()).toEqual([delta('Hel'), delta('lo ')]);
   });
 
   it('joins the changes of one item without clearing what a later change leaves out', () => {
