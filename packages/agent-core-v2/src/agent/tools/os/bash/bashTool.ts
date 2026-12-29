@@ -195,6 +195,7 @@ export class BashTool implements IBashTool {
     cwd: string | undefined,
     command: string,
     outputFile: string | undefined,
+    cpus: readonly number[] | undefined,
   ): Promise<IHostProcess> {
     const env = view.host;
     const effectiveCwd = view.resolve(cwd ?? view.workDir);
@@ -214,6 +215,7 @@ export class BashTool implements IBashTool {
       env: noninteractiveEnv,
       outputFile,
       agentCommand: true,
+      cpus,
     });
   }
 
@@ -295,7 +297,7 @@ export class BashTool implements IBashTool {
       (reason === CLOSED || reason instanceof SessionClosedError) && keepsRunning();
     let proc: IHostProcess;
     try {
-      proc = await this.spawn(lease.environment.process!, view, args.cwd, command, candidateOutputFile);
+      proc = await this.spawn(lease.environment.process!, view, args.cwd, command, candidateOutputFile, admitted?.cpus);
       proc = lease.track(
         proc,
         this.ctx.sessionId,
