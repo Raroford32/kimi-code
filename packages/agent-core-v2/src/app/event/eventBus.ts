@@ -8,7 +8,7 @@ import type { AgentDomainTrait, Event2, Event2Class } from './event2';
 export interface EventFilter {
   /** Events that this agent published or that carry its id. */
   readonly agentId?: string;
-  /** Events whose class reports one of these through `subtypeOf`. */
+  /** Events whose class reports one of these through `subtypeOf`. A class without subtypes is not narrowed. */
   readonly subtypes?: readonly string[];
 }
 

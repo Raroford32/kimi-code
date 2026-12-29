@@ -43,7 +43,7 @@ class ListenerList {
     let selection = this.selections.get(subtype);
     if (selection === undefined) {
       selection = Array.from(this.listeners).filter(
-        ({ subtypes }) => subtypes === undefined || (subtype !== undefined && subtypes.includes(subtype)),
+        ({ subtypes }) => subtypes === undefined || subtype === undefined || subtypes.includes(subtype),
       );
       this.selections.set(subtype, selection);
     }
