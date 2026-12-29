@@ -2319,7 +2319,7 @@ describe('SessionEventBroadcaster', () => {
 
       await bc.subscribe('s1', target, ['main'], undefined, { debugContext: true });
       await vi.waitFor(() => expect(pagesOf(frames)).toHaveLength(2));
-      expect(feed.pageOptions).toEqual([undefined, { debugContext: true }]);
+      expect(feed.pageOptions.map((options) => options?.debugContext === true)).toEqual([false, true]);
       expect(types(frames).slice(-2)).toEqual(['turns', 'model_context.snapshot']);
       expect(frames.at(-1)).toMatchObject({ session_id: 's1', agent_id: 'main', system_prompt: 'You are helpful.' });
       expect([feed.listeners.size, feed.debugListeners.size]).toEqual([0, 1]);

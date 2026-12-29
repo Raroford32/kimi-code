@@ -82,6 +82,7 @@ import type {
 import { workspaceRootOf } from '../../../services/workspaceVisibility';
 import { mapError } from '../../errors';
 import { ensureMainAgent, MAIN_AGENT_ID } from '../../mainAgent';
+import { PendingEvents } from './conversationFrames';
 import { SessionAgentFeed } from './sessionAgentFeed';
 import { SessionTaskFeed } from './sessionTaskFeed';
 import { toTaskMessage } from './taskState';
@@ -125,13 +126,15 @@ interface AgentSubscription {
   generation: number;
   debugContext: boolean;
   conversation?: ConversationAttachment;
+  paused?: true;
+  ended?: true;
 }
 
 interface ConversationAttachment {
   readonly feed: ConversationFeed;
   readonly listener: IDisposable;
   readonly debugContext: boolean;
-  pending?: FeedEvent[];
+  pending?: PendingEvents;
 }
 
 export interface SessionSubscribeOptions {
@@ -144,6 +147,7 @@ interface WorkTracker {
 }
 
 const CONVERSATION_PAGE_TURNS = 10;
+const PENDING_EVENTS_BYTES = 1024 * 1024;
 
 function disposeSessionState(state: SessionState): void {
   for (const d of state.lifecycleDisposables) d.dispose();
@@ -335,9 +339,29 @@ export class SessionEventBroadcaster {
     for (const sessionId of this.sessionsOf(target)) this.unsubscribe(sessionId, target);
   }
 
-  private async sync(state: SessionState, target: BroadcastTarget, agentId: string): Promise<void> {
+  pauseConversation(sessionId: string, target: BroadcastTarget, agentId: string): void {
+    const subscription = this.sessions.get(sessionId)?.targets.get(target)?.get(agentId);
+    if (subscription !== undefined) subscription.paused = true;
+  }
+
+  async resumeConversation(sessionId: string, target: BroadcastTarget, agentId: string): Promise<void> {
+    const state = this.sessions.get(sessionId);
+    const subscription = state?.targets.get(target)?.get(agentId);
+    if (state === undefined || subscription?.paused !== true) return;
+    subscription.paused = undefined;
+    if (subscription.ended !== true) {
+      await this.sync(state, target, agentId, true);
+      return;
+    }
+    if (subscription.conversation !== undefined) await this.sendPage(state, target, agentId, subscription.conversation);
+    if (subscription.paused !== undefined) return;
+    this.endSubscription(state, target, agentId);
+    this.evictDetachedSession(sessionId);
+  }
+
+  private async sync(state: SessionState, target: BroadcastTarget, agentId: string, reload = false): Promise<void> {
     const subscription = state.targets.get(target)?.get(agentId);
-    if (subscription === undefined) return;
+    if (subscription === undefined || subscription.paused === true || subscription.ended === true) return;
     const generation = ++subscription.generation;
     const current = (): boolean =>
       state.targets.get(target)?.get(agentId) === subscription && subscription.generation === generation;
@@ -365,7 +389,11 @@ export class SessionEventBroadcaster {
       }
       return;
     }
-    if (!current() || subscription.conversation?.feed === feed) return;
+    if (!current()) return;
+    if (subscription.conversation?.feed === feed) {
+      if (reload) await this.sendPage(state, target, agentId, subscription.conversation);
+      return;
+    }
     subscription.conversation?.listener.dispose();
     const forward = (event: FeedEvent): void => {
       this.forwardConversation(state, target, agentId, attachment, event);
@@ -407,7 +435,8 @@ export class SessionEventBroadcaster {
     attachment: ConversationAttachment,
     event: FeedEvent,
   ): void {
-    if (state.targets.get(target)?.get(agentId)?.conversation !== attachment) return;
+    const subscription = state.targets.get(target)?.get(agentId);
+    if (subscription?.conversation !== attachment || subscription.paused === true) return;
     if (attachment.pending !== undefined) attachment.pending.push(event);
     else this.sendConversation(target, state.sessionId, agentId, event);
   }
@@ -418,30 +447,35 @@ export class SessionEventBroadcaster {
     agentId: string,
     attachment: ConversationAttachment,
   ): Promise<void> {
-    const pending: FeedEvent[] = [];
-    attachment.pending = pending;
-    const page = attachment.debugContext
-      ? await attachment.feed.page(undefined, CONVERSATION_PAGE_TURNS, { debugContext: true })
-      : await attachment.feed.page(undefined, CONVERSATION_PAGE_TURNS);
-    if (state.targets.get(target)?.get(agentId)?.conversation !== attachment) return;
-    attachment.pending = undefined;
-    try {
-      target.send({
-        type: 'turns',
-        session_id: state.sessionId,
-        agent_id: agentId,
-        event_created_at: new Date().toISOString(),
-        ...page,
-      });
-    } catch {
-    }
-    if (attachment.debugContext) {
-      const snapshot = attachment.feed.modelContextSnapshot();
-      if (snapshot.system_prompt !== undefined || snapshot.tools !== undefined) {
-        this.sendConversation(target, state.sessionId, agentId, { type: 'model_context.snapshot', ...snapshot });
+    const loadedMedia = new Map<string, string>();
+    for (;;) {
+      const pending = new PendingEvents(PENDING_EVENTS_BYTES);
+      attachment.pending = pending;
+      const page = attachment.debugContext
+        ? await attachment.feed.page(undefined, CONVERSATION_PAGE_TURNS, { debugContext: true, loadedMedia })
+        : await attachment.feed.page(undefined, CONVERSATION_PAGE_TURNS, { loadedMedia });
+      if (state.targets.get(target)?.get(agentId)?.conversation !== attachment || attachment.pending !== pending) return;
+      if (pending.overflowed) continue;
+      attachment.pending = undefined;
+      try {
+        target.send({
+          type: 'turns',
+          session_id: state.sessionId,
+          agent_id: agentId,
+          event_created_at: new Date().toISOString(),
+          ...page,
+        });
+      } catch {
       }
+      if (attachment.debugContext) {
+        const snapshot = attachment.feed.modelContextSnapshot();
+        if (snapshot.system_prompt !== undefined || snapshot.tools !== undefined) {
+          this.sendConversation(target, state.sessionId, agentId, { type: 'model_context.snapshot', ...snapshot });
+        }
+      }
+      for (const event of pending.take()) this.sendConversation(target, state.sessionId, agentId, event);
+      return;
     }
-    for (const event of pending) this.sendConversation(target, state.sessionId, agentId, event);
   }
 
   private sendConversation(
@@ -594,19 +628,15 @@ export class SessionEventBroadcaster {
     frame: TaskEventMessage | AgentFeedMessage,
   ): void {
     const ended = frame.type === 'agent' && frame.status === 'ended';
-    let checkEvict = false;
     for (const [target, agents] of state.targets) {
       const subscription = agents.get(agentId);
       if (subscription === undefined) continue;
       if (ended) {
         subscription.conversation?.feed.flushPending();
-        releaseConversation(subscription);
-        if (agentId !== MAIN_AGENT_ID) {
-          agents.delete(agentId);
-          if (agents.size === 0) {
-            state.targets.delete(target);
-            checkEvict = true;
-          }
+        if (subscription.paused === true && agentId !== MAIN_AGENT_ID) {
+          subscription.ended = true;
+        } else {
+          this.endSubscription(state, target, agentId);
         }
       }
       try {
@@ -614,7 +644,17 @@ export class SessionEventBroadcaster {
       } catch {
       }
     }
-    if (checkEvict) this.evictDetachedSession(state.sessionId);
+    if (ended) this.evictDetachedSession(state.sessionId);
+  }
+
+  private endSubscription(state: SessionState, target: BroadcastTarget, agentId: string): void {
+    const agents = state.targets.get(target);
+    const subscription = agents?.get(agentId);
+    if (agents === undefined || subscription === undefined) return;
+    releaseConversation(subscription);
+    if (agentId === MAIN_AGENT_ID) return;
+    agents.delete(agentId);
+    if (agents.size === 0) state.targets.delete(target);
   }
 
   private trackWork(sessionId: string, session: ISessionScopeHandle): void {

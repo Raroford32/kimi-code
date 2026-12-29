@@ -12,6 +12,7 @@ import {
   PLUGIN_WS_REPLY_TYPES,
   PluginWsBridge,
 } from './pluginRequests';
+import { OutboundQueue, type OutboundFrame } from './outboundQueue';
 import { buildPing, buildResponse } from './protocol';
 import type {
   BroadcastDelivery,
@@ -36,8 +37,9 @@ const HEARTBEAT_STALL_FACTOR = 1.25;
 const DEFAULT_FLUSH_INTERVAL_MS = 16;
 const DEFAULT_MAX_BATCH_SIZE = 64;
 const DEFAULT_HIGH_WATER_MARK_BYTES = 1 << 20;
+const DEFAULT_QUEUE_LIMIT_BYTES = 1 << 20;
+const DEFAULT_CLOSE_LIMIT_BYTES = 64 << 20;
 const DEFAULT_BACKPRESSURE_RETRY_MS = 5;
-const DEFAULT_BACKPRESSURE_MAX_DELAY_MS = 100;
 
 interface InboundFrame {
   type: string;
@@ -56,6 +58,8 @@ export interface WsConnectionV1Options {
   readonly flushIntervalMs?: number;
   readonly maxBatchSize?: number;
   readonly highWaterMarkBytes?: number;
+  readonly queueLimitBytes?: number;
+  readonly closeLimitBytes?: number;
   readonly heartbeatIntervalMs?: number;
 }
 
@@ -71,6 +75,7 @@ export class WsConnectionV1 implements BroadcastTarget {
   private readonly flushIntervalMs: number;
   private readonly maxBatchSize: number;
   private readonly highWaterMarkBytes: number;
+  private readonly closeLimitBytes: number;
   private readonly heartbeatIntervalMs: number;
   private readonly taskRequests: TaskRequests;
   private readonly pluginBridge: PluginWsBridge | undefined;
@@ -78,10 +83,10 @@ export class WsConnectionV1 implements BroadcastTarget {
   private closed = false;
   private controlQueue: Promise<void> = Promise.resolve();
 
-  private outbound: unknown[] = [];
+  private readonly outbound: OutboundQueue;
   private flushTimer?: ReturnType<typeof setTimeout>;
   private backpressureRetryTimer?: ReturnType<typeof setTimeout>;
-  private backpressureSince?: number;
+  private catchingUp = false;
 
   private heartbeatTimer?: ReturnType<typeof setInterval>;
   private lastHeartbeatAt = performance.now();
@@ -98,6 +103,10 @@ export class WsConnectionV1 implements BroadcastTarget {
     this.flushIntervalMs = opts.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS;
     this.maxBatchSize = opts.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE;
     this.highWaterMarkBytes = opts.highWaterMarkBytes ?? DEFAULT_HIGH_WATER_MARK_BYTES;
+    this.closeLimitBytes = opts.closeLimitBytes ?? DEFAULT_CLOSE_LIMIT_BYTES;
+    this.outbound = new OutboundQueue(opts.queueLimitBytes ?? DEFAULT_QUEUE_LIMIT_BYTES, ({ sessionId, agentId }) => {
+      this.broadcaster.pauseConversation(sessionId, this, agentId);
+    });
     this.heartbeatIntervalMs = opts.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.taskRequests = new TaskRequests(opts.taskSource, {
       respond: (requestId, code, msg, task) => {
@@ -189,12 +198,12 @@ export class WsConnectionV1 implements BroadcastTarget {
     const sinceLastHeartbeat = now - this.lastHeartbeatAt;
     this.lastHeartbeatAt = now;
     if (!this.heartbeatExpired(now)) {
-      this.sendImmediateFrame(buildPing());
+      this.sendPing();
       return;
     }
     if (sinceLastHeartbeat > this.heartbeatIntervalMs * HEARTBEAT_STALL_FACTOR) {
       this.lastInboundAt = now;
-      this.sendImmediateFrame(buildPing());
+      this.sendPing();
       return;
     }
     setImmediate(() => {
@@ -203,8 +212,13 @@ export class WsConnectionV1 implements BroadcastTarget {
         this.close(1001, 'heartbeat timeout');
         return;
       }
-      this.sendImmediateFrame(buildPing());
+      this.sendPing();
     });
+  }
+
+  private sendPing(): void {
+    if (this.closed || this.socket.readyState !== this.socket.OPEN) return;
+    this.transmit(JSON.stringify(buildPing()));
   }
 
   private heartbeatExpired(now: number): boolean {
@@ -245,19 +259,19 @@ export class WsConnectionV1 implements BroadcastTarget {
     this.sendImmediateFrame(buildResponse(requestId, code, msg));
   }
 
-  private sendSubscribedFrame(msg: unknown): void {
+  private sendSubscribedFrame(frame: OutboundFrame): void {
     if (this.closed) return;
-    this.outbound.push(msg);
-    if (this.outbound.length >= this.maxBatchSize) {
+    this.outbound.push(frame);
+    if (this.outbound.length >= this.maxBatchSize || this.outbound.bytes >= this.highWaterMarkBytes) {
       this.flush();
       return;
     }
     this.scheduleFlush();
   }
 
-  private sendImmediateFrame(msg: unknown): void {
+  private sendImmediateFrame(frame: OutboundFrame): void {
     if (this.closed) return;
-    this.outbound.push(msg);
+    this.outbound.push(frame);
     this.flush();
   }
 
@@ -270,39 +284,27 @@ export class WsConnectionV1 implements BroadcastTarget {
     this.flushTimer.unref?.();
   }
 
-  private flush(force = false): void {
+  private flush(): void {
     if (this.flushTimer !== undefined) {
       clearTimeout(this.flushTimer);
       this.flushTimer = undefined;
     }
-    if (this.outbound.length === 0) return;
-    if (this.closed || this.socket.readyState !== this.socket.OPEN) {
-      this.outbound = [];
-      return;
-    }
-
-    if (!force && this.socket.bufferedAmount > this.highWaterMarkBytes) {
-      this.deferForBackpressure();
-      return;
-    }
-    this.backpressureSince = undefined;
-
-    const frames = this.outbound;
-    this.outbound = [];
-    for (const frame of frames) {
-      if (this.closed || this.socket.readyState !== this.socket.OPEN) return;
-      try {
-        this.socket.send(JSON.stringify(frame));
-      } catch {
-      }
-    }
+    this.outbound.drain(() => this.canSend(), (text) => { this.transmit(text); });
+    if (this.closed || this.socket.readyState !== this.socket.OPEN) this.outbound.clear();
+    else if (!this.canSend()) this.holdBack();
+    else if (this.outbound.hasBehind) this.catchUp();
   }
 
-  private deferForBackpressure(): void {
-    const now = Date.now();
-    if (this.backpressureSince === undefined) this.backpressureSince = now;
-    if (now - this.backpressureSince >= DEFAULT_BACKPRESSURE_MAX_DELAY_MS) {
-      this.flush(true);
+  private canSend(): boolean {
+    return !this.closed && this.socket.readyState === this.socket.OPEN && this.socket.bufferedAmount <= this.highWaterMarkBytes;
+  }
+
+  private holdBack(): void {
+    if (this.outbound.length === 0 && !this.outbound.hasBehind) return;
+    this.outbound.fit();
+    if (this.outbound.bytes > this.closeLimitBytes) {
+      this.outbound.clear();
+      this.close(1013, 'client reads too slowly');
       return;
     }
     if (this.backpressureRetryTimer !== undefined) return;
@@ -313,9 +315,28 @@ export class WsConnectionV1 implements BroadcastTarget {
     this.backpressureRetryTimer.unref?.();
   }
 
+  private catchUp(): void {
+    if (this.catchingUp) return;
+    const next = this.outbound.takeBehind();
+    if (next === undefined) return;
+    this.catchingUp = true;
+    const done = (): void => {
+      this.catchingUp = false;
+      this.flush();
+    };
+    void this.broadcaster.resumeConversation(next.sessionId, this, next.agentId).then(done, done);
+  }
+
+  private transmit(text: string): void {
+    try {
+      this.socket.send(text);
+    } catch {
+    }
+  }
+
   close(code = 1000, reason?: string): void {
     if (this.closed) return;
-    this.flush(true);
+    this.outbound.drain(() => true, (text) => { this.transmit(text); });
     try {
       this.socket.close(code, reason);
     } catch {
@@ -328,7 +349,7 @@ export class WsConnectionV1 implements BroadcastTarget {
     if (this.flushTimer !== undefined) clearTimeout(this.flushTimer);
     if (this.backpressureRetryTimer !== undefined) clearTimeout(this.backpressureRetryTimer);
     if (this.heartbeatTimer !== undefined) clearInterval(this.heartbeatTimer);
-    this.outbound = [];
+    this.outbound.clear();
     this.taskRequests.dispose();
     this.pluginBridge?.dispose();
     this.broadcaster.removeTarget(this);

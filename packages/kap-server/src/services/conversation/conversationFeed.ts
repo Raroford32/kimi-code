@@ -96,6 +96,7 @@ export type ModelContextListener = (event: FeedEvent) => void;
 
 export interface ConversationPageOptions {
   readonly debugContext?: boolean;
+  readonly loadedMedia?: Map<string, string>;
 }
 
 interface FlushTarget {
@@ -301,7 +302,7 @@ export class ConversationFeed implements IDisposable {
     for (const turn of selected.toReversed()) {
       const remaining = PAGE_BYTES - PAGE_ENVELOPE_BYTES - bytes;
       if (page.length > 0 && turnBytes(turn) > remaining) break;
-      const loaded = await this.withLoadedMedia(turn);
+      const loaded = await this.withLoadedMedia(turn, options.loadedMedia);
       const size = turnBytes(loaded);
       if (page.length > 0 && size > remaining) break;
       bytes += size;
@@ -796,14 +797,13 @@ export class ConversationFeed implements IDisposable {
     }
   }
 
-  private async withLoadedMedia(turn: DebugConversationTurn): Promise<DebugConversationTurn> {
+  private async withLoadedMedia(turn: DebugConversationTurn, loaded = new Map<string, string>()): Promise<DebugConversationTurn> {
     const refs = new Map<string, Media['kind']>();
     for (const media of turn.items.flatMap(mediaOf)) {
       if (media.kind !== 'file' && media.url?.startsWith(BLOBREF_PREFIX) === true) refs.set(media.url, media.kind);
     }
     if (refs.size === 0) return turn;
-    const loaded = new Map<string, string>();
-    await Promise.all([...refs].map(async ([ref, kind]) => {
+    await Promise.all([...refs].filter(([ref]) => !loaded.has(ref)).map(async ([ref, kind]) => {
       const url = await this.loadBlob(ref, kind);
       if (url !== undefined) loaded.set(ref, url);
     }));
