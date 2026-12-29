@@ -18,8 +18,8 @@ export interface HeapMonitor {
 // Below half of the limit the heap can double before it runs out, so collections stay rare and a burst of work fits. Above it, idle agents give way.
 const LIVE_HEAP_SHARE = 0.5;
 
-// Up to about 450 MB V8 finds the live data on its worker threads, and a full collection takes 40 ms of the main thread at most. Beyond that the main thread has to help, in one go: 275 ms at 540 MB, 776 ms at 1.5 GB. A larger heap does not change this, so it must not keep more idle agents.
-const LIVE_BYTES_COLLECTED_IN_BACKGROUND = 400 * 1024 * 1024;
+// A full collection can stop the server for up to 0.5 ms per MB of live data, however large the heap is: 180 ms at 400 MB, 400 ms at 950 MB and 750 ms at 1.5 GB were measured. Idle agents must not take it beyond 0.2 s.
+const LIVE_BYTES_WITH_SHORT_PAUSES = 400 * 1024 * 1024;
 
 // Measured on idle agents with journals from 1 KB to 20 MB.
 const IDLE_SCOPE_BASE_BYTES = 1.3 * 1024 * 1024;
@@ -32,10 +32,14 @@ export function idleScopeBytes(journalBytes: number): number {
 export class HeapIdleScopeLimit implements IdleScopeLimit {
   private readonly exceededEmitter = new Emitter<void>();
   readonly onDidExceed = this.exceededEmitter.event;
-  private overBytes = 0;
+  private overBytes = Number.NEGATIVE_INFINITY;
+
+  // Full collections are rare: 200 agents and more finish between two of them. What the agents loaded since the last one take up is not in its reading, and counted here.
+  private loadedSince = new WeakMap<object, number>();
 
   observe({ liveBytes, limitBytes }: HeapReading): void {
-    this.overBytes = liveBytes - Math.min(limitBytes * LIVE_HEAP_SHARE, LIVE_BYTES_COLLECTED_IN_BACKGROUND);
+    this.loadedSince = new WeakMap();
+    this.overBytes = liveBytes - Math.min(limitBytes * LIVE_HEAP_SHARE, LIVE_BYTES_WITH_SHORT_PAUSES);
     if (this.overBytes > 0) this.exceededEmitter.fire();
   }
 
@@ -43,6 +47,17 @@ export class HeapIdleScopeLimit implements IdleScopeLimit {
     let over = this.overBytes;
     for (const scope of leaving) over -= scope.bytes;
     return over > 0;
+  }
+
+  loaded(agent: object): void {
+    this.loadedSince.set(agent, 0);
+  }
+
+  becameIdle({ agent, bytes }: IdleScope): void {
+    const counted = this.loadedSince.get(agent);
+    if (counted === undefined) return;
+    this.loadedSince.set(agent, bytes);
+    this.overBytes += bytes - counted;
   }
 
   released(scope: IdleScope): void {

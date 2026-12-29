@@ -883,6 +883,7 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
   let closingAgents: Set<string>;
   let willClose: Emitter<AgentContext>;
   let didClose: Emitter<AgentContext>;
+  let didCreate: Emitter<AgentContext>;
   let removeAgent: Mock<(context: AgentContext) => Promise<void>>;
   let bus: EventBusService;
   let logs: ReturnType<typeof recordingLog>;
@@ -896,6 +897,7 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
     closingAgents = new Set();
     willClose = disposables.add(new Emitter<AgentContext>());
     didClose = disposables.add(new Emitter<AgentContext>());
+    didCreate = disposables.add(new Emitter<AgentContext>());
     bus = disposables.add(new EventBusService());
     logs = recordingLog();
     removeAgent = vi.fn(async (context: AgentContext) => {
@@ -907,7 +909,7 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
     });
     ix.stub(IAgentLifecycleService, {
       _serviceBrand: undefined,
-      onDidCreate: Event.None,
+      onDidCreate: didCreate.event,
       onDidCreateScope: Event.None,
       onWillClose: willClose.event,
       onDidClose: didClose.event,
@@ -989,6 +991,15 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
       handles.set(agentId, loopHandle(agentId, idleLoop, undefined, { journalBytes: () => journalBytes }));
     }
     finish(...agentIds);
+    return agentIds;
+  }
+
+  function load(count: number, prefix = 'agent'): string[] {
+    const agentIds = Array.from({ length: count }, (_, index) => `${prefix}-${String(index)}`);
+    for (const agentId of agentIds) {
+      handles.set(agentId, idleHandle(agentId));
+      didCreate.fire(stubAgentContext(agentId));
+    }
     return agentIds;
   }
 
@@ -1396,7 +1407,7 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
       startCache({ [SUBAGENT_SCOPE_CACHE_SIZE_ENV]: '' });
     });
 
-    it('keeps every finished subagent while there is little live data to collect', async () => {
+    it('keeps every finished subagent while a full collection stays short', async () => {
       const agentIds = finishIdle(250);
       heap.fire({ liveBytes: 390 * MB, limitBytes: 2_240 * MB });
       await evictionsSettled();
@@ -1413,6 +1424,32 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
       });
       await evictionsSettled();
       expect(handles.size).toBe(50);
+    });
+
+    it('counts what the subagents loaded since the last collection take up', async () => {
+      heap.fire({ liveBytes: 300 * MB, limitBytes: 2_240 * MB });
+      const agentIds = load(100);
+      finish(...agentIds);
+
+      await vi.waitFor(() => {
+        expect([...handles.keys()]).toEqual(agentIds.slice(24));
+      });
+      await evictionsSettled();
+      expect(handles.size).toBe(76);
+    });
+
+    it('counts a subagent once, whether it ran during the last collection or was resumed since', async () => {
+      const running = load(70);
+      heap.fire({ liveBytes: 300 * MB, limitBytes: 2_240 * MB });
+      finish(...running);
+      const later = load(70, 'later');
+      for (let run = 0; run < 3; run += 1) {
+        for (const agentId of later) bus.publish(new SubagentStarted({ subagentId: agentId }));
+        finish(...later);
+      }
+
+      await evictionsSettled();
+      expect(handles.size).toBe(140);
     });
 
     it('releases the subagent unused for longest whichever session it belongs to', async () => {
@@ -1443,7 +1480,7 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
 
     it('releases sooner when the heap is small, and fewer when each holds a long history', async () => {
       const agentIds = finishIdle(100, 10 * MB);
-      heap.fire({ liveBytes: 400 * MB, limitBytes: 600 * MB });
+      heap.fire({ liveBytes: 300 * MB, limitBytes: 400 * MB });
 
       await vi.waitFor(() => {
         expect([...handles.keys()]).toEqual(agentIds.slice(8));

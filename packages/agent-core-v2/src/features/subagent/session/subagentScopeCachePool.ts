@@ -3,6 +3,9 @@ import { onUnexpectedError } from '#/_base/errors/unexpectedError';
 import { Event } from '#/_base/event';
 
 export interface IdleScope {
+  /** The loaded agent. It stays the same while the agent runs and becomes idle again. */
+  readonly agent: object;
+
   /** What evicting the scope is expected to free. */
   readonly bytes: number;
 
@@ -21,6 +24,10 @@ export interface IdleScopeLimit {
   /** Whether another idle scope has to go, given the ones already on their way out. */
   exceeded(idle: number, leaving: ReadonlySet<IdleScope>): boolean;
 
+  loaded(agent: object): void;
+
+  becameIdle(scope: IdleScope): void;
+
   released(scope: IdleScope): void;
 }
 
@@ -32,6 +39,10 @@ export class FixedIdleScopeLimit implements IdleScopeLimit {
   exceeded(idle: number, leaving: ReadonlySet<IdleScope>): boolean {
     return idle - leaving.size > this.capacity;
   }
+
+  loaded(): void {}
+
+  becameIdle(): void {}
 
   released(): void {}
 }
@@ -58,9 +69,14 @@ export class IdleScopePool extends Disposable {
     return this.idle.size;
   }
 
+  loaded(agent: object): void {
+    this.limit.loaded(agent);
+  }
+
   add(scope: IdleScope): void {
     this.idle.delete(scope);
     this.idle.add(scope);
+    this.limit.becameIdle(scope);
     this.wake();
   }
 

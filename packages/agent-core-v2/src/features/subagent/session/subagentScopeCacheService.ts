@@ -26,7 +26,7 @@ const LOOKUP_HOLD_MS = 10_000;
 
 interface IdleSubagentScope extends IdleScope {
   readonly agentId: string;
-  readonly handle: IAgentScopeHandle;
+  readonly agent: IAgentScopeHandle;
 }
 
 export class SessionSubagentScopeCacheService
@@ -69,6 +69,8 @@ export class SessionSubagentScopeCacheService
     this._register(
       this.agentLifecycle.onDidCreate((agent) => {
         this.revive(agent.agentId);
+        const handle = this.agentLifecycle.handleOf(agent.agentId);
+        if (handle !== undefined) this.pool?.loaded(handle);
       }),
     );
     this._register(
@@ -132,7 +134,7 @@ export class SessionSubagentScopeCacheService
     if (handle === undefined) return;
     const scope: IdleSubagentScope = {
       agentId,
-      handle,
+      agent: handle,
       bytes: idleScopeBytes(handle.accessor.get(IWireService)?.journalBytes?.() ?? 0),
       evictable: () => this.evictable(scope),
       evict: (needed) => this.evict(scope, needed),
@@ -152,7 +154,7 @@ export class SessionSubagentScopeCacheService
   }
 
   private evictable(scope: IdleSubagentScope): boolean {
-    const { agentId, handle } = scope;
+    const { agentId, agent: handle } = scope;
     if (this.idle.get(agentId) !== scope || this.holds.has(agentId)) return false;
     if (this.agentLifecycle.handleOf(agentId) !== handle) return false;
     if (!isBusy(handle)) return true;
@@ -161,7 +163,7 @@ export class SessionSubagentScopeCacheService
   }
 
   private async evict(scope: IdleSubagentScope, needed: () => boolean): Promise<boolean> {
-    const { agentId, handle } = scope;
+    const { agentId, agent: handle } = scope;
     const startedAt = Date.now();
     try {
       await handle.accessor.get(IEventDispatcher).flush();

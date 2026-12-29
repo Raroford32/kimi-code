@@ -48,6 +48,7 @@ describe('the idle subagents a process keeps loaded', () => {
     pool = disposables.add(new SubagentScopeBudgetService()).pool;
     for (const name of ['finished first', 'finished last']) {
       pool.add({
+        agent: {},
         bytes: GB,
         evictable: () => true,
         evict: async () => {
