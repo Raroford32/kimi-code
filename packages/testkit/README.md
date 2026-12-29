@@ -8,6 +8,7 @@ Shared test infrastructure for this repository: a protocol-level fake model, fak
 | `@moonshot-ai/testkit/services` | fake Kimi managed services: session titles, feedback with signed uploads, client configs and the plugin marketplace with its archives, scripted and recorded like the fake model; a fake HTTP CONNECT proxy and a fake models.dev-format model catalog |
 | `@moonshot-ai/testkit/kap` | `startKap`: an in-process KAP server backed by the fake model; `KapProcess`: the CLI's `web --json` server in a child process; `KapClient`: the session operations both of them share, with REST and WebSocket clients and a turn reducer |
 | `@moonshot-ai/testkit/fixtures` | a loopback browser site with server-side save/upload records, temporary homes, a `config.toml` writer, git repositories with a linked worktree, environment isolation, the network guard, child processes that stay offline, the CLI command and environment, repository paths, directory snapshots, waits, timeouts, media samples, normalizers, zip archives, and fake MCP servers over stdio, streamable HTTP and SSE, and an Electron preload that stands in for the system browser |
+| `@moonshot-ai/testkit/load` | `runSwarmLoad`: whole swarms on a real `kimi web` process, measured from outside, with a scripted model in a process of its own; see [Swarm load](#swarm-load) |
 | `@moonshot-ai/testkit/contract` | a field-per-line summary of OpenAPI and AsyncAPI documents, a check that lists contract changes as breaking, non-breaking or unclassified, and a digest that ignores wording, for pinning an API level |
 | `@moonshot-ai/testkit/vitest` | fixture definitions for `test.extend` and the network guard hooks |
 | `@moonshot-ai/testkit/vitest/preset` | `useIsolatedTestProcess` and `useNetworkGuard` alone, for setup files: every test file runs its setup, so this entry leaves out the KAP harness and the fake model |
@@ -369,6 +370,30 @@ An interruption that already happened is available immediately. The returned cou
 `socket.turns(sessionId)` rebuilds turns from the live frames. After `turn.ended` has arrived it equals `kap.turns(sessionId)`, which is how a test checks that streaming and persistence agree.
 
 `runTurns(kap, model, { sessionId, from, to, turn? })` runs numbered turns one after another on a session of `startKap` or `KapProcess` and returns, for each turn, how long the first model request took to arrive, how long the turn took to go idle, and how many main requests it made. By default each turn reads `LONG_SESSION_NOTES`, which `longSessionNotes()` writes, and answers with the next turn's number; see [building a long session](docs/kap-scenarios.md#构造长会话).
+
+## Swarm load
+
+`runSwarmLoad({ name, load })` starts the CLI's web server through `KapProcess`, runs one or more `AgentSwarm` calls in a session and returns what an observer outside the server saw. The model, the health probe and the clients run outside the server, so measuring does not slow it down. It reads `/proc`, so it runs on Linux only.
+
+`load.members` sets the size and `load.member` changes what each member does:
+
+| `work` | A member's steps |
+|---|---|
+| `mixed` | Bash commands that print in small writes, `Read` with `Grep`, and `Write`; every `log.every`-th member prints one large log |
+| `reading` | mostly `Read` calls on files of about 11 KB, so the history grows with every request |
+| `compiling` | commands that each use `compile.cpuSeconds` of CPU and `compile.memoryMiB` of memory |
+
+`load.rounds` runs several swarms one after another, `load.resumes` resumes the members of the first one, and `load.memoryMiB` puts the server and every command into one memory cgroup, which needs cgroup v2 and root or passwordless `sudo`. `load.interruption` cancels the turn or its goal, disconnects the page for a while, or makes the model answer 429.
+
+The result holds, among other things:
+
+- `health.load`: latency of `/api/v1/healthz`. Slow answers (`timeouts`, over 800 ms) and failed ones are counted apart from the percentiles.
+- `rounds[].account`: what each party says about every member. `model` counts the reports the model sent, `result` the rows the parent agent received, `savedResult` the rows in the file that the result names, `frames` the `task` frames, and `page` the rows its task frames leave a page with after its reconnects (`rows`) next to those in the ended call (`resultRows`), which is what a page has to use once the call is over.
+- `memory.liveHeapPeakMiB`: the largest heap right after one of the server's own major collections. `heapPeakMiB` also counts garbage.
+- `memory.cgroup.events.oom_kill`: every process the kernel killed. `memory.cgroup.kills` names them, but only as far back as the kernel log reaches.
+- `processes.leftAfterShutdown`: commands that outlived the server. The run stops them after listing them.
+
+A server that dies does not fail the run: `ending` is then `server-exited`, and `failure` holds the end of its error output. Abort `signal` to end a run early: the server stops first, and `ending` is `stopped`. The [performance suite](../../tests/scenarios/perf/README.md) shows how to run a load from the command line and compare two results.
 
 ## Engine behaviors worth knowing
 

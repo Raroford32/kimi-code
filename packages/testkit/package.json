@@ -21,6 +21,10 @@
       "types": "./src/kap/index.ts",
       "default": "./src/kap/index.ts"
     },
+    "./load": {
+      "types": "./src/load/index.ts",
+      "default": "./src/load/index.ts"
+    },
     "./contract": {
       "types": "./src/contract/index.ts",
       "default": "./src/contract/index.ts"
