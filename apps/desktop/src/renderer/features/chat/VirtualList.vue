@@ -139,6 +139,11 @@ function onFocusChange(): void {
   queueMicrotask(trackFocus);
 }
 
+function onFocusOut(event: FocusEvent): void {
+  if (event.relatedTarget instanceof Node && root.value?.contains(event.relatedTarget)) return;
+  onFocusChange();
+}
+
 async function reveal(key: string): Promise<void> {
   if (!positions.value.has(key)) return;
   pinned.value = new Set([...pinned.value, key]);
@@ -200,7 +205,7 @@ defineExpose({ reveal, release });
 
 <template>
   <template v-if="!enabled"><slot v-for="(item, index) in items" :key="itemKey(item, index)" :item="item" :index="index" /></template>
-  <div v-else ref="root" class="virtual-list" @focusin="onFocusChange" @focusout="onFocusChange">
+  <div v-else ref="root" class="virtual-list" @focusin="onFocusChange" @focusout="onFocusOut">
     <template v-for="entry in layout.entries" :key="entry.key">
       <div v-if="entry.space > 0" class="virtual-space" aria-hidden="true" :style="{ height: `${entry.space}px` }" />
       <slot :item="items[entry.index]!" :index="entry.index" />

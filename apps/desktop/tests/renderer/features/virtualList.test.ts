@@ -251,6 +251,25 @@ describe('VirtualList with measured rows', () => {
     expect(document.activeElement).toBe(row('k400'));
   });
 
+  it('does not drop the row that is about to get the focus from one far outside the visible part', async () => {
+    await scrollTo(400 * SIZE);
+    row('k400')!.focus();
+    row('k400')!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    await Promise.resolve();
+    await scrollTo(0);
+    const next = row('k401')!;
+    const between = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(document.body);
+    row('k400')!.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: next }));
+    await nextTick();
+    expect(next.isConnected).toBe(true);
+    between.mockRestore();
+    next.focus();
+    await nextTick();
+    await nextTick();
+    expect(document.activeElement).toBe(next);
+    expect(rows()).toContain('k402');
+  });
+
   it('keeps what the reader looks at in place when a row above it grows, and gives the row its own height for good', async () => {
     await scrollTo(100 * SIZE);
     const before = topOf('k101');
