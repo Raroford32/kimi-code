@@ -1,5 +1,5 @@
 /* oxlint-disable typescript-eslint/no-unsafe-declaration-merging -- Event2 class+payload-interface declaration merging is the sanctioned event-declaration idiom. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { SyncDescriptor } from '#/_base/di/descriptors';
@@ -12,7 +12,7 @@ import { AgentEvent2, Event2 } from '#/app/event/event2';
 import { IEventBus } from '#/app/event/eventBus';
 import { AgentEventBusView, EventBusService } from '#/app/event/eventBusService';
 import '#/app/event/fiberEventResolver';
-import { makeAgentScopeContext } from '#/agent/scopeContext/scopeContext';
+import { makeAgentScopeContext, type IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 
 import { stubAgentContext } from '../../agent/agentContext/stubs';
 
@@ -573,5 +573,56 @@ describe('per-agent sharded channels', () => {
     expect(subscription).toBe(Disposable.None);
     expect(() => bus.publish(new TestAgentEvent({ agentId: 'a', value: 3 }), scopeA.agentContext)).not.toThrow();
     expect(seen).toEqual([]);
+  });
+});
+
+describe('work per event as a session gains agents', () => {
+  function listeningSession(agentCount: number): { bus: EventBusService; first: IAgentScopeContext; heard: string[] } {
+    const bus = new EventBusService();
+    const heard: string[] = [];
+    const scopes = Array.from({ length: agentCount }, (_, index) =>
+      makeAgentScopeContext({ agentId: `agent-${String(index)}`, agentScope: `agents/${String(index)}`, generation: 1 }),
+    );
+    for (const scope of scopes) {
+      const { agentId, agentContext } = scope;
+      bus.activateAgent(agentContext);
+      const view = new AgentEventBusView(bus, scope);
+      view.subscribe(TestAgentEvent, () => heard.push(`${agentId} view`));
+      view.subscribe(TestA, () => heard.push(`${agentId} plain`));
+      bus.subscribeAgent(agentContext, TestAgentEvent.type, () => heard.push(`${agentId} subscribeAgent`));
+      bus.onAgent(agentContext, TestAgentEvent, () => heard.push(`${agentId} onAgent`));
+    }
+    return { bus, first: scopes[0]!, heard };
+  }
+
+  function agentIdReads(agentCount: number): number {
+    const { bus, first, heard } = listeningSession(agentCount);
+    const event = new TestAgentEvent({ agentId: first.agentId, value: 1 });
+    let reads = 0;
+    Object.defineProperty(event, 'agentId', {
+      get: () => {
+        reads += 1;
+        return first.agentId;
+      },
+    });
+    bus.publish(event, first.agentContext);
+    expect(heard).toEqual(['agent-0 view', 'agent-0 subscribeAgent', 'agent-0 onAgent']);
+    return reads;
+  }
+
+  function sourceLookups(agentCount: number): number {
+    const { bus, first, heard } = listeningSession(agentCount);
+    const lookups = vi.spyOn(bus, 'sourceOf');
+    bus.publish(new TestA({ x: 1 }), first.agentContext);
+    expect(heard).toEqual(['agent-0 plain']);
+    return lookups.mock.calls.length;
+  }
+
+  it('checks an agent event only against the listeners of the agent that published it', () => {
+    expect(agentIdReads(500)).toBe(agentIdReads(1));
+  });
+
+  it('checks an event without an agent id only against the listeners of its publisher', () => {
+    expect(sourceLookups(500)).toBe(sourceLookups(1));
   });
 });

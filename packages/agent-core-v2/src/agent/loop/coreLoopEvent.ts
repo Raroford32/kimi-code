@@ -21,18 +21,30 @@ export class CoreLoopEvent extends AgentEvent2<CoreLoopEventPayload> {
   static override readonly type = 'core.loop.event';
   static override readonly durable = false;
   static override readonly observable = true;
+  static override readonly subtypeOf = ({ event }: CoreLoopEvent): LoopEmitted['type'] => event.type;
 }
 export interface CoreLoopEvent extends CoreLoopEventPayload {}
+
+const TURN_LIFECYCLE_TYPES = [
+  'turn.started',
+  'turn.resumed',
+  'step.started',
+  'turn.ended',
+] as const satisfies readonly LoopEmitted['type'][];
 
 export function onCoreLoopEvent<T extends LoopEmitted['type']>(
   bus: IEventBus,
   type: T,
   handler: (event: Extract<LoopEmitted, { type: T }>, envelope: CoreLoopEvent) => void,
 ): IDisposable {
-  return bus.subscribe(CoreLoopEvent, (envelope) => {
-    if (envelope.event.type !== type) return;
-    handler(envelope.event as Extract<LoopEmitted, { type: T }>, envelope);
-  });
+  return bus.subscribe(
+    CoreLoopEvent,
+    (envelope) => {
+      if (envelope.event.type !== type) return;
+      handler(envelope.event as Extract<LoopEmitted, { type: T }>, envelope);
+    },
+    { subtypes: [type] },
+  );
 }
 
 export interface CoreTurnStart {
@@ -101,7 +113,7 @@ export function onCoreTurnLifecycle(
     openTurns.delete(agentId);
     if (!open.started) return;
     handlers.onEnded?.(event, envelope);
-  });
+  }, { subtypes: TURN_LIFECYCLE_TYPES });
 }
 
 export function coreTurnStart(

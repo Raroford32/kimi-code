@@ -199,7 +199,7 @@ class CallControl<TContext> {
   private currentArgs: unknown;
   private outcome: ToolOutcome | undefined;
   private settledResult: ToolResult | undefined;
-  private structured: Record<string, unknown> = {};
+  private structured: Readonly<Record<string, unknown>> = {};
   private stopping: ((reason: unknown) => void) | undefined;
   private abandonHandler: ToolAbandonHandler | undefined;
   private detachedAck: ToolDetachAck | undefined;
@@ -314,7 +314,7 @@ class CallControl<TContext> {
           },
           result,
           set: (fields) => {
-            Object.assign(this.structured, fields);
+            this.structured = { ...this.structured, ...fields };
           },
         };
         const replaced = await this.host.hook?.afterExecute?.(hookContext);
@@ -642,12 +642,12 @@ class CallControl<TContext> {
     const entries = Object.entries(fields);
     if (entries.every(([key, value]) => Object.is(this.structured[key], value))) return;
     this.change(() => {
-      Object.assign(this.structured, fields);
+      this.structured = { ...this.structured, ...fields };
     });
   }
 
   fields(): Readonly<Record<string, unknown>> {
-    return { ...this.structured };
+    return this.structured;
   }
 
   output(maxPreviewBytes?: number): ToolOutputSnapshot {

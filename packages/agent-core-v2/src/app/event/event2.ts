@@ -28,6 +28,7 @@ export abstract class Event2<P = Record<string, unknown>> {
   static readonly agentDomain: boolean = false;
   declare static readonly dehydrate: RecordDehydrator | undefined;
   declare static readonly schema: z.ZodType<any> | undefined;
+  declare static readonly subtypeOf: ((event: any) => string) | undefined;
 
   readonly type: string;
   readonly time: number;
@@ -67,6 +68,7 @@ export interface Event2Class<P = any, E extends Event2<P> = Event2<P>> {
   readonly agentDomain: boolean;
   readonly dehydrate?: RecordDehydrator;
   readonly schema: z.ZodType<P> | undefined;
+  readonly subtypeOf?: (event: any) => string;
 }
 
 export const EVENT2_REGISTRY = new Map<string, Event2Class<any, any>>();

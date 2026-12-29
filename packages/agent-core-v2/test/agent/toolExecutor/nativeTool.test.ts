@@ -325,6 +325,42 @@ describe('AgentToolExecutorService native core tools', () => {
     });
   });
 
+  it('reports every output chunk with the same fields object while the fields stay the same', async () => {
+    ctx = await openTestAgent(permissionModeServices('yolo'));
+    toolExecutor = ctx.get(ToolExecutorToken);
+    const chunks: ToolUpdated[] = [];
+    ctx.get(IEventBus).subscribe(ToolUpdated, (event) => {
+      if (event.output !== undefined) chunks.push(event);
+    });
+    const tool: NativeAgentTool = {
+      _serviceBrand: undefined,
+      name: 'NativeStream',
+      description: 'Streams output while its fields stay the same.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      execute: (context) => {
+        context.set({ status: 'copying', note: 'kept out of progress' });
+        for (const text of ['one ', 'two ']) context.write(text);
+        context.set({ status: 'checking' });
+        context.write('three');
+        return textToolReturn('done');
+      },
+    };
+    ctx.get(IAgentToolRegistryService).register(tool);
+
+    const handler = toolExecutor.executor.execute(call('call_stream', 'NativeStream', {}), { origin: 'loop', turnId: 1 });
+    try {
+      await handler.wait();
+      expect(chunks.map(({ output, fields }) => [output?.offset, output?.text, fields])).toEqual([
+        [0, 'one ', { status: 'copying' }],
+        [4, 'two ', { status: 'copying' }],
+        [8, 'three', { status: 'checking' }],
+      ]);
+      expect(chunks[1]!.fields).toBe(chunks[0]!.fields);
+    } finally {
+      toolExecutor.release(handler.taskId);
+    }
+  });
+
   it('preserves brief and consumes spill output references through native settlement', async () => {
     ctx = await openTestAgent(permissionModeServices('yolo'));
     toolExecutor = ctx.get(ToolExecutorToken);
