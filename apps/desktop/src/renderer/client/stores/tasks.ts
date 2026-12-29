@@ -6,7 +6,17 @@ import { endedWithoutOutcome, isSwarmMemberTask, sessionTaskKey } from '../../co
 import { onNextFrame } from '../lib/nextFrame';
 import { clientPinia } from './pinia';
 
+export type TaskGroup = readonly SessionTask[];
+
+interface Place {
+  readonly group: number;
+  readonly index: number;
+}
+
+const LARGEST_GROUP_OUTSIDE_SWARMS = 256;
 const NO_TASKS: readonly SessionTask[] = Object.freeze([]);
+const NO_GROUPS: readonly TaskGroup[] = Object.freeze([]);
+const listsOfGroups = new WeakMap<readonly TaskGroup[], readonly SessionTask[]>([[NO_GROUPS, NO_TASKS]]);
 
 interface QueuedTasks {
   readonly sessionId: string;
@@ -18,14 +28,41 @@ function listKeyOf(sessionId: string, agentId: string): string {
   return `${sessionId}\0${agentId}`;
 }
 
+function swarmOf(task: SessionTask | undefined): string | undefined {
+  return task !== undefined && isSwarmMemberTask(task) ? task.parentToolCallId : undefined;
+}
+
+function nextPlace(groups: readonly TaskGroup[], task: SessionTask): Place {
+  const swarm = swarmOf(task);
+  const group = groups.findLastIndex((tasks, index) => swarmOf(tasks[0]) === swarm
+    && (swarm !== undefined || (index === groups.length - 1 && tasks.length < LARGEST_GROUP_OUTSIDE_SWARMS)));
+  return group < 0 ? { group: groups.length, index: 0 } : { group, index: groups[group]!.length };
+}
+
+function withTasks(groups: readonly TaskGroup[], places: Map<string, Place>, changed: readonly SessionTask[]): readonly TaskGroup[] {
+  const next: SessionTask[][] = [...groups] as SessionTask[][];
+  const copied = new Set<number>();
+  for (const task of changed) {
+    const key = sessionTaskKey(task);
+    const place = places.get(key) ?? nextPlace(next, task);
+    const existing = next[place.group]?.[place.index];
+    if (existing !== undefined && shallowEqualRecord<unknown>({ ...existing }, { ...task })) continue;
+    if (!copied.has(place.group)) next[place.group] = [...(next[place.group] ?? [])];
+    copied.add(place.group);
+    places.set(key, place);
+    next[place.group]![place.index] = task;
+  }
+  return copied.size === 0 ? groups : next;
+}
+
 export const useTasksStore = defineStore('kimi.tasks', () => {
-  const taskLists = shallowReactive(new Map<string, readonly SessionTask[]>());
+  const taskGroups = shallowReactive(new Map<string, readonly TaskGroup[]>());
   const pendingTaskCancellations = ref<Record<string, true>>({});
   const pendingTaskDetachments = ref<Record<string, true>>({});
   const actionGenerationBySession = new Map<string, number>();
   const pendingCancellationSessionById = new Map<string, string>();
   const pendingDetachmentSessionById = new Map<string, string>();
-  const positionsByList = new Map<string, Map<string, number>>();
+  const placesByList = new Map<string, Map<string, Place>>();
   const queuedByList = new Map<string, QueuedTasks>();
 
   function actionGeneration(sessionId: string): number {
@@ -58,8 +95,15 @@ export const useTasksStore = defineStore('kimi.tasks', () => {
     pendingDetachmentSessionById.delete(toolCallId);
   }
 
+  function taskGroupsOf(sessionId: string, agentId: string): readonly TaskGroup[] {
+    return taskGroups.get(listKeyOf(sessionId, agentId)) ?? NO_GROUPS;
+  }
+
   function tasksOf(sessionId: string, agentId: string): readonly SessionTask[] {
-    return taskLists.get(listKeyOf(sessionId, agentId)) ?? NO_TASKS;
+    const groups = taskGroupsOf(sessionId, agentId);
+    let tasks = listsOfGroups.get(groups);
+    if (tasks === undefined) listsOfGroups.set(groups, (tasks = groups.flat()));
+    return tasks;
   }
 
   function replaceRunningTasks(
@@ -80,29 +124,20 @@ export const useTasksStore = defineStore('kimi.tasks', () => {
       if (task.state !== 'running') return [task];
       return isSwarmMemberTask(task) ? [endedWithoutOutcome(task)] : [];
     });
-    const tasks = [...known, ...listed.values()];
     const listKey = listKeyOf(sessionId, agentId);
-    positionsByList.set(listKey, new Map(tasks.map((task, index) => [sessionTaskKey(task), index])));
-    taskLists.set(listKey, tasks);
+    const places = new Map<string, Place>();
+    placesByList.set(listKey, places);
+    taskGroups.set(listKey, withTasks(NO_GROUPS, places, [...known, ...listed.values()]));
   }
 
   function upsertTasks(sessionId: string, agentId: string, changed: readonly SessionTask[]): void {
     const listKey = listKeyOf(sessionId, agentId);
-    const positions = positionsByList.get(listKey) ?? new Map<string, number>();
-    const tasks = [...tasksOf(sessionId, agentId)];
-    let updated = false;
-    for (const task of changed) {
-      const key = sessionTaskKey(task);
-      const position = positions.get(key) ?? tasks.length;
-      const existing = tasks[position];
-      if (existing !== undefined && shallowEqualRecord<unknown>({ ...existing }, { ...task })) continue;
-      positions.set(key, position);
-      tasks[position] = task;
-      updated = true;
-    }
-    if (!updated) return;
-    positionsByList.set(listKey, positions);
-    taskLists.set(listKey, tasks);
+    const places = placesByList.get(listKey) ?? new Map<string, Place>();
+    const groups = taskGroupsOf(sessionId, agentId);
+    const next = withTasks(groups, places, changed);
+    if (next === groups) return;
+    placesByList.set(listKey, places);
+    taskGroups.set(listKey, next);
   }
 
   function queueTask(sessionId: string, agentId: string, task: SessionTask): void {
@@ -130,17 +165,17 @@ export const useTasksStore = defineStore('kimi.tasks', () => {
     for (const [toolCallId, owner] of pendingDetachmentSessionById) {
       if (owner === sessionId) endTaskDetachment(toolCallId);
     }
-    for (const listKey of taskLists.keys()) {
+    for (const listKey of taskGroups.keys()) {
       if (!listKey.startsWith(listKeyOf(sessionId, ''))) continue;
-      taskLists.delete(listKey);
-      positionsByList.delete(listKey);
+      taskGroups.delete(listKey);
+      placesByList.delete(listKey);
     }
   }
 
   function resetTasks(): void {
     queuedByList.clear();
-    positionsByList.clear();
-    taskLists.clear();
+    placesByList.clear();
+    taskGroups.clear();
     pendingTaskCancellations.value = {};
     pendingTaskDetachments.value = {};
     pendingCancellationSessionById.clear();
@@ -149,9 +184,10 @@ export const useTasksStore = defineStore('kimi.tasks', () => {
   }
 
   return {
-    taskLists,
+    taskGroups,
     pendingTaskCancellations,
     pendingTaskDetachments,
+    taskGroupsOf,
     tasksOf,
     replaceRunningTasks,
     upsertTasks,

@@ -2,6 +2,8 @@ import { computed } from 'vue';
 import { keepUnchanged, type AppTask } from '../../core/api';
 import {
   buildSwarmGroups,
+  inSwarmOrder,
+  memoByList,
   sessionTasksToAppTasks,
   swarmMembersByToolCall,
   swarmMemberTask,
@@ -26,6 +28,14 @@ const TASK_STATES: Record<AppTask['status'], TaskState> = {
 };
 
 export interface TaskLookup {
+  readonly byId: Pick<ReadonlyMap<string, TaskItem>, 'get'>;
+  readonly byCall: Pick<ReadonlyMap<string, TaskItem>, 'get'>;
+  readonly detachableCalls: Pick<ReadonlySet<string>, 'has'>;
+  readonly withoutCall: Pick<ReadonlyMap<string, TaskItem>, 'get'>;
+  readonly agentsWithoutCall: readonly string[];
+}
+
+interface GroupLookup {
   readonly byId: ReadonlyMap<string, TaskItem>;
   readonly byCall: ReadonlyMap<string, TaskItem>;
   readonly detachableCalls: ReadonlySet<string>;
@@ -33,8 +43,46 @@ export interface TaskLookup {
   readonly agentsWithoutCall: readonly string[];
 }
 
+const lookupIn = memoByList((tasks: readonly TaskItem[]): GroupLookup => {
+  const byId = new Map<string, TaskItem>();
+  const byCall = new Map<string, TaskItem>();
+  const detachableCalls = new Set<string>();
+  const withoutCall = new Map<string, TaskItem>();
+  const agentsWithoutCall: string[] = [];
+  for (const task of tasks) {
+    const call = task.parentToolCallId;
+    if (call === undefined && task.kind === 'subagent' && task.agentId) agentsWithoutCall.push(task.agentId);
+    for (const id of [task.id, task.agentId]) {
+      if (id === undefined) continue;
+      byId.set(id, task);
+      if (call === undefined) withoutCall.set(id, task);
+    }
+    if (call === undefined) continue;
+    if (!byCall.has(call)) byCall.set(call, task);
+    if (task.state === 'run' && task.runInBackground !== true) detachableCalls.add(call);
+  }
+  return { byId, byCall, detachableCalls, withoutCall, agentsWithoutCall };
+});
+
+function joinLookups(lookups: readonly GroupLookup[]): TaskLookup {
+  return {
+    byId: { get: (id) => lookups.findLast(({ byId }) => byId.has(id))?.byId.get(id) },
+    byCall: { get: (call) => lookups.find(({ byCall }) => byCall.has(call))?.byCall.get(call) },
+    detachableCalls: { has: (call) => lookups.some(({ detachableCalls }) => detachableCalls.has(call)) },
+    withoutCall: { get: (id) => lookups.findLast(({ withoutCall }) => withoutCall.has(id))?.withoutCall.get(id) },
+    agentsWithoutCall: lookups.flatMap(({ agentsWithoutCall }) => agentsWithoutCall),
+  };
+}
+
+const swarmGroupsIn = memoByList((tasks: readonly AppTask[]) => buildSwarmGroups(tasks));
+const swarmMembersIn = memoByList((tasks: readonly AppTask[]) => swarmMembersByToolCall(tasks));
+
 function isSubagentCard(task: AppTask): boolean {
   return task.kind === 'subagent' && task.runInBackground === true;
+}
+
+function swarmCallOf([task]: readonly AppTask[]): string | undefined {
+  return task?.swarmIndex === undefined ? undefined : task.parentToolCallId;
 }
 
 function createTaskViews() {
@@ -131,7 +179,7 @@ function createTaskViews() {
     return serials;
   }
 
-  const activeAppTasks = computed<AppTask[]>(() => {
+  const appTaskGroups = computed<readonly (readonly AppTask[])[]>(() => {
     const sid = sessionsStore().activeSessionId;
     if (!sid) return [];
     const hiddenBtwAgentIds = new Set(
@@ -140,45 +188,48 @@ function createTaskViews() {
     const hidesBtwRow = (agentId: string | undefined): boolean =>
       agentId !== undefined &&
       (hiddenBtwAgentIds.has(agentId) || isClosedSideChatAgent(sid, agentId));
-    return sessionTasksToAppTasks(tasksStore().tasksOf(sid, 'main'), sid).filter(
-      (task) => !hidesBtwRow(task.agentId ?? task.id),
-    );
+    return tasksStore().taskGroupsOf(sid, 'main').map((group) => {
+      const all = sessionTasksToAppTasks(group, sid);
+      if (swarmCallOf(all) !== undefined) return all;
+      const shown = all.filter((task) => !hidesBtwRow(task.agentId ?? task.id));
+      return shown.length === all.length ? all : shown;
+    });
   });
 
-  const tasks = computed<TaskItem[]>((previous) => {
+  const activeAppTasks = computed<AppTask[]>(() => appTaskGroups.value.flat());
+
+  const swarmItems = new WeakMap<readonly AppTask[], { readonly prompt: string | SwarmRoster | undefined; readonly items: readonly TaskItem[] }>();
+
+  const taskItemGroups = computed<readonly (readonly TaskItem[])[]>(() => {
     const sid = sessionsStore().activeSessionId;
     const serials = sid ? subagentCardSerials(sid, activeAppTasks.value) : undefined;
-    const items = activeAppTasks.value.map((task) =>
+    const itemsOf = (group: readonly AppTask[]): readonly TaskItem[] => group.map((task) =>
       toUiTask(task, isSubagentCard(task) ? serials?.get(task.agentId ?? task.id) : task.swarmIndex),
     );
-    return keepUnchanged(previous, items);
+    return appTaskGroups.value.map((group) => {
+      const call = swarmCallOf(group);
+      if (call === undefined) return itemsOf(group);
+      const prompt = agentPromptIndex.value.get(call);
+      let known = swarmItems.get(group);
+      if (known === undefined || known.prompt !== prompt) swarmItems.set(group, (known = { prompt, items: itemsOf(group) }));
+      return known.items;
+    });
   });
 
-  const taskLookup = computed<TaskLookup>(() => {
-    const byId = new Map<string, TaskItem>();
-    const byCall = new Map<string, TaskItem>();
-    const detachableCalls = new Set<string>();
-    const withoutCall = new Map<string, TaskItem>();
-    const agentsWithoutCall: string[] = [];
-    for (const task of tasks.value) {
-      const call = task.parentToolCallId;
-      if (call === undefined && task.kind === 'subagent' && task.agentId) agentsWithoutCall.push(task.agentId);
-      for (const id of [task.id, task.agentId]) {
-        if (id === undefined) continue;
-        byId.set(id, task);
-        if (call === undefined) withoutCall.set(id, task);
-      }
-      if (call === undefined) continue;
-      if (!byCall.has(call)) byCall.set(call, task);
-      if (task.state === 'run' && task.runInBackground !== true) detachableCalls.add(call);
+  const tasks = computed<TaskItem[]>((previous) => keepUnchanged(previous, taskItemGroups.value.flat()));
+
+  const taskLookup = computed<TaskLookup>(() => joinLookups(taskItemGroups.value.map(lookupIn)));
+
+  const swarms = computed<SwarmGroup[]>(() => appTaskGroups.value.flatMap(swarmGroupsIn));
+  const swarmMembersByToolCallId = computed<ReadonlyMap<string, SwarmMember[]>>((previous) => {
+    const byCall = new Map<string, SwarmMember[]>();
+    for (const [call, members] of appTaskGroups.value.flatMap((group) => [...swarmMembersIn(group)])) {
+      const others = byCall.get(call);
+      byCall.set(call, others === undefined ? members : inSwarmOrder([...others, ...members]));
     }
-    return { byId, byCall, detachableCalls, withoutCall, agentsWithoutCall };
+    for (const [call, members] of byCall) byCall.set(call, keepUnchanged(previous?.get(call), members));
+    return byCall;
   });
-
-  const swarms = computed<SwarmGroup[]>(() => buildSwarmGroups(activeAppTasks.value));
-  const swarmMembersByToolCallId = computed<ReadonlyMap<string, SwarmMember[]>>((previous) =>
-    swarmMembersByToolCall(activeAppTasks.value, previous),
-  );
 
   return {
     activeAppTasks,

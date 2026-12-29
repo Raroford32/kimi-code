@@ -168,6 +168,34 @@ describe('useTaskViews', () => {
     expect(swarmMembersByToolCallId.value.get('finished')).toBe(before.swarms.get('finished'));
   });
 
+  it('does not look at the members of earlier swarms when one of the current swarm changes, however many there were', () => {
+    sessionsStore().setActiveSessionId(SID);
+    let reads = 0;
+    const counted = (task: SessionTask): SessionTask => new Proxy(task, { get: (target, key) => { reads += 1; return Reflect.get(target, key) as unknown; } });
+    const member = (call: string, index: number, extra: Partial<SessionTask> = {}) => subagent(`${call}-${index}`, { parentToolCallId: call, swarmIndex: index, ...extra });
+    const earlier = Array.from({ length: 20 }, (_, step) => Array.from({ length: 50 }, (_unused, i) => counted(member(`step-${step}`, i + 1, { state: 'completed', endedAt: AT }))));
+    tasksStore().upsertTasks(SID, 'main', [subagent('loose'), ...earlier.flat(), member('current', 1), member('current', 2)]);
+    const { tasks: rows, taskLookup, swarms, swarmMembersByToolCallId } = useTaskViews();
+    const views = () => [rows.value.length, swarms.value.length, swarmMembersByToolCallId.value.size, taskLookup.value.byId.get('agent-step-3-7')?.id, taskLookup.value.byId.get('agent-current-2')?.state];
+    expect(views()).toEqual([1003, 21, 21, 'step-3-7', 'run']);
+
+    reads = 0;
+    tasksStore().upsertTasks(SID, 'main', [member('current', 2, { state: 'completed', endedAt: AT })]);
+    expect(views()).toEqual([1003, 21, 21, 'step-3-7', 'done']);
+    expect(reads).toBe(0);
+  });
+
+  it('shows the changed task of a finished swarm when its call becomes known later', () => {
+    sessionsStore().setActiveSessionId(SID);
+    const { mainConversations } = useConversations();
+    mainConversations.activate(SID, 'main');
+    tasksStore().upsertTasks(SID, 'main', [1, 2].map((index) => subagent(`agent-${index}`, { parentToolCallId: 'call-swarm', swarmIndex: index, state: 'completed', endedAt: AT })));
+    const { tasks: rows } = useTaskViews();
+    expect(rows.value.map((row) => row.meta)).toEqual([undefined, undefined]);
+    mainConversations.handleFrame(SID, 'main', { type: 'turns', turns: [turnWithAgents([{ id: 'call-swarm', name: 'AgentSwarm', input: { items: ['Check Windows', 'Check Linux'] } }])], has_more: false });
+    expect(rows.value.map((row) => row.meta)).toEqual(['Check Windows', 'Check Linux']);
+  });
+
   it('does not rebuild any row while time passes', async () => {
     vi.useFakeTimers();
     sessionsStore().setActiveSessionId(SID);
@@ -189,7 +217,7 @@ describe('useTaskViews', () => {
     const { byId, byCall, detachableCalls, withoutCall, agentsWithoutCall } = useTaskViews().taskLookup.value;
     expect(byId.get('agent-1')?.parentToolCallId).toBe('call-swarm');
     expect(byCall.get('call-agent')?.state).toBe('done');
-    expect([...detachableCalls]).toEqual(['call-swarm']);
+    expect(['call-agent', 'call-swarm', 'call-bash'].filter((call) => detachableCalls.has(call))).toEqual(['call-swarm']);
     expect(withoutCall.get('agent-2')?.id).toBe('loose');
     expect(agentsWithoutCall).toEqual(['agent-2']);
   });

@@ -41,6 +41,29 @@ describe('tasksStore task table', () => {
     expect(store.tasksOf('s1', 'main')).not.toBe(before);
   });
 
+  it('keeps one list for each swarm and copies only the one that changed', () => {
+    const store = tasksStore();
+    const member = (swarm: string, index: number, state: SessionTask['state'] = 'running') =>
+      makeTask(`${swarm}-${index}`, { kind: 'subagent', parentToolCallId: swarm, swarmIndex: index, state });
+    store.upsertTasks('s1', 'main', [makeTask('t1'), member('a', 1), member('a', 2), makeTask('t2'), makeTask('t3'), member('b', 1)]);
+    const idsOf = () => store.taskGroupsOf('s1', 'main').map((group) => group.map((task) => task.taskId));
+    expect(idsOf()).toEqual([['t1'], ['a-1', 'a-2'], ['t2', 't3'], ['b-1']]);
+
+    const before = store.taskGroupsOf('s1', 'main');
+    store.upsertTasks('s1', 'main', [member('a', 3), member('b', 1, 'completed'), makeTask('t4')]);
+    const after = store.taskGroupsOf('s1', 'main');
+    expect(idsOf()).toEqual([['t1'], ['a-1', 'a-2', 'a-3'], ['t2', 't3'], ['b-1'], ['t4']]);
+    expect(after.map((group, index) => group === before[index])).toEqual([true, false, true, false, false]);
+    expect(before[1]).toHaveLength(2);
+  });
+
+  it('does not let one list grow without end outside of swarms either', () => {
+    const store = tasksStore();
+    for (let index = 0; index < 1_000; index += 1) store.upsertTasks('s1', 'main', [makeTask(`t${index}`)]);
+    expect(Math.max(...store.taskGroupsOf('s1', 'main').map((group) => group.length))).toBeLessThanOrEqual(256);
+    expect(store.tasksOf('s1', 'main').map((task) => task.taskId)).toEqual(Array.from({ length: 1_000 }, (_, index) => `t${index}`));
+  });
+
   it('returns a stable empty list for unknown agents', () => {
     const store = tasksStore();
     expect(store.tasksOf('s1', 'main')).toBe(store.tasksOf('s2', 'agent-1'));

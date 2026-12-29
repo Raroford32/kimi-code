@@ -43,6 +43,7 @@ function toAppTaskKind(kind: SessionTask['kind']): AppTask['kind'] {
 }
 
 const appTasks = new WeakMap<SessionTask, AppTask>();
+const appTaskLists = new WeakMap<readonly SessionTask[], { readonly sessionId: string; readonly tasks: readonly AppTask[] }>();
 
 function toAppTask(task: SessionTask, sessionId: string): AppTask {
   const status = toAppTaskStatus(task.state);
@@ -70,12 +71,17 @@ function toAppTask(task: SessionTask, sessionId: string): AppTask {
   };
 }
 
-export function sessionTasksToAppTasks(tasks: readonly SessionTask[], sessionId: string): AppTask[] {
-  return tasks.map((task) => {
-    let row = appTasks.get(task);
-    if (row?.sessionId !== sessionId) appTasks.set(task, (row = toAppTask(task, sessionId)));
-    return row;
-  });
+export function sessionTasksToAppTasks(tasks: readonly SessionTask[], sessionId: string): readonly AppTask[] {
+  let list = appTaskLists.get(tasks);
+  if (list?.sessionId !== sessionId) {
+    list = { sessionId, tasks: tasks.map((task) => {
+      let row = appTasks.get(task);
+      if (row?.sessionId !== sessionId) appTasks.set(task, (row = toAppTask(task, sessionId)));
+      return row;
+    }) };
+    appTaskLists.set(tasks, list);
+  }
+  return list.tasks;
 }
 
 const SUBAGENT_NAME_MAX_LENGTH = 40;
