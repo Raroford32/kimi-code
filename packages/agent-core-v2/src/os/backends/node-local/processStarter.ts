@@ -93,15 +93,11 @@ export class ProcessStarter {
 
   private handle(helper: StarterHelper, reply: StarterReply): void {
     this.unansweredHeartbeats = 0;
-    switch (reply.type) {
-      case 'ready':
-        this.ready = true;
-        helper.send({ type: 'keepCommands', keep: this.keepCommands });
-        return;
-      case 'pong':
-        return;
-      default:
-        this.processes.get(reply.id)?.handle(reply);
+    if (reply.type === 'ready') {
+      this.ready = true;
+      helper.send({ type: 'keepCommands', keep: this.keepCommands });
+    } else if (reply.type !== 'pong') {
+      this.processes.get(reply.id)?.handle(reply);
     }
   }
 

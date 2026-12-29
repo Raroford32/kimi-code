@@ -1,8 +1,7 @@
 import { spawn } from 'node:child_process';
 import { isSea } from 'node:sea';
 
-import { HostProcessService } from '@moonshot-ai/agent-core-v2/os/backends/node-local/hostProcessService';
-import { helperFromChildProcess, ProcessStarter } from '@moonshot-ai/agent-core-v2/os/backends/node-local/processStarter';
+import { helperFromChildProcess, HostProcessService, ProcessStarter } from '@moonshot-ai/agent-core-v2';
 import { log } from '@moonshot-ai/kimi-code-sdk';
 
 import { START_COMMANDS_COMMAND } from '#/constant/names';

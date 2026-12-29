@@ -2,9 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { IConfigService } from '@moonshot-ai/agent-core-v2/app/config/config';
-import { resolveAgentTaskConfig } from '@moonshot-ai/agent-core-v2/features/task/agent/configSection';
-import { IHostProcessService } from '@moonshot-ai/agent-core-v2/os/interface/hostProcess';
+import { IConfigService, IHostProcessService, resolveAgentTaskConfig } from '@moonshot-ai/agent-core-v2';
 import type { IAuthTokenService, ServerLogger } from '@moonshot-ai/kap-server';
 import { KIMI_AGENT_PROTOCOL_VERSION } from '@moonshot-ai/kap-server/protocol-version';
 import { flushDiagnosticLogs, log } from '@moonshot-ai/kimi-code-sdk';
