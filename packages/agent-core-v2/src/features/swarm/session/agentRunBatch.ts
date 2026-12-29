@@ -9,7 +9,7 @@ import { readRetryAfterMs } from '#/_base/utils/retry';
 import { MAX_TIMER_DELAY_MS, setClampedTimeout } from '#/_base/utils/timer';
 import { BugIndicatingError, Error2, ErrorCodes } from '#/errors';
 import type { SubagentSpawnPlan } from '#/features/subagent/session/spawn';
-import type { IHostPressureService } from '#/features/swarm/app/hostPressure';
+import type { HostPressure, IHostPressureService } from '#/features/swarm/app/hostPressure';
 import { DEFAULT_SWARM_RETRY_MAX_DELAY_MS, DEFAULT_SWARM_STOP_GRACE_MS } from '#/features/swarm/configSection';
 import { LaunchPacer } from './launchPacer';
 import type { SessionSwarmRunResult, SessionSwarmTask } from './sessionSwarm';
@@ -239,7 +239,7 @@ export class AgentRunBatch<T> {
 
       this.batchSignal?.addEventListener('abort', this.batchAbortListener, { once: true });
       for (const state of this.states) this.watchPendingStop(state);
-      this.hostPressureWatch = this.options.hostPressure?.watch((high) => this.hostPressureChanged(high));
+      this.hostPressureWatch = this.options.hostPressure?.watch((pressure) => this.hostPressureChanged(pressure));
       this.schedule();
     });
   }
@@ -293,11 +293,26 @@ export class AgentRunBatch<T> {
     return { at, reason: limited ? 'rate_limit' : 'launch_pacing' };
   }
 
-  // Members that end free memory only when V8 collects it, so a member may take the place of one that ended. Each reading that still finds pressure takes away one more place, but never the last.
-  private hostPressureChanged(high: boolean): void {
-    this.activeUnderPressure = high ? Math.max(1, this.active.size - 1) : Number.POSITIVE_INFINITY;
-    if (high) this.pacer.startOver();
+  // Members that end free memory only when V8 collects it, so a member may take the place of one that ended. Each reading that still finds too little memory takes away one more place, but never the last.
+  private hostPressureChanged(pressure: HostPressure): void {
+    this.activeUnderPressure = this.placesUnder(pressure);
+    if (pressure !== 'none') this.pacer.startOver();
     this.rescheduleSoon();
+  }
+
+  private placesUnder(pressure: HostPressure): number {
+    switch (pressure) {
+      case 'none':
+        return Number.POSITIVE_INFINITY;
+      case 'slow':
+        return Number.isFinite(this.activeUnderPressure) ? this.activeUnderPressure : Math.max(1, this.active.size);
+      case 'full':
+        return Math.max(1, this.active.size - 1);
+      default: {
+        const unhandled: never = pressure;
+        return unhandled;
+      }
+    }
   }
 
   // A member that the provider keeps refusing is due again and again. Taking turns keeps it from holding back those that have not started yet.

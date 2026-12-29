@@ -3,7 +3,7 @@ import { agent as subagent, bash, call, held, httpError, reply, say, type Script
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { IAgentLoopService } from '#/agent/loop/loop';
-import { IHostPressureService } from '#/features/swarm/app/hostPressure';
+import { type HostPressure, IHostPressureService } from '#/features/swarm/app/hostPressure';
 import { InMemoryStorageService } from '#/persistence/backends/memory/inMemoryStorageService';
 import { IAgentLifecycleService } from '#/session/agentLifecycle/agentLifecycle';
 
@@ -188,7 +188,7 @@ it('the user can limit how many subagents run at once, and a limit that is not a
   expect(report()).toEqual(['<summary>completed: 7</summary>', ...[1, 2, 3, 4, 5, 6, 7].map(fine)]);
 });
 
-it('when the provider limits the rate, the swarm slows down and tries the rejected subagents again', async () => {
+it('when the provider limits the rate, the swarm slows down, and rejected subagents take turns with those that have not started', async () => {
   await open();
   heldParts(1, 4, 5, 6, 7, 8);
   part(2, held('reject 2', slowDown), held('reject 2 again', slowDown), held('reject 2 for good', slowDown));
@@ -202,20 +202,19 @@ it('when the provider limits the rate, the swarm slows down and tries the reject
   await pass(2999);
   await pass(1, 1);
   await pass(1500, 1);
-  await reject('reject 2 again');
-  await pass(2999);
-  await pass(1, 1);
-  await pass(1500, 1);
   await pass(750, 1);
+  await reject('reject 2 again');
+  await pass(750, 1);
+  await pass(700, 1);
   await finish(1, 3, 4, 5, 6, 7, 8);
-  await pass(749);
+  await pass(4549);
   await pass(1, 1);
   model().hold('reject 2 for good').release();
   await ended;
 
   expect(timeline()).toEqual([
     [0, 1], [0, 2], [700, 3], [1400, 4], [2100, 5],
-    [5100, 3], [6600, 2], [9600, 6], [11_100, 7], [11_850, 8], [12_600, 2],
+    [5100, 3], [6600, 6], [7350, 2], [8100, 7], [8800, 8], [13_350, 2],
   ]);
   const [first, retried] = requests().filter(({ firstUserText }) => firstUserText === 'Check part 3.');
   expect(retried!.view.messages).toEqual(first!.view.messages);
@@ -248,7 +247,7 @@ it('when the provider limits the rate, the swarm slows down and tries the reject
     status: 'running', detached: false, model: 'mock-model', thinkingEffort: 'off', parentToolCallId: model().callId(0, 0), endedAt: null,
   });
   expect(over).toEqual({
-    ...begun, status: 'completed', endedAt: Number(begun!['startedAt']) + 11_150, resultSummary: '3 is fine', stateReason: undefined, stopReason: undefined,
+    ...begun, status: 'completed', endedAt: Number(begun!['startedAt']) + 8100, resultSummary: '3 is fine', stateReason: undefined, stopReason: undefined,
   });
 });
 
@@ -324,7 +323,7 @@ it('after a rate limit the swarm is soon back at the limit set by the user', asy
   await finish(2, 5, 6);
   await ended;
 
-  expect(timeline()).toEqual([[0, 1], [0, 2], [700, 3], [1400, 4], [6400, 2], [7900, 3], [67_900, 5], [68_600, 6]]);
+  expect(timeline()).toEqual([[0, 1], [0, 2], [700, 3], [1400, 4], [6400, 2], [7900, 5], [67_900, 3], [68_600, 6]]);
   expect(report()).toEqual(['<summary>completed: 6</summary>', ...[1, 2, 3, 4, 5, 6].map(fine)]);
 });
 
@@ -765,7 +764,7 @@ it('no subagent is started while the provider makes a running one wait and ask a
 });
 
 it('subagents wait to start while the server is short of room, and one always runs so that the swarm finishes', async () => {
-  let tell = (_high: boolean): void => {};
+  let tell = (_pressure: HostPressure): void => {};
   await open(appService(IHostPressureService, {
     _serviceBrand: undefined,
     watch: (listener) => {
@@ -777,14 +776,14 @@ it('subagents wait to start while the server is short of room, and one always ru
   const ended = session.untilTurnEnd();
   await start(check(1, 5), say('Done.'));
   await pass(0, 2);
-  tell(true);
+  tell('full');
   await pass(5 * MINUTE);
   await finish(1);
   await pass(MINUTE);
   await finish(2);
   await pass(0, 1);
   await pass(MINUTE);
-  tell(false);
+  tell('none');
   await pass(0, 1);
   await pass(700, 1);
   await finish(3, 4, 5);

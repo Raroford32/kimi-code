@@ -175,7 +175,7 @@ kimi
 | `KIMI_CODE_SWARM_STOP_GRACE_MS` | swarm 等待被停止的 subagent 结束的时间（毫秒），优先级高于 `[swarm] stop_grace_ms`（默认 `15000`；`0` 表示一直等待） | 非负整数；非法值被忽略并给出警告 |
 | `KIMI_CODE_SWARM_MAX_HEAP_PERCENT` | Kimi Code 保存的数据达到其可用内存上限的百分之多少时，swarm 的新 subagent 先等待，优先级高于 `[swarm] max_heap_percent`（默认 `70`；`0` 表示关闭） | `0` 到 `100` 的整数；非法值被忽略并给出警告 |
 | `KIMI_CODE_SWARM_MIN_AVAILABLE_MEMORY_MB` | 空闲内存（MB）低于此值时，swarm 的新 subagent 先等待，优先级高于 `[swarm] min_available_memory_mb`（默认为内存的 10%，最多 `4096`；`0` 表示关闭） | 非负整数；非法值被忽略并给出警告 |
-| `KIMI_CODE_SWARM_MAX_LOOP_DELAY_MS` | Kimi Code 的平均响应延迟（毫秒）超过此值时，swarm 的新 subagent 先等待，优先级高于 `[swarm] max_loop_delay_ms`（默认 `250`；`0` 表示关闭） | 非负整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_MAX_LOOP_DELAY_MS` | Kimi Code 繁忙且响应延迟（毫秒）达到此值时，swarm 的新 subagent 先等待，优先级高于 `[swarm] max_loop_delay_ms`（默认 `250`；`0` 表示关闭） | 非负整数；非法值被忽略并给出警告 |
 | `KIMI_CODE_COMMAND_MIN_AVAILABLE_MEMORY_MB` | 新的 `Bash` 命令启动后需要保留的空闲内存（MB），仅在 Linux 上生效；会占用更多内存的命令[等其他命令结束后再启动](../reference/tools.md#shell)。优先级高于 `[task] command_min_available_memory_mb`（默认为内存的 15%，最多 `6144`；`0` 表示命令从不等待，也不等待 CPU） | 非负整数；非法值被忽略 |
 | `KIMI_CODE_IDENTITY_NAME` | Agent 在系统提示词中的自称，优先级高于 `config.toml` 的 `[identity] name`，不写回配置文件 | 任意非空字符串；空值视为未设置 |
 | `KIMI_CODE_IDENTITY_SLUG` | 协议标识（`User-Agent` 产品名、MCP 客户端名），优先级高于 `[identity] slug`；未设置时由名称派生 | 任意非空字符串；会转小写并将连续非字母数字字符折叠为 `-` |

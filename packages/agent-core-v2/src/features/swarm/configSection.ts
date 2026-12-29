@@ -51,7 +51,7 @@ export const SWARM_MAX_HEAP_PERCENT_ENV = 'KIMI_CODE_SWARM_MAX_HEAP_PERCENT';
 
 export const SWARM_MIN_AVAILABLE_MEMORY_ENV = 'KIMI_CODE_SWARM_MIN_AVAILABLE_MEMORY_MB';
 
-// With 127 members at work, no single delay in a healthy server was longer than 217 ms. The limit applies to the mean over a second.
+// With 127 members at work, delays in a healthy server stayed below this. The limit applies to the longest one within a second.
 export const DEFAULT_SWARM_MAX_LOOP_DELAY_MS = 250;
 
 export const SWARM_MAX_LOOP_DELAY_ENV = 'KIMI_CODE_SWARM_MAX_LOOP_DELAY_MS';

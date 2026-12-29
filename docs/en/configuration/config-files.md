@@ -485,7 +485,7 @@ In print mode (`kimi -p "<prompt>"`), Kimi Code stays alive after the main agent
 | `stop_grace_ms` | `integer` | `15000` (15 seconds) | How long (milliseconds) the swarm waits for a stopped subagent to end before it goes on without it; `0` means that it waits forever. When you interrupt a swarm, it waits 1 second |
 | `max_heap_percent` | `integer` | `70` | New subagents wait while the data that Kimi Code holds in memory takes up this share (0–100) of the most its process may use; `0` turns this check off |
 | `min_available_memory_mb` | `integer` | 10% of the memory, at most `4096` | New subagents wait while less memory (MB) than this is free on the machine or under the limit of its container; `0` turns this check off |
-| `max_loop_delay_ms` | `integer` | `250` | New subagents wait while Kimi Code reacts this much (milliseconds) later than it should, on average over a second; `0` turns this check off |
+| `max_loop_delay_ms` | `integer` | `250` | New subagents wait while Kimi Code is busy and at times reacts this much (milliseconds) later than it should; `0` turns this check off |
 
 The last three limits only hold back new subagents. Subagents that are already running go on, at least one is always running, and a new one can take the place of one that has ended.
 

@@ -5,7 +5,7 @@ import { IntervalTimer } from '#/_base/utils/timer';
 import { IConfigService } from '#/app/config/config';
 
 import { resolveSwarmHostLimits, type SwarmHostLimits } from '../configSection';
-import type { IHostPressureService } from './hostPressure';
+import type { HostPressure, IHostPressureService } from './hostPressure';
 import { openHostReader, type HostReader, type HostReading } from './hostReader';
 
 const READ_INTERVAL_MS = 1000;
@@ -18,12 +18,15 @@ const HEAP_CLEAR_SHARE = 0.85;
 const MEMORY_CLEAR_SHARE = 1.5;
 const LOOP_DELAY_CLEAR_SHARE = 0.4;
 
+// A pause of a server that has little to do otherwise, such as a garbage collection, does not come from too many subagents.
+const LOOP_BUSY_PERCENT = 50;
+
 type Check = 'heap' | 'memory' | 'loopDelay';
 
 export class HostPressureService implements IHostPressureService {
   declare readonly _serviceBrand: undefined;
 
-  private readonly listeners = new Set<(high: boolean) => void>();
+  private readonly listeners = new Set<(pressure: HostPressure) => void>();
   private readonly timer = new IntervalTimer({ unref: true });
   private readonly failing = new Set<Check>();
   private reader: HostReader | undefined;
@@ -35,11 +38,11 @@ export class HostPressureService implements IHostPressureService {
     private readonly openReader: () => HostReader = openHostReader,
   ) {}
 
-  watch(listener: (high: boolean) => void): IDisposable {
-    const watching = (high: boolean): void => listener(high);
+  watch(listener: (pressure: HostPressure) => void): IDisposable {
+    const watching = (pressure: HostPressure): void => listener(pressure);
     this.listeners.add(watching);
     if (this.reader === undefined) this.start();
-    else if (this.failing.size > 0) listener(true);
+    else if (this.pressure !== 'none') listener(this.pressure);
     return toDisposable(() => {
       this.listeners.delete(watching);
       if (this.listeners.size === 0) this.stop();
@@ -60,15 +63,20 @@ export class HostPressureService implements IHostPressureService {
     this.failing.clear();
   }
 
+  private get pressure(): HostPressure {
+    if (this.failing.size === 0) return 'none';
+    return this.failing.has('heap') || this.failing.has('memory') ? 'full' : 'slow';
+  }
+
   private check(): void {
     const reading = this.reader!.read();
-    const before = this.failing.size;
+    const before = this.pressure;
     const confirmed = this.update(reading, resolveSwarmHostLimits(this.config));
-    const high = this.failing.size > 0;
-    if (high && before === 0) this.log.warn('swarm: the server is close to a limit, new subagents wait', this.describe(reading));
-    if (!high && before > 0) this.log.info('swarm: the server has room again, new subagents start', this.describe(reading));
-    if (high ? !confirmed : before === 0) return;
-    for (const listener of this.listeners) listener(high);
+    const { pressure } = this;
+    if (pressure !== 'none' && before === 'none') this.log.warn('swarm: the server is close to a limit, new subagents wait', this.describe(reading));
+    if (pressure === 'none' && before !== 'none') this.log.info('swarm: the server has room again, new subagents start', this.describe(reading));
+    if (pressure === before && !confirmed) return;
+    for (const listener of this.listeners) listener(pressure);
   }
 
   private update(reading: HostReading, limits: SwarmHostLimits): boolean {
@@ -77,7 +85,8 @@ export class HostPressureService implements IHostPressureService {
     const roomShare = Math.min(...reading.memory.map((room) => room.availableBytes / reserveOf(room, limits)));
     const heap = this.judge('heap', loadOf(reading.liveHeapPercent ?? 0, limits.maxHeapPercent), HEAP_CLEAR_SHARE);
     const memory = this.judge('memory', 1 / roomShare, 1 / MEMORY_CLEAR_SHARE);
-    const loopDelay = this.judge('loopDelay', loadOf(reading.loopDelayMs, limits.maxLoopDelayMs), LOOP_DELAY_CLEAR_SHARE);
+    const loopLoad = reading.loopBusyPercent < LOOP_BUSY_PERCENT ? 0 : loadOf(reading.loopDelayMs, limits.maxLoopDelayMs);
+    const loopDelay = this.judge('loopDelay', loopLoad, LOOP_DELAY_CLEAR_SHARE);
     return (heap && freshHeap) || memory || loopDelay;
   }
 
@@ -87,12 +96,13 @@ export class HostPressureService implements IHostPressureService {
     return this.failing.has(check);
   }
 
-  private describe({ liveHeapPercent, memory, loopDelayMs }: HostReading): Record<string, unknown> {
+  private describe({ liveHeapPercent, memory, loopDelayMs, loopBusyPercent }: HostReading): Record<string, unknown> {
     return {
       checks: [...this.failing],
       liveHeapPercent: liveHeapPercent === undefined ? undefined : Math.round(liveHeapPercent),
       availableMemoryMb: memory.map(({ availableBytes }) => Math.round(availableBytes / BYTES_PER_MB)),
       loopDelayMs: Math.round(loopDelayMs),
+      loopBusyPercent: Math.round(loopBusyPercent),
     };
   }
 }

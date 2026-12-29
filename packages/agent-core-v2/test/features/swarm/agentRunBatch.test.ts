@@ -12,6 +12,7 @@ import {
   type AgentRunBatchOptions,
   type AgentRunResult,
 } from '#/features/swarm/session/agentRunBatch';
+import type { HostPressure } from '#/features/swarm/app/hostPressure';
 import type { SessionSwarmTask } from '#/features/swarm/session/sessionSwarm';
 import type { SwarmProgress } from '#/features/swarm/session/swarmProgress';
 
@@ -578,13 +579,13 @@ describe('a rate limit', () => {
 });
 
 function pressure() {
-  let tell: ((high: boolean) => void) | undefined;
+  let tell: ((pressure: HostPressure) => void) | undefined;
   return {
-    watch: (listener: (high: boolean) => void) => {
+    watch: (listener: (pressure: HostPressure) => void) => {
       tell = listener;
       return { dispose: () => { tell = undefined; } };
     },
-    set: (high: boolean) => tell?.(high),
+    set: (pressure: HostPressure) => tell?.(pressure),
     get watched() {
       return tell !== undefined;
     },
@@ -597,11 +598,11 @@ describe('a server close to its limits', () => {
     const swarm = run(60, { hostPressure, onLaunch: (attempt) => attempt.answer() });
     await pass(612);
     expect(swarm.attempts).toHaveLength(5);
-    hostPressure.set(true);
+    hostPressure.set('full');
     await pass(10 * MINUTE);
     expect(swarm.attempts).toHaveLength(5);
     expect(swarm.attempts.some(({ signal }) => signal.aborted)).toBe(false);
-    hostPressure.set(false);
+    hostPressure.set('none');
     await pass(700);
     expect(swarm.launches().slice(5, 8)).toEqual([[10 * MINUTE + 612, 6], [10 * MINUTE + 612 + 350, 7], [10 * MINUTE + 612 + 525, 8]]);
   });
@@ -621,14 +622,14 @@ describe('a server close to its limits', () => {
         }, 5000);
       },
     });
-    hostPressure.set(true);
+    hostPressure.set('full');
     await pass(10 * MINUTE);
     expect((await swarm.result).every(({ status }) => status === 'completed')).toBe(true);
     expect(most).toBe(1);
     expect(hostPressure.watched).toBe(false);
   });
 
-  it('gives the place of a subagent that ended to the next one, and takes one place away with each reading that confirms the pressure', async () => {
+  it('gives the place of a subagent that ended to the next one, and takes one place away with each reading that finds too little memory', async () => {
     const hostPressure = pressure();
     const swarm = run(30, { hostPressure, launchIntervalMs: 0, maxConcurrency: 10, onLaunch: (attempt) => attempt.answer() });
     await pass(0);
@@ -638,17 +639,40 @@ describe('a server close to its limits', () => {
       await pass(0);
     };
     expect(running()).toBe(10);
-    hostPressure.set(true);
+    hostPressure.set('full');
     await finishOne();
     expect(running()).toBe(9);
     for (let ended = 0; ended < 5; ended += 1) await finishOne();
     expect(running()).toBe(9);
-    hostPressure.set(true);
+    hostPressure.set('full');
     await finishOne();
     expect(running()).toBe(8);
-    hostPressure.set(false);
+    hostPressure.set('none');
     await pass(0);
     expect(running()).toBe(10);
+  });
+
+  it('keeps as many subagents running as there were when it began to react late, for as long as that lasts', async () => {
+    const hostPressure = pressure();
+    const swarm = run(60, {
+      hostPressure,
+      onLaunch: (attempt) => {
+        attempt.answer();
+        setTimeout(() => attempt.finish(), 5000);
+      },
+    });
+    const running = () => swarm.attempts.length - swarm.settled.length;
+    await pass(612);
+    expect(running()).toBe(5);
+    for (let seconds = 0; seconds < 30; seconds += 1) {
+      hostPressure.set('slow');
+      await pass(1000);
+      expect(running()).toBeLessThanOrEqual(5);
+    }
+    expect(swarm.settled.length).toBeGreaterThanOrEqual(20);
+    hostPressure.set('none');
+    await pass(3000);
+    expect(running()).toBeGreaterThan(5);
   });
 
   it('is not watched any more when the swarm is stopped by its own first report', async () => {
@@ -660,7 +684,7 @@ describe('a server close to its limits', () => {
       hostPressure: {
         watch: (listener) => {
           watchers += 1;
-          listener(true);
+          listener('full');
           return { dispose: () => { watchers -= 1; } };
         },
       },
@@ -710,10 +734,10 @@ describe('the progress of a swarm', () => {
     swarm.latest(1).finish();
     await pass(0);
     expect(latest()).toEqual({ queued: 3, running: 2, completed: 1, waitReason: 'launch_pacing', nextAttemptAt: 1400 });
-    hostPressure.set(true);
+    hostPressure.set('full');
     await pass(0);
     expect(latest()).toEqual({ queued: 3, running: 2, completed: 1, waitReason: 'host_pressure' });
-    hostPressure.set(false);
+    hostPressure.set('none');
     swarm.latest(2).refuse();
     await pass(0);
     expect(latest()).toEqual({ queued: 3, running: 1, suspended: 1, completed: 1, waitReason: 'rate_limit', nextAttemptAt: 3700, lastError: 'Slow down.' });

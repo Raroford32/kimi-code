@@ -484,7 +484,7 @@ timeout_ms = 30000
 | `stop_grace_ms` | `integer` | `15000`（15 秒） | subagent 被停止后，swarm 等待它结束的时间（毫秒），超过后不再等它，继续运行；`0` 表示一直等待。手动中断 swarm 时固定等待 1 秒 |
 | `max_heap_percent` | `integer` | `70` | Kimi Code 在内存中保存的数据达到其进程可用上限的这一百分比（0–100）时，新的 subagent 先等待；`0` 表示关闭此项检查 |
 | `min_available_memory_mb` | `integer` | 内存的 10%，最多 `4096` | 本机或所在容器的空闲内存（MB）低于此值时，新的 subagent 先等待；`0` 表示关闭此项检查 |
-| `max_loop_delay_ms` | `integer` | `250` | Kimi Code 的响应比正常情况平均晚这么久（毫秒，按 1 秒内的平均值计算）时，新的 subagent 先等待；`0` 表示关闭此项检查 |
+| `max_loop_delay_ms` | `integer` | `250` | Kimi Code 繁忙，且响应有时比正常情况晚这么久（毫秒）时，新的 subagent 先等待；`0` 表示关闭此项检查 |
 
 最后三项限制只影响新的 subagent。已在运行的 subagent 继续运行，始终至少有 1 个在运行，某个 subagent 结束后，新的 subagent 可以接替它的位置。
 
