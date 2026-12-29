@@ -41,7 +41,7 @@ function runMain() {
 
 if (process.argv.length === 2 && process.stdin.isTTY && process.stdout.isTTY) {
   void runAfterEarlyInput();
-} else if (['web', 'server', 'rc', 'remote'].includes(process.argv[2])) {
+} else if (['web', 'server', 'rc', 'remote', '__start_commands'].includes(process.argv[2])) {
   const supervisor = { exports: {} };
   run(new Script(read('supervisor'), { filename: 'supervisor.cjs' }).runInThisContext(), supervisor);
   supervisor.exports.startSupervised(runMain);

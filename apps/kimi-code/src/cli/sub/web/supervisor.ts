@@ -4,7 +4,9 @@ import { constants } from 'node:os';
 import { join } from 'node:path';
 import { isSea } from 'node:sea';
 
-import { KIMI_CODE_SUPERVISED_SERVER_ENV } from '#/constant/names';
+import { serveProcessStarter } from '@moonshot-ai/agent-core-v2/os/backends/node-local/processStarterHost';
+
+import { KIMI_CODE_SUPERVISED_SERVER_ENV, START_COMMANDS_COMMAND } from '#/constant/names';
 import { getDataDir } from '#/utils/paths';
 
 import { SERVER_MAX_HEAP_ENV, serverMemoryBytes, withServerHeapLimit } from './heap-limit';
@@ -37,7 +39,8 @@ export interface SupervisedServerHandlers {
 let supervised = false;
 
 export function startSupervised(startApp: () => void): void {
-  if (isServerArgv(process.argv) && process.env[KIMI_CODE_SUPERVISED_SERVER_ENV] === undefined) superviseServer(startApp);
+  if (process.argv[2] === START_COMMANDS_COMMAND) serveProcessStarter();
+  else if (isServerArgv(process.argv) && process.env[KIMI_CODE_SUPERVISED_SERVER_ENV] === undefined) superviseServer(startApp);
   else startApp();
 }
 
@@ -55,6 +58,10 @@ export function restoreServerEnv(): void {
     if (value === null) delete process.env[name];
     else process.env[name] = value as string;
   }
+}
+
+export function isSupervisedServer(): boolean {
+  return supervised;
 }
 
 export function followSupervisor(handlers: SupervisedServerHandlers): void {

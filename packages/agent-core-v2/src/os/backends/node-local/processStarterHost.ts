@@ -7,7 +7,7 @@ import {
   type OutputStream,
   type StarterReply,
   type StarterRequest,
-  type StartRequest,
+  type StartInput,
 } from './processStarterProtocol';
 
 const LEFTOVER_WATCH_INTERVAL_MS = 1_000;
@@ -19,20 +19,22 @@ interface HostedCommand {
 
 /**
  * Starts processes for a larger process, which would block its event loop for milliseconds per start:
- * a fork visits every memory mapping, and Node waits until the child has run `exec`.
+ * a fork visits every memory mapping, and Node then waits until the child has run `exec`.
  */
 export class ProcessStarterHost {
   private readonly commands = new Map<number, HostedCommand>();
   /** Process groups of agent commands that still have members, and whether their leader has exited. */
   private readonly groups = new Map<number, { leaderExited: boolean }>();
   private leftoverWatch: NodeJS.Timeout | undefined;
+  private keepCommands = false;
 
-  constructor(private readonly reply: (message: StarterReply) => void) {}
+  /** `reply` calls `onSent` once the message has left this process. */
+  constructor(private readonly reply: (message: StarterReply, onSent?: () => void) => void) {}
 
   handle(request: StarterRequest): void {
     switch (request.type) {
       case 'start':
-        void this.start(request);
+        this.reply({ type: 'accepted', id: request.id }, () => void this.start(request.id, request));
         return;
       case 'input':
         this.commands.get(request.id)?.child.stdin?.write(request.chunk);
@@ -46,6 +48,12 @@ export class ProcessStarterHost {
       case 'closeOutput':
         this.commands.get(request.id)?.child[request.stream]?.destroy();
         return;
+      case 'keepCommands':
+        this.keepCommands = request.keep;
+        return;
+      case 'ping':
+        this.reply({ type: 'pong' });
+        return;
       default: {
         const unhandled: never = request;
         return unhandled;
@@ -53,15 +61,16 @@ export class ProcessStarterHost {
     }
   }
 
-  /** Ends every agent command that is still running, and whatever earlier ones left behind. */
-  killAgentCommands(): void {
+  /** The process that asked for the commands is gone, so nobody would stop them any more. */
+  close(): void {
+    if (this.keepCommands) return;
     for (const [pid, { leaderExited }] of this.groups) {
       killProcessTreeSync({ pid, parentPid: process.pid, startedAtMs: 0, leaderExited });
     }
     this.groups.clear();
   }
 
-  private async start({ id, command, args, options, outputFile, agentCommand }: StartRequest): Promise<void> {
+  private async start(id: number, { command, args, options, outputFile, agentCommand }: StartInput): Promise<void> {
     let output: FileHandle | undefined;
     try {
       if (outputFile !== undefined) output = await open(outputFile, 'w', 0o600);
@@ -70,8 +79,11 @@ export class ProcessStarterHost {
         env: { ...options.env },
         stdio: output === undefined ? 'pipe' : ['pipe', output.fd, output.fd],
       });
-      child.once('error', (error) => this.fail(id, error));
-      if (child.pid === undefined) return;
+      if (child.pid === undefined) {
+        child.once('error', (error) => this.fail(id, error));
+        return;
+      }
+      child.on('error', () => {});
       this.follow(id, child);
       if (agentCommand) this.watchGroup(child, child.pid);
       this.reply({ type: 'started', id, pid: child.pid });
@@ -137,4 +149,20 @@ export class ProcessStarterHost {
       this.leftoverWatch = undefined;
     }, LEFTOVER_WATCH_INTERVAL_MS).unref();
   }
+}
+
+/** Turns this process into a helper that starts commands for its parent, until the parent is gone. */
+export function serveProcessStarter(): void {
+  const reply = (message: StarterReply, onSent?: () => void): void => {
+    if (process.connected) process.send?.(message, undefined, undefined, () => onSent?.());
+  };
+  const host = new ProcessStarterHost(reply);
+  // The terminal or a service manager can signal the whole group. The parent decides when its commands stop.
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => {});
+  process.on('message', (request) => host.handle(request as StarterRequest));
+  process.once('disconnect', () => {
+    host.close();
+    process.exit();
+  });
+  reply({ type: 'ready' });
 }
