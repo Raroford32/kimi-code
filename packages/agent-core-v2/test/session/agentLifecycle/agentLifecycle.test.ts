@@ -1,3 +1,5 @@
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { appendContext } from '../../agent/contextMemory/stubs';
 
@@ -8,6 +10,7 @@ import { IInstantiationService } from '#/_base/di/instantiation';
 import { InstantiationService } from '#/_base/di/instantiationService';
 import { DisposableStore, toDisposable } from '#/_base/di/lifecycle';
 import { ScopeActivation, type ISessionScopeHandle, type ScopedServiceAdder } from '#/_base/di/scope';
+import { ServiceCollection } from '#/_base/di/serviceCollection';
 import { TestInstantiationService } from '#/_base/di/test';
 import { Event } from '#/_base/event';
 import { IAgentAgentsMdReminderService } from '#/agent/agentsMdReminder/agentsMdReminder';
@@ -1172,6 +1175,34 @@ describe('AgentLifecycleService', () => {
 
       expect(numberOf((await svc.create({})).agentId)).toBe(first + 2);
     });
+  });
+
+  it('agents that start together are built one per turn of the event loop', async () => {
+    const svc = ix.get(IAgentLifecycleService);
+    const started = Promise.all(Array.from({ length: 20 }, () => svc.create({})));
+
+    const builtPerTurn: number[] = [];
+    while (svc.list().length < 20) {
+      const before = svc.list().length;
+      await yieldToEventLoop();
+      builtPerTurn.push(svc.list().length - before);
+    }
+    await started;
+
+    expect(Math.max(...builtPerTurn)).toBe(1);
+  });
+
+  it('agents still waiting to be built when the session closes are rejected and leave nothing behind', async () => {
+    const child = disposables.add(ix.createChild(new ServiceCollection()));
+    const svc = child.createInstance(AgentLifecycleService);
+    const started = Array.from({ length: 5 }, () => svc.create({}));
+    while (svc.list().length < 2) await yieldToEventLoop();
+
+    child.dispose();
+    const outcomes = await Promise.allSettled(started);
+
+    expect(outcomes.filter(({ status }) => status === 'rejected').length).toBeGreaterThanOrEqual(3);
+    expect(svc.list().length).toBeLessThanOrEqual(2);
   });
 
   it('seeds each agent scope with a telemetry view bound to its own agent id', async () => {

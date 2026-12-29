@@ -1,3 +1,5 @@
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+
 import { join } from 'pathe';
 
 import { IInstantiationService } from '#/_base/di/instantiation';
@@ -105,6 +107,7 @@ export class AgentLifecycleService extends Disposable implements IAgentLifecycle
   private nextLifecycleGeneration = 0;
   private ownership = 0;
   private highestSavedNumber: Promise<number> | undefined;
+  private buildTurn: Promise<void> = Promise.resolve();
   private readonly onDidCreateEmitter = this._register(new Emitter<AgentContext>());
   private readonly onDidCreateScopeEmitter = this._register(new Emitter<AgentScopeCreatedEvent>());
   private readonly onWillCloseEmitter = this._register(new Emitter<AgentContext>());
@@ -242,6 +245,13 @@ export class AgentLifecycleService extends Disposable implements IAgentLifecycle
     return agent;
   }
 
+  // Building a scope takes milliseconds without a pause. Agents that start together build one per turn of the event loop, so requests are served in between.
+  private takeBuildTurn(): Promise<void> {
+    const turn = this.buildTurn;
+    this.buildTurn = turn.then(() => yieldToEventLoop());
+    return turn;
+  }
+
   private async buildAgentScope(
     agentId: string,
     opts: CreateAgentOptions,
@@ -307,6 +317,7 @@ export class AgentLifecycleService extends Disposable implements IAgentLifecycle
         await wire.open();
       }
       stage = 'scope';
+      await this.takeBuildTurn();
       const handle = createScopedChildHandle(
         this.instantiation,
         LifecycleScope.Agent,
