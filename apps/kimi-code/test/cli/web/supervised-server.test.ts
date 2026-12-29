@@ -257,7 +257,7 @@ describe('the server behind `kimi web`', { timeout: 3 * TIMEOUTS.server }, () =>
   test.skipIf(!systemEndsProcessesWithSignals)('opens a session whose swarm was cut off by a kill, with whole records, and resumes its members', async ({ model }) => {
     await configure(model);
     const items = Array.from({ length: 12 }, (_, index) => `item-${index}`);
-    const first = await KapProcess.start({ home, env: { KIMI_CODE_SWARM: '1' } });
+    const first = await KapProcess.start({ home, env: { KIMI_CODE_SWARM: '1', KIMI_CODE_COMMAND_MIN_AVAILABLE_MEMORY_MB: '0' } });
     let id: string;
     try {
       ({ id } = await first.createSession());

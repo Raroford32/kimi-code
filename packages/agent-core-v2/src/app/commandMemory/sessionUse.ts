@@ -7,6 +7,8 @@ const READ_BUFFER = Buffer.allocUnsafe(8192);
 export interface SessionUse {
   readonly bytes: number;
   readonly cpuMs: number;
+  /** Whether a process uses the CPU, waits for its turn on it or waits for a disk. */
+  readonly working: boolean;
 }
 
 /**
@@ -20,14 +22,15 @@ export function measureSessions(leaders: ReadonlySet<number>): ReadonlyMap<numbe
     const stat = readText(`/proc/${entry}/stat`);
     if (stat === undefined) continue;
     // The name of the program comes first and can contain spaces and parentheses.
-    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ', 15).map(Number);
-    const [, , , session = 0, , , , , , , , ...ticks] = fields;
+    const [state = '', ...numbers] = stat.slice(stat.lastIndexOf(')') + 2).split(' ', 15);
+    const [, , session = 0, , , , , , , , ...ticks] = numbers.map(Number);
     if (!leaders.has(session)) continue;
     const status = readText(`/proc/${entry}/status`) ?? '';
     const before = uses.get(session);
     uses.set(session, {
       bytes: (before?.bytes ?? 0) + (kbIn(status, 'RssAnon') + kbIn(status, 'RssShmem')) * BYTES_PER_KB,
       cpuMs: (before?.cpuMs ?? 0) + ticks.reduce((sum, count) => sum + count, 0) * MS_PER_TICK,
+      working: before?.working === true || state === 'R' || state === 'D',
     });
   }
   return uses;

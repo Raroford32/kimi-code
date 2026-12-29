@@ -21,6 +21,11 @@ const FIRST_OF_NEW_KIND = 256 * MB;
 const MORE_OF_NEW_KIND = 2048 * MB;
 const OUTGROWN = 1.25;
 
+// The longer the running ones stay small, the less likely they are large builds. Otherwise a few long, idle commands would hold back all others.
+// With less than 40 s, too many builds start while the first ones still download what they need, and the system kills some of them.
+const CALM_HALF_LIFE_MS = 40_000;
+const NOTABLE_GROWTH = 4 * MB;
+
 const RECOVERED_BY_EACH_END = 0.5;
 const BUSY_CORES = 0.5;
 const LONGEST_WAIT_MS = 5 * 60_000;
@@ -63,6 +68,8 @@ interface RunningCommand extends Command {
   usedBytes: number;
   peakBytes: number;
   cpuMs: number;
+  /** For how long it had the chance to take more memory and did not. */
+  calmMs: number;
 }
 
 export class CommandMemoryService extends Disposable implements ICommandMemoryService {
@@ -128,6 +135,7 @@ export class CommandMemoryService extends Disposable implements ICommandMemorySe
       usedBytes: 0,
       peakBytes: 0,
       cpuMs: 0,
+      calmMs: 0,
     };
     if (command.kinds.length > 0) {
       this.running.add(running);
@@ -181,14 +189,23 @@ export class CommandMemoryService extends Disposable implements ICommandMemorySe
   }
 
   private expectedBytes(kinds: readonly string[]): number {
-    const runs = (kind: string): boolean => [...this.running].some((running) => running.kinds.includes(kind));
-    return Math.max(0, ...kinds.map((kind) => this.uses.of(kind) ?? (runs(kind) ? MORE_OF_NEW_KIND : FIRST_OF_NEW_KIND)));
+    return Math.max(0, ...kinds.map((kind) => this.uses.of(kind) ?? this.expectedOfNewKind(kind)));
+  }
+
+  private expectedOfNewKind(kind: string): number {
+    const running = [...this.running].filter(({ kinds }) => kinds.includes(kind));
+    if (running.length === 0) return FIRST_OF_NEW_KIND;
+    const calmMs = Math.max(...running.map((command) => command.calmMs));
+    return Math.max(MORE_OF_NEW_KIND * shareAfterCalm(calmMs), ...running.map(({ peakBytes }) => peakBytes));
   }
 
   /** What a running command is still likely to take on top of what it has. */
-  private growthOf({ kinds, usedBytes, expectedAtStart }: RunningCommand): number {
-    const expectedBytes = Math.max(...kinds.map((kind) => this.uses.of(kind) ?? expectedAtStart));
-    return usedBytes > expectedBytes * OUTGROWN ? usedBytes : Math.max(0, expectedBytes - usedBytes);
+  private growthOf({ kinds, usedBytes, expectedAtStart, calmMs }: RunningCommand): number {
+    const known = kinds.flatMap((kind) => this.uses.of(kind) ?? []);
+    const growthTo = (expectedBytes: number): number =>
+      usedBytes > expectedBytes * OUTGROWN ? usedBytes : Math.max(0, expectedBytes - usedBytes);
+    if (known.length === kinds.length) return growthTo(Math.max(...known));
+    return Math.max(growthTo(Math.max(expectedAtStart, ...known)) * shareAfterCalm(calmMs), ...known.map((bytes) => bytes - usedBytes));
   }
 
   private get configuredReserveMb(): number | undefined {
@@ -213,7 +230,11 @@ export class CommandMemoryService extends Disposable implements ICommandMemorySe
     for (const running of this.running) {
       const use = running.pid === undefined ? undefined : uses.get(running.pid);
       if (use === undefined) continue;
-      cpuMs += Math.max(0, use.cpuMs - running.cpuMs);
+      const tookMs = Math.max(0, use.cpuMs - running.cpuMs);
+      cpuMs += tookMs;
+      const sinceMs = Math.min(elapsedMs, now - running.startedAt);
+      if (use.bytes > running.peakBytes + NOTABLE_GROWTH) running.calmMs = 0;
+      else running.calmMs += use.working ? Math.min(tookMs, sinceMs) : sinceMs;
       running.cpuMs = use.cpuMs;
       running.usedBytes = use.bytes;
       running.peakBytes = Math.max(running.peakBytes, use.bytes);
@@ -232,4 +253,8 @@ export class CommandMemoryService extends Disposable implements ICommandMemorySe
     }, this.waiting.size > 0 ? LOOK_INTERVAL_MS : calmIntervalMs);
     if (this.waiting.size === 0) this.timer.unref?.();
   }
+}
+
+function shareAfterCalm(calmMs: number): number {
+  return 0.5 ** (calmMs / CALM_HALF_LIFE_MS);
 }

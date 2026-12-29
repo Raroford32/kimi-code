@@ -4,6 +4,7 @@ import { userCancellationReason } from '#/_base/utils/abort';
 import { BashParserService } from '#/app/bashParser/bashParserService';
 import type { AdmittedCommand, CommandRequest, OutOfMemoryKill } from '#/app/commandMemory/commandMemory';
 import { CommandMemoryService } from '#/app/commandMemory/commandMemoryService';
+import type { SessionUse } from '#/app/commandMemory/sessionUse';
 import type { IConfigService } from '#/app/config/config';
 
 import { stubLog } from '../../_base/log/stubs';
@@ -62,9 +63,9 @@ class Machine {
     for (const [pid, { work, cpuS }] of this.processes) if (cpuS >= work.cpuS && work.neverEnds !== true) this.end(pid, 0);
   }
 
-  look(leaders: ReadonlySet<number>): Map<number, { bytes: number; cpuMs: number }> {
+  look(leaders: ReadonlySet<number>): Map<number, SessionUse> {
     this.spentLookingMs += this.lookMs;
-    return new Map([...this.processes].filter(([pid]) => leaders.has(pid)).map(([pid, { bytes, cpuS }]) => [pid, { bytes, cpuMs: cpuS * 1000 }]));
+    return new Map([...this.processes].filter(([pid]) => leaders.has(pid)).map(([pid, { work, bytes, cpuS }]) => [pid, { bytes, cpuMs: cpuS * 1000, working: cpuS < work.cpuS }]));
   }
 
   end(pid: number, exitCode: number): void {
@@ -162,6 +163,14 @@ describe('commands that need more memory together than there is', () => {
     const machine = new Machine(16, 16_000, 2500);
     const { swarm } = open(machine);
     await swarm(30, () => [small(known), suite(1500, heavy)]);
+    expect(machine.kills).toBe(0);
+  });
+
+  it.each([
+    { why: 'they get little CPU time', count: 60, machine: new Machine(1, 64_000, 2500), work: { command: 'pnpm build', cpuS: 12, mb: 1500, growS: 10 } },
+    { why: 'they grow slowly', count: 40, machine: new Machine(4, 16_000, 2500), work: { command: 'python3 train.py', cpuS: 400, mb: 1500, growS: 100 } },
+  ])('are not taken for small ones because $why', async ({ count, machine, work }) => {
+    await open(machine).swarm(count, () => [work]);
     expect(machine.kills).toBe(0);
   });
 
@@ -318,6 +327,15 @@ describe('no command waits', () => {
     const { swarm, waited } = open(new Machine(64, 262_144, 4000));
     await swarm(100, (member) => [small(), small(`python3 check-${String(member)}.py`), suite(1500)]);
     expect(waited).toEqual([]);
+  });
+
+  it('for long once the running ones of its kind stay small, though none of them has ended', async () => {
+    const { run, pass, started } = open(new Machine(4, 16_000, 2500));
+    for (let member = 0; member < 127; member += 1) void run({ command: 'sleep 600', cpuS: 0.01, mb: 1, neverEnds: true });
+    await pass(1);
+    expect(started.length).toBeLessThan(10);
+    await pass(239);
+    expect(started).toHaveLength(127);
   });
 
   it('that fits into what the user wants to keep free', async () => {

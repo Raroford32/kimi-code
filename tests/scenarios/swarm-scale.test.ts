@@ -118,7 +118,7 @@ test('cancelling the goal that started a swarm of 130 stops every member and the
   await writeKimiConfig(testHome.dataDir, mergeKimiConfig(fakeModelConfig(model), { defaultPermissionMode: 'yolo' }));
   model.script(SWARM);
   model.lane('subagent').unscripted({ reply: bash(LONG_COMMAND) });
-  const server = await KapProcess.start({ home: testHome });
+  const server = await KapProcess.start({ home: testHome, env: { KIMI_CODE_COMMAND_MIN_AVAILABLE_MEMORY_MB: '0' } });
   try {
     const { id: sessionId } = await server.createSession({ agentConfig: { swarm_mode: true } });
     const profile = `/api/v1/sessions/${sessionId}/profile`;
