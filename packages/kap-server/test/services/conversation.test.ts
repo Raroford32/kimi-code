@@ -232,6 +232,66 @@ describe('conversation fold', () => {
     expect(turn.items[1]).toMatchObject({ item_id: 's1:0', text: 'rewritten' });
   });
 
+  it('records the steps and tool calls of a long turn without rescanning the items already in it', () => {
+    const calls = 300;
+    const state = fold([
+      turnPrompt(0, 'p1'),
+      userMessage('p1', 'hello'),
+      stepBegin(0, 1, 's1'),
+      ...Array.from({ length: calls }, (_, index) => [
+        toolCall(0, 1, 's1', `old-${String(index)}`, 'Bash', { command: 'ls' }),
+        toolResult(`old-${String(index)}`, 'ok'),
+      ]).flat(),
+      stepEnd(0, 1, 's1', { finishReason: 'tool_use', usage: { inputOther: 3, output: 2 } }),
+    ], undefined, true);
+    const turn = state.turns[0]!;
+    let itemReads = 0;
+    turn.items = new Proxy(turn.items, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) itemReads++;
+        return Reflect.get(target, key, receiver) as unknown;
+      },
+    });
+    const steps = 50;
+    for (let step = 2; step < steps + 2; step++) {
+      const id = `new-${String(step)}`;
+      for (const entry of [
+        stepBegin(0, step, `s${String(step)}`),
+        contentPart(0, step, `s${String(step)}`, { type: 'text', text: 'next' }, 0),
+        record('interaction.request', { id: `i-${id}`, kind: 'approval', toolCallId: id, request: { toolName: 'Bash', turnId: 0 } }),
+        record('interaction.resolved', { id: `i-${id}`, response: { decision: 'approved' } }),
+        toolCall(0, step, `s${String(step)}`, id, 'Bash', { command: 'ls' }),
+        record('task.started', { info: { kind: 'process', taskId: `task-${id}`, parentToolCallId: id } }),
+        toolResult(id, 'ok'),
+        stepEnd(0, step, `s${String(step)}`, { finishReason: 'tool_use', usage: { inputOther: 3, output: 2 } }),
+      ]) applyConversationRecord(state, entry);
+    }
+
+    expect(itemReads).toBeLessThan(steps * 40);
+    expect(turn.items).toHaveLength(1 + calls + steps * 2);
+    expect(turn.items.at(-1)).toMatchObject({ item_id: `new-${String(steps + 1)}`, status: 'ended', task_id: `task-new-${String(steps + 1)}`, stage: undefined });
+    expect(turn.steps.map((step) => step.index)).toEqual(Array.from({ length: steps + 1 }, (_, index) => index + 1));
+    expect(turn.usage).toEqual({ input_other: 3 * (steps + 1), output: 2 * (steps + 1), input_cache_read: 0, input_cache_creation: 0 });
+  });
+
+  it('replaces an ended call in place when the same turn uses its id again', () => {
+    const state = fold([
+      turnPrompt(0, 'p1'),
+      userMessage('p1', 'hello'),
+      stepBegin(0, 1, 's1'),
+      toolCall(0, 1, 's1', 'Bash_1', 'Bash', { command: 'ls' }),
+      toolResult('Bash_1', 'first'),
+      toolCall(0, 1, 's1', 'Read_1', 'Read', { path: 'a.ts' }),
+      toolCall(0, 1, 's1', 'Bash_1', 'Bash', { command: 'pwd' }),
+      record('interaction.request', { id: 'i1', kind: 'approval', toolCallId: 'Read_1', request: { toolName: 'Read', turnId: 0 } }),
+      toolResult('Bash_1', 'second'),
+    ]);
+
+    expect(shape(state.turns[0])).toEqual(['opener:hello', 'tool:Bash_1:ended', 'tool:Read_1:running']);
+    expect(state.turns[0]?.items[1]).toMatchObject({ input: { command: 'pwd' }, output: 'second' });
+    expect(state.turns[0]?.items[2]).toMatchObject({ stage: 'awaiting_approval', interaction_id: 'i1' });
+  });
+
   it('attaches the request debug to the last item of each step only when debugging', () => {
     const records = [
       turnPrompt(0, 'p1'),
@@ -1104,6 +1164,7 @@ interface FeedHarness {
   readonly feed: ConversationFeed;
   readonly events: ConversationEvent[];
   readonly warn: ReturnType<typeof vi.fn>;
+  readonly loop: { snapshot(): { readonly state: 'idle' | 'running'; readonly activeTurnId?: number } };
   failNextReplay(): void;
   holdNextReplay(): { readonly reached: Promise<void>; readonly release: () => void };
   rewind(length: number): void;
@@ -1142,11 +1203,12 @@ function feedHarness(records: readonly WireRecord[], blobs: IAgentBlobService = 
   const bus = new EventBusService();
   bus.activateAgent(scope.agentContext);
   const dispatcher = new EventDispatcherService(wire, bus, scope, new AgentStateService(), logger, emptyView(), emptyView());
+  const loopService: FeedHarness['loop'] = { snapshot: () => ({ state: 'idle' }) };
   const services = new Map<unknown, unknown>([
     [IEventBus, bus],
     [IEventDispatcher, dispatcher],
     [IAgentBlobService, blobs],
-    [IAgentLoopService, { snapshot: () => ({ state: 'idle' }) }],
+    [IAgentLoopService, loopService],
     [ILogService, logger],
   ]);
   const handle = { id: 'main', accessor: { get: (id: unknown) => services.get(id) } } as unknown as IAgentScopeHandle;
@@ -1160,6 +1222,7 @@ function feedHarness(records: readonly WireRecord[], blobs: IAgentBlobService = 
     feed,
     events,
     warn: log.warn,
+    loop: loopService,
     failNextReplay: () => {
       failReplay = true;
     },
@@ -1909,6 +1972,37 @@ describe('conversation feed', () => {
     expect(ended).toMatchObject({ status: 'ended', output: 'built' });
     expect(ended).not.toHaveProperty('output_omitted_bytes', expect.anything());
     h.dispatcher.dispose();
+  });
+
+  it('announces a record with the same work in a long turn as in a short one', async () => {
+    const collectionWrites = async (calls: number): Promise<number> => {
+      const h = feedHarness([
+        prompt(0, 'p1').serialize(),
+        userPrompt('p1', 'run it').serialize(),
+        loopEvent({ type: 'step.begin', uuid: 's1', turnId: '0', step: 1 }).serialize(),
+        ...Array.from({ length: calls }, (_, index) => loopEvent({ type: 'tool.call', stepUuid: 's1', toolCallId: `old-${String(index)}`, name: 'Bash', args: {}, turnId: '0', step: 1 }).serialize()),
+      ]);
+      vi.spyOn(h.loop, 'snapshot').mockReturnValue({ state: 'running', activeTurnId: 0 });
+      await h.dispatcher.restore();
+      await h.feed.ready;
+      const recorded = h.dispatcher.dispatch(loopEvent({ type: 'tool.call', stepUuid: 's1', toolCallId: 'call-1', name: 'Bash', args: {}, turnId: '0', step: 1 }));
+      const mapWrites = vi.spyOn(Map.prototype, 'set');
+      const setWrites = vi.spyOn(Set.prototype, 'add');
+      try {
+        h.feed.flushPending();
+        return mapWrites.mock.calls.length + setWrites.mock.calls.length;
+      } finally {
+        mapWrites.mockRestore();
+        setWrites.mockRestore();
+        await recorded;
+        expect(frameSummary(h.events)).toEqual(['item.started:call-1']);
+        h.dispatcher.dispose();
+      }
+    };
+
+    const short = await collectionWrites(10);
+    expect(short).toBeGreaterThan(0);
+    expect(await collectionWrites(1000)).toBe(short);
   });
 
   it('keeps a page within 1 MiB by dropping its oldest turns and always keeps the newest turn', async () => {

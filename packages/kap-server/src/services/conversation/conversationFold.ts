@@ -75,6 +75,7 @@ export interface StepTrack {
 
 export interface ToolTrack {
   turnId?: string;
+  endedInTurnId?: string;
   interaction?: ToolInteraction;
   planDisplay?: unknown;
 }
@@ -609,10 +610,11 @@ function applyLoopEvent(state: ConversationState, event: LoopRecordedEvent | und
       if (previous?.failed === true && previous.index === index) {
         turn.items = turn.items.filter((item) => !item.item_id.startsWith(`${previous.id}:`));
       }
+      const begunBefore = previous?.id === event.uuid || state.stepParts[event.uuid] !== undefined;
       steps.push({ id: event.uuid, index, startedAt: time, ended: false });
       if (
         state.stepNextBlock[event.uuid] === undefined &&
-        !turn.items.some((item) => item.item_id.startsWith(`${event.uuid}:`))
+        !(begunBefore && turn.items.some((item) => item.item_id.startsWith(`${event.uuid}:`)))
       ) {
         state.stepNextBlock[event.uuid] = 0;
       }
@@ -628,10 +630,16 @@ function applyLoopEvent(state: ConversationState, event: LoopRecordedEvent | und
       step.ended = true;
       step.failed = event.finishReason === 'error';
       const summary = stepSummary(step.index, step.startedAt, time, step.interruptReason, event);
-      turn.steps = [...turn.steps.filter((existing) => existing.index !== step.index), summary].toSorted(
-        (a, b) => a.index - b.index,
-      );
-      turn.usage = totalUsage(turn.steps);
+      const latest = turn.steps.at(-1);
+      if (latest === undefined || latest.index < step.index) {
+        turn.steps.push(summary);
+        turn.usage = totalUsage([turn, summary]);
+      } else {
+        turn.steps = [...turn.steps.filter((existing) => existing.index !== step.index), summary].toSorted(
+          (a, b) => a.index - b.index,
+        );
+        turn.usage = totalUsage(turn.steps);
+      }
       if (state.debug) {
         const last = turn.items.findLast((item) => item.step_index === step.index);
         if (last !== undefined) last.debug = requestDebug(event);
@@ -1130,19 +1138,21 @@ function findStep(state: ConversationState, stepId: string | undefined): { turn:
 function findToolCall(state: ConversationState, toolCallId: string): { turn: ConversationTurn; item: ToolCallItem } | undefined {
   const turnId = state.tools[toolCallId]?.turnId;
   const turn = turnId === undefined ? undefined : findTurn(state, turnId);
-  const item = turn?.items.find((candidate) => candidate.item_id === toolCallId);
+  const item = turn?.items.findLast((candidate) => candidate.item_id === toolCallId);
   if (turn === undefined || item?.type !== 'tool_call') return undefined;
   return { turn, item };
 }
 
 function callTrack(state: ConversationState, toolCallId: string): ToolTrack {
-  if (findToolCall(state, toolCallId)?.item.status === 'ended') state.tools[toolCallId] = {};
+  const found = findToolCall(state, toolCallId);
+  if (found?.item.status === 'ended') state.tools[toolCallId] = { endedInTurnId: found.turn.turn_id };
   return (state.tools[toolCallId] ??= {});
 }
 
 function upsertToolCall(state: ConversationState, turn: ConversationTurn, fresh: ToolCallItem): void {
   const track = callTrack(state, fresh.item_id);
-  const existing = turn.items.find((candidate) => candidate.item_id === fresh.item_id);
+  const index = (track.turnId ?? track.endedInTurnId) === turn.turn_id ? itemIndex(turn, fresh.item_id) : -1;
+  const existing = turn.items[index];
   const previous = existing?.type === 'tool_call' ? existing : undefined;
   if (isPlanTool(fresh.name)) track.planDisplay = fresh.display ?? track.planDisplay;
   const item: ToolCallItem = {
@@ -1154,7 +1164,7 @@ function upsertToolCall(state: ConversationState, turn: ConversationTurn, fresh:
   };
   track.turnId = turn.turn_id;
   refreshToolCall(item, track.interaction, track.planDisplay);
-  upsertItem(turn, item);
+  putItem(turn, index, item);
 }
 
 function finishToolCall(
@@ -1181,9 +1191,16 @@ function refreshTool(state: ConversationState, item: ToolCallItem): void {
 }
 
 function upsertItem(turn: ConversationTurn, item: ConversationItem): void {
-  const index = turn.items.findIndex((candidate) => candidate.item_id === item.item_id);
+  putItem(turn, itemIndex(turn, item.item_id), item);
+}
+
+function putItem(turn: ConversationTurn, index: number, item: ConversationItem): void {
   if (index === -1) turn.items.push(item);
   else turn.items[index] = item;
+}
+
+function itemIndex(turn: ConversationTurn, itemId: string): number {
+  return turn.items.findLastIndex((candidate) => candidate.item_id === itemId);
 }
 
 function nextItemId(turn: ConversationTurn): string {

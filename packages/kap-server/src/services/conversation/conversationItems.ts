@@ -268,7 +268,7 @@ export function stepOutcome(interruptReason: string | undefined, finishReason: s
   return 'completed';
 }
 
-export function totalUsage(steps: readonly StepSummary[]): Usage | undefined {
+export function totalUsage(steps: readonly Pick<StepSummary, 'usage'>[]): Usage | undefined {
   let total: Usage | undefined;
   for (const { usage } of steps) {
     if (usage === undefined) continue;

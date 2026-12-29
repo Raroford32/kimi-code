@@ -94,11 +94,6 @@ export interface ConversationPageOptions {
   readonly debugContext?: boolean;
 }
 
-interface FeedSubscriber {
-  readonly debugContext: boolean;
-  readonly send: ModelContextListener;
-}
-
 interface FlushTarget {
   readonly send: (event: FeedEvent) => void;
   readonly live: ReadonlyMap<string, LiveItem>;
@@ -164,7 +159,8 @@ export class ConversationFeed implements IDisposable {
   private readonly live = new Map<string, LiveItem>();
   private readonly tools = new Map<string, LiveTool>();
   private readonly outputs = new LiveOutputs(PAGE_BYTES);
-  private readonly listeners = new Set<FeedSubscriber>();
+  private readonly listeners = new Set<ModelContextListener>();
+  private readonly debugListeners = new Set<ModelContextListener>();
   private readonly disposables: IDisposable[] = [];
   private undoQueue: Promise<unknown> = Promise.resolve();
   readonly ready: Promise<ConversationFeed>;
@@ -244,21 +240,15 @@ export class ConversationFeed implements IDisposable {
   }
 
   subscribe(listener: ConversationListener): IDisposable {
-    return this.addSubscriber({
-      debugContext: false,
-      send: (event) => {
-        if (!isModelContextEvent(event)) listener(event);
-      },
+    return addListener(this.listeners, (event) => {
+      if (!isModelContextEvent(event)) listener(event);
     });
   }
 
   subscribeWithModelContext(listener: ModelContextListener): IDisposable {
-    return this.addSubscriber({ debugContext: true, send: listener });
-  }
-
-  private addSubscriber(subscriber: FeedSubscriber): IDisposable {
-    this.listeners.add(subscriber);
-    return { dispose: () => { this.listeners.delete(subscriber); } };
+    this.flushPending();
+    if (this.started && this.debugListeners.size === 0) this.markDebugSent();
+    return addListener(this.debugListeners, (event) => { listener(event); });
   }
 
   modelContextSnapshot(): ModelContextSnapshot {
@@ -301,6 +291,7 @@ export class ConversationFeed implements IDisposable {
     this.disposed = true;
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
     this.listeners.clear();
+    this.debugListeners.clear();
     this.live.clear();
     this.clearTools();
   }
@@ -368,9 +359,13 @@ export class ConversationFeed implements IDisposable {
       }
     });
     this.sent = this.state.turns;
+    if (this.debugListeners.size > 0) this.markDebugSent();
+    this.started = true;
+  }
+
+  private markDebugSent(): void {
     this.sentDebug = this.debugTurnsOf(this.state);
     this.sentSnapshot = this.state.modelContextSnapshot;
-    this.started = true;
   }
 
   private willReplay(): void {
@@ -410,23 +405,21 @@ export class ConversationFeed implements IDisposable {
     if (this.sent !== next) {
       const previous = this.sent;
       this.sent = next;
-      this.flushTurns(previous, next, { send: (event) => { this.emitTo(false, event); }, live, owner: true });
+      this.flushTurns(previous, next, { send: (event) => { sendTo(this.listeners, event); }, live, owner: true });
     }
-    const nextDebug = this.debugTurnsOf(this.state);
-    if (this.sentDebug !== nextDebug) {
-      const previous = this.sentDebug;
-      this.sentDebug = nextDebug;
-      this.flushTurns(previous, nextDebug, { send: (event) => { this.emitTo(true, event); }, live, owner: false });
+    if (this.debugListeners.size === 0) return;
+    const { sentDebug: previousDebug, sentSnapshot: previousSnapshot } = this;
+    this.markDebugSent();
+    if (previousDebug !== this.sentDebug) {
+      this.flushTurns(previousDebug, this.sentDebug, { send: (event) => { sendTo(this.debugListeners, event); }, live, owner: false });
     }
-    if (this.sentSnapshot !== this.state.modelContextSnapshot) {
-      this.sentSnapshot = this.state.modelContextSnapshot;
-      this.emitTo(true, { type: 'model_context.snapshot', ...this.sentSnapshot });
-    }
+    if (previousSnapshot !== this.sentSnapshot) sendTo(this.debugListeners, { type: 'model_context.snapshot', ...this.sentSnapshot });
   }
 
   private flushTurns(previous: readonly DebugConversationTurn[], next: readonly DebugConversationTurn[], target: FlushTarget): void {
-    const nextById = new Map(next.map((turn) => [turn.turn_id, turn]));
-    const removed = previous.filter((turn) => !nextById.has(turn.turn_id)).map((turn) => turn.turn_id);
+    const { before: earlier, after: later } = changedTails(previous, next);
+    const laterIds = new Set(later.map((turn) => turn.turn_id));
+    const removed = earlier.filter((turn) => !laterIds.has(turn.turn_id)).map((turn) => turn.turn_id);
     if (removed.length > 0) {
       if (target.owner) {
         const gone = new Set(removed);
@@ -437,9 +430,9 @@ export class ConversationFeed implements IDisposable {
       }
       target.send({ type: 'turns.removed', turn_ids: removed });
     }
-    const previousById = new Map(previous.map((turn) => [turn.turn_id, turn]));
-    for (const turn of next) {
-      const before = previousById.get(turn.turn_id);
+    const earlierById = new Map(earlier.map((turn) => [turn.turn_id, turn]));
+    for (const turn of later) {
+      const before = earlierById.get(turn.turn_id);
       if (before !== turn) this.emitTurnChanges(before, turn, target);
     }
   }
@@ -475,8 +468,9 @@ export class ConversationFeed implements IDisposable {
   }
 
   private emitTurnUpdates(previous: ConversationTurnHeader, header: ConversationTurnHeader, send: (event: FeedEvent) => void): void {
-    const earlier = new Map(previous.steps.map((step) => [step.index, step]));
-    const steps = header.steps.filter((step) => !sameJson(earlier.get(step.index), step));
+    const { before, after } = changedTails(previous.steps, header.steps);
+    const earlier = new Map(before.map((step) => [step.index, step]));
+    const steps = after.filter((step) => !sameJson(earlier.get(step.index), step));
     for (const step of steps) send({ type: 'turn.updated', turn_id: header.turn_id, step, retry: header.retry });
     if (steps.length === 0 && header.status === 'running' && !sameJson(previous.retry, header.retry)) {
       send({ type: 'turn.updated', turn_id: header.turn_id, retry: header.retry });
@@ -484,12 +478,13 @@ export class ConversationFeed implements IDisposable {
   }
 
   private emitItemChanges(before: DebugConversationTurn | undefined, turn: DebugConversationTurn, target: FlushTarget): void {
-    const previous = new Map<string, DebugConversationItem>(before?.items.map((item) => [item.item_id, item]));
-    const kept = new Set(turn.items.map((item) => item.item_id));
+    const { before: earlierItems, after: items } = changedTails(before?.items ?? [], turn.items);
+    const previous = new Map(earlierItems.map((item) => [item.item_id, item]));
+    const kept = new Set(items.map((item) => item.item_id));
     for (const itemId of previous.keys()) {
       if (!kept.has(itemId)) target.send({ type: 'item.removed', turn_id: turn.turn_id, item_id: itemId });
     }
-    for (const item of turn.items) {
+    for (const item of items) {
       const old = previous.get(item.item_id);
       if (old === item) continue;
       if (item.type === 'model_context') {
@@ -751,23 +746,29 @@ export class ConversationFeed implements IDisposable {
   }
 
   private emit(event: FeedEvent): void {
-    for (const subscriber of this.listeners) {
-      try {
-        subscriber.send(event);
-      } catch {
-      }
-    }
+    sendTo(this.listeners, event);
+    sendTo(this.debugListeners, event);
   }
+}
 
-  private emitTo(debugContext: boolean, event: FeedEvent): void {
-    for (const subscriber of this.listeners) {
-      if (subscriber.debugContext !== debugContext) continue;
-      try {
-        subscriber.send(event);
-      } catch {
-      }
+function addListener(listeners: Set<ModelContextListener>, listener: ModelContextListener): IDisposable {
+  listeners.add(listener);
+  return { dispose: () => { listeners.delete(listener); } };
+}
+
+function sendTo(listeners: ReadonlySet<ModelContextListener>, event: FeedEvent): void {
+  for (const listener of listeners) {
+    try {
+      listener(event);
+    } catch {
     }
   }
+}
+
+function changedTails<T>(before: readonly T[], after: readonly T[]): { readonly before: readonly T[]; readonly after: readonly T[] } {
+  let same = 0;
+  while (same < before.length && same < after.length && before[same] === after[same]) same += 1;
+  return { before: before.slice(same), after: after.slice(same) };
 }
 
 function isModelContextEvent(event: FeedEvent): event is ModelContextEvent {
