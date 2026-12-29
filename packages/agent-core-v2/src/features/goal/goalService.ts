@@ -4,7 +4,7 @@ import { assign, fromCallback, sendTo, setup, type Snapshot } from 'xstate';
 
 import { createDecorator, IInstantiationService } from '#/_base/di/instantiation';
 import { MutableDisposable, type IDisposable } from '#/_base/di/lifecycle';
-import { abortError } from '#/_base/utils/abort';
+import { abortError, userCancellationReason } from '#/_base/utils/abort';
 import { isPlainRecord } from '#/_base/utils/canonical-args';
 import type { AgentContext } from '#/agent/agentContext/agentContext';
 import { IAgentReminderService } from '#/features/reminder/reminderService';
@@ -486,7 +486,8 @@ async function cancelGoal(context: GoalOperationContext, _input: GoalReasonInput
   const state = requireState(context);
   const snapshot = toSnapshot(context, state);
   if (state.status === 'active' && context.effects.liveTurnId !== undefined) {
-    context.runtime.get(IAgentLoopService).cancel({ turnId: context.effects.liveTurnId }, abortError('Goal cancelled'));
+    const reason = abortError('Goal cancelled', { cause: actor === 'user' ? userCancellationReason() : undefined });
+    context.runtime.get(IAgentLoopService).cancel({ turnId: context.effects.liveTurnId }, reason);
   }
   clearInternal(context, actor);
   if (actor === 'user') {

@@ -4,7 +4,7 @@ import { DEFAULT_TASK_STOP_GRACE_MS } from '@moonshot-ai/core/task/control';
 import * as retry from 'retry';
 
 import type { IDisposable } from '#/_base/di/lifecycle';
-import { isUserCancellation } from '#/_base/utils/abort';
+import { isStoppedByUser } from '#/_base/utils/abort';
 import { readRetryAfterMs } from '#/_base/utils/retry';
 import { MAX_TIMER_DELAY_MS, setClampedTimeout } from '#/_base/utils/timer';
 import { BugIndicatingError, Error2, ErrorCodes } from '#/errors';
@@ -201,7 +201,7 @@ export class AgentRunBatch<T> {
     this.batchSignal = options.signal;
     this.batchAbortListener = () => {
       this.controller.abort(this.batchSignal?.reason);
-      if (isUserCancellation(this.batchSignal?.reason)) {
+      if (isStoppedByUser(this.batchSignal?.reason)) {
         this.finishWithUserCancellation();
       } else {
         this.fail(this.batchSignal?.reason ?? new Error('Aborted'));
@@ -391,7 +391,7 @@ export class AgentRunBatch<T> {
   }
 
   private expectStop(attempt: ActiveAttempt<T>): void {
-    const graceMs = isUserCancellation(attempt.controller.signal.reason) ? USER_STOP_GRACE_MS : this.stopGraceMs;
+    const graceMs = isStoppedByUser(attempt.controller.signal.reason) ? USER_STOP_GRACE_MS : this.stopGraceMs;
     if (graceMs <= 0) return;
     attempt.stopTimer = setClampedTimeout(() => this.giveUpOn(attempt, graceMs), graceMs);
   }
@@ -489,8 +489,8 @@ export class AgentRunBatch<T> {
   }
 
   private failedAttemptOutcome(attempt: ActiveAttempt<T>, error: unknown): AgentRunResult<T> & { error: string } {
-    const status = isUserCancellation(error) ||
-      (attempt.controller.signal.aborted && isUserCancellation(attempt.controller.signal.reason))
+    const status = isStoppedByUser(error) ||
+      (attempt.controller.signal.aborted && isStoppedByUser(attempt.controller.signal.reason))
       ? 'aborted'
       : 'failed';
     return {
@@ -596,7 +596,7 @@ export class AgentRunBatch<T> {
     if (!this.queued.delete(state) && !this.suspended.delete(state)) return;
     this.abandon(state, 'cancelled');
     const reason = state.task.signal?.reason;
-    const stoppedByUser = isUserCancellation(reason);
+    const stoppedByUser = isStoppedByUser(reason);
     this.record(state.index, {
       task: state.task,
       agentId: state.agentId,
@@ -738,7 +738,7 @@ export class AgentRunBatch<T> {
     };
     const abortFromTask = () => {
       attempt.controller.abort(task.signal?.reason);
-      if (!isUserCancellation(task.signal?.reason)) this.fail(task.signal?.reason ?? new Error('Aborted'));
+      if (!isStoppedByUser(task.signal?.reason)) this.fail(task.signal?.reason ?? new Error('Aborted'));
     };
     const timeout =
       task.timeout === undefined || task.timeout <= 0

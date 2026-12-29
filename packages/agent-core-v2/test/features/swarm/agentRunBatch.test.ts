@@ -672,6 +672,7 @@ describe('the progress of a swarm', () => {
 
   it.each([
     { how: 'the user stops it', reason: () => userCancellationReason(), ending: { completed: 1, aborted: 5 } },
+    { how: 'the user cancels the goal it belongs to', reason: () => abortError('Goal cancelled', { cause: userCancellationReason() }), ending: { completed: 1, aborted: 5 } },
     { how: 'it fails', reason: () => new Error('The parent failed.'), ending: { completed: 1, failed: 5 } },
   ])('counts the unfinished subagents when $how', async ({ reason, ending }) => {
     const tool = new AbortController();

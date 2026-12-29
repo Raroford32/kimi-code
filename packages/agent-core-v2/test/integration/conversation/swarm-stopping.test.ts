@@ -63,6 +63,7 @@ async function pidOf(name: string): Promise<number> {
 interface Told {
   readonly subagentId?: string;
   readonly description?: string;
+  readonly info?: { readonly status?: string };
 }
 
 const told = (name: string) => session.allEvents.filter(({ type, event }) => type !== '[wire]' && event === name).map(({ args }) => args as Told);
@@ -115,7 +116,7 @@ it('cancelling the goal that started a swarm ends every subagent once, with its 
     ['Do limited.', 'failed'],
   ]);
   expect(told('task.started')).toHaveLength(4);
-  expect(told('task.terminated')).toHaveLength(4);
+  expect(told('task.terminated').map(({ info }) => info?.status)).toEqual(['killed', 'killed', 'killed', 'killed']);
 });
 
 it('stopping the turn hands every report to the next one, even when a command does not exit in time', async () => {
