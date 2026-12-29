@@ -480,7 +480,7 @@ timeout_ms = 30000
 | `max_subagents` | `integer` | `1000` | 一次 `AgentSwarm` 调用最多包含的 subagent 数量，新启动和恢复的合并计算。修改后对之后新建或恢复的会话生效 |
 | `launch_interval_ms` | `integer` | — | 两次启动之间的固定间隔（毫秒）。未设置时自动调整：从 700 毫秒开始，subagent 正常启动时逐渐缩短，遇到供应商限流后恢复到 3 秒。设为 `0` 时，第 1 个 subagent 收到模型回复后立即启动其余全部 subagent |
 | `retry_max_delay_ms` | `integer` | `60000`（1 分钟） | 被限流的 subagent 重试前的最长等待时间（毫秒），供应商要求等待更久时以供应商为准；`0` 表示不设上限 |
-| `retry_budget_ms` | `integer` | `0` | subagent 持续被供应商拒绝多久（毫秒）后视为失败；`0` 表示一直重试到成功 |
+| `retry_budget_ms` | `integer` | — | subagent 持续被供应商拒绝多久（毫秒）后视为失败。未设置时，只要还有其他 subagent 在运行，或供应商拒绝了所有 subagent，就会一直重试；如果供应商响应了其他 subagent，却始终拒绝某一个，它会在其他 subagent 结束后视为失败。`0` 表示始终重试到成功 |
 | `stop_grace_ms` | `integer` | `15000`（15 秒） | subagent 被停止后，swarm 等待它结束的时间（毫秒），超过后不再等它，继续运行；`0` 表示一直等待。手动中断 swarm 时固定等待 1 秒 |
 | `max_heap_percent` | `integer` | `70` | Kimi Code 在内存中保存的数据达到其进程可用上限的这一百分比（0–100）时，新的 subagent 先等待；`0` 表示关闭此项检查 |
 | `min_available_memory_mb` | `integer` | 内存的 10%，最多 `4096` | 本机或所在容器的空闲内存（MB）低于此值时，新的 subagent 先等待；`0` 表示关闭此项检查 |

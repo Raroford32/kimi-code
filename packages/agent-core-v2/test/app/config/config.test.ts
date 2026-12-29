@@ -2619,7 +2619,7 @@ describe('swarm config section', () => {
     { key: 'stop_grace_ms', field: 'stopGraceMs', env: SWARM_STOP_GRACE_ENV, byDefault: 15_000 },
     { key: 'launch_interval_ms', field: 'launchIntervalMs', env: SWARM_LAUNCH_INTERVAL_ENV, byDefault: undefined },
     { key: 'retry_max_delay_ms', field: 'retryMaxDelayMs', env: SWARM_RETRY_MAX_DELAY_ENV, byDefault: 60_000 },
-    { key: 'retry_budget_ms', field: 'retryBudgetMs', env: SWARM_RETRY_BUDGET_ENV, byDefault: 0 },
+    { key: 'retry_budget_ms', field: 'retryBudgetMs', env: SWARM_RETRY_BUDGET_ENV, byDefault: undefined },
     { key: 'max_heap_percent', field: 'maxHeapPercent', env: SWARM_MAX_HEAP_PERCENT_ENV, byDefault: 70, invalid: [...INVALID, '101'] },
     { key: 'min_available_memory_mb', field: 'minAvailableMemoryMb', env: SWARM_MIN_AVAILABLE_MEMORY_ENV, byDefault: undefined },
     { key: 'max_loop_delay_ms', field: 'maxLoopDelayMs', env: SWARM_MAX_LOOP_DELAY_ENV, byDefault: 250 },
@@ -2686,7 +2686,6 @@ describe('swarm config section', () => {
       maxSubagents: DEFAULT_SWARM_MAX_SUBAGENTS,
       stopGraceMs: 15_000,
       retryMaxDelayMs: 60_000,
-      retryBudgetMs: 0,
       maxHeapPercent: 70,
       maxLoopDelayMs: 250,
     });

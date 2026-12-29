@@ -49,6 +49,8 @@ export type AgentRunAttemptHandle = {
 
 const RATE_LIMIT_RETRY_BASE_MS = 3000;
 const RATE_LIMIT_RETRY_FACTOR = 2;
+// By then the waits between the retries have grown to a minute, and each retry was itself refused several times.
+const REFUSALS_THAT_SINGLE_OUT = 6;
 const RATE_LIMIT_SUSPENDED_REASON = 'Provider rate limit; subagent requeued for retry.';
 const MEMBER_STOPPED_MESSAGE = 'The user stopped this subagent.';
 // The tool executor drops the result of a stopped AgentSwarm call after DEFAULT_TASK_STOP_GRACE_MS, and the parent would lose every member's report.
@@ -103,6 +105,7 @@ type TaskState<T> = {
   attempts: number;
   refusals: number;
   refusedSince: number;
+  refusedAt: number;
   retryAt: number;
   started: boolean;
   abandoned: boolean;
@@ -117,6 +120,7 @@ type ActiveAttempt<T> = {
   readonly launchedAt: number;
   ready: boolean;
   answered: boolean;
+  refusing: boolean;
   outvoted: boolean;
   timedOut: boolean;
 };
@@ -154,13 +158,16 @@ export class AgentRunBatch<T> {
   private readonly maxConcurrency: number | undefined;
   private readonly retryMaxDelayMs: number;
   private readonly refusalHoldMs: number;
-  private readonly retryBudgetMs: number;
+  private readonly retryBudgetMs: number | undefined;
   private readonly stopGraceMs: number;
   private readonly pacer: LaunchPacer;
   private startingUp = 0;
   private launched = false;
+  private retriedLast = false;
   private warmupEndsAt = Number.NEGATIVE_INFINITY;
   private refusalHoldSince = Number.NEGATIVE_INFINITY;
+  private answeredAt = Number.NEGATIVE_INFINITY;
+  private newestAnsweredLaunch = Number.NEGATIVE_INFINITY;
   private hostPressureWatch: IDisposable | undefined;
   private activeUnderPressure = Number.POSITIVE_INFINITY;
   private epochOffset = Date.now() - performance.now();
@@ -183,7 +190,7 @@ export class AgentRunBatch<T> {
     this.maxConcurrency = options.maxConcurrency;
     this.retryMaxDelayMs = unlimitedWhenZero(options.retryMaxDelayMs ?? DEFAULT_SWARM_RETRY_MAX_DELAY_MS);
     this.refusalHoldMs = Math.min(this.retryMaxDelayMs, DEFAULT_SWARM_RETRY_MAX_DELAY_MS);
-    this.retryBudgetMs = unlimitedWhenZero(options.retryBudgetMs ?? 0);
+    this.retryBudgetMs = options.retryBudgetMs === undefined ? undefined : unlimitedWhenZero(options.retryBudgetMs);
     this.stopGraceMs = options.stopGraceMs ?? DEFAULT_SWARM_STOP_GRACE_MS;
     this.pacer = new LaunchPacer(options.launchIntervalMs);
     this.states = tasks.map((task, index) => ({
@@ -192,6 +199,7 @@ export class AgentRunBatch<T> {
       attempts: 0,
       refusals: 0,
       refusedSince: 0,
+      refusedAt: 0,
       retryAt: 0,
       started: false,
       abandoned: false,
@@ -292,15 +300,20 @@ export class AgentRunBatch<T> {
     this.rescheduleSoon();
   }
 
+  // A member that the provider keeps refusing is due again and again. Taking turns keeps it from holding back those that have not started yet.
   private takeNext(now: number): TaskState<T> {
-    for (const state of this.suspended) {
-      if (state.retryAt > now) continue;
-      this.suspended.delete(state);
-      return state;
-    }
-    const [state] = this.queued;
-    this.queued.delete(state!);
-    return state!;
+    const [fresh] = this.queued;
+    const due = this.retriedLast && fresh !== undefined ? undefined : this.dueRetry(now);
+    this.retriedLast = due !== undefined;
+    const next = due ?? fresh!;
+    this.suspended.delete(next);
+    this.queued.delete(next);
+    return next;
+  }
+
+  private dueRetry(now: number): TaskState<T> | undefined {
+    for (const state of this.suspended) if (state.retryAt <= now) return state;
+    return undefined;
   }
 
   private earliestRetryAt(): number {
@@ -371,7 +384,8 @@ export class AgentRunBatch<T> {
       launchedAt: now,
       ready: false,
       answered: false,
-      outvoted: false,
+      refusing: false,
+      outvoted: state.refusals > 0 && this.newestAnsweredLaunch >= state.refusedAt,
       timedOut: false,
     };
     attempt.controller.signal.addEventListener('abort', () => this.expectStop(attempt), { once: true });
@@ -512,6 +526,9 @@ export class AgentRunBatch<T> {
 
   private markAttemptAnswered(attempt: ActiveAttempt<T>): void {
     if (this.finished || !this.active.has(attempt)) return;
+    this.answeredAt = performance.now();
+    this.newestAnsweredLaunch = Math.max(this.newestAnsweredLaunch, attempt.launchedAt);
+    attempt.refusing = false;
     attempt.outvoted = false;
     const recovered = this.refused.delete(attempt);
     if (attempt.answered && !recovered) return;
@@ -533,6 +550,7 @@ export class AgentRunBatch<T> {
   }
 
   private markAttemptRefused(attempt: ActiveAttempt<T>, retryAfterMs: number | undefined): void {
+    attempt.refusing = true;
     if (this.finished || attempt.outvoted || !this.active.has(attempt)) return;
     if (this.refused.size === 0) this.refusalHoldSince = performance.now();
     this.refused.add(attempt);
@@ -621,17 +639,18 @@ export class AgentRunBatch<T> {
     const { state } = attempt;
     const now = performance.now();
     this.lastError = error;
-    this.slowDown(retryAfterMs);
+    if (!attempt.outvoted) this.slowDown(retryAfterMs);
     if (attempt.answered || state.refusals === 0) {
       state.refusals = 0;
       state.refusedSince = now;
     }
     state.refusals += 1;
+    state.refusedAt = now;
     state.retryAt = now + Math.min(retryAfterMs ?? this.retryDelayMs(state.refusals), MAX_TIMER_DELAY_MS);
 
-    const outOfBudget = state.retryAt - state.refusedSince > this.retryBudgetMs;
-    if (outOfBudget || this.unfinished === 1) {
-      const message = outOfBudget ? `${error} (gave up: the retry budget of ${this.retryBudgetMs / 1000} s is used up)` : error;
+    const gaveUp = this.reasonToGiveUpOn(state);
+    if (gaveUp !== undefined || this.unfinished === 1) {
+      const message = gaveUp === undefined ? error : `${error} (gave up: ${gaveUp})`;
       this.abandon(state, 'failed', message);
       this.record(state.index, { task: state.task, agentId, status: 'failed', state: 'started', error: message });
       return;
@@ -646,6 +665,22 @@ export class AgentRunBatch<T> {
       attempt: state.attempts + 1,
       retryAt: this.epochOf(Math.max(state.retryAt, this.pacer.nextLaunchAt(false))),
     });
+  }
+
+  private reasonToGiveUpOn(state: TaskState<T>): string | undefined {
+    if (this.retryBudgetMs === undefined) {
+      return this.isSingledOut(state) ? 'the provider kept refusing this subagent while it answered others' : undefined;
+    }
+    return state.retryAt - state.refusedSince > this.retryBudgetMs ? `the retry budget of ${this.retryBudgetMs / 1000} s is used up` : undefined;
+  }
+
+  /**
+   * Whether more retries are pointless: the provider answered others after it began to refuse this member, and by now
+   * no other member is left that could make room by ending. While the provider refuses everybody, the swarm waits.
+   */
+  private isSingledOut(state: TaskState<T>): boolean {
+    if (state.refusals < REFUSALS_THAT_SINGLE_OUT || this.answeredAt < state.refusedSince) return false;
+    return this.queued.size === 0 && [...this.active].every(({ refusing }) => refusing);
   }
 
   private retryDelayMs(refusals: number): number {

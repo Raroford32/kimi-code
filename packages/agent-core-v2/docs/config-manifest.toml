@@ -531,7 +531,7 @@ max_subagents = 1000
 stop_grace_ms = 15000
 # launch_interval_ms: integer
 retry_max_delay_ms = 60000
-retry_budget_ms = 0
+# retry_budget_ms: integer
 max_heap_percent = 70
 # min_available_memory_mb: integer
 max_loop_delay_ms = 250

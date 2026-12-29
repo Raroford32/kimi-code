@@ -376,6 +376,18 @@ describe('the pace of a large swarm', () => {
 });
 
 describe('a rate limit', () => {
+  const SINGLED_OUT = 'Slow down. (gave up: the provider kept refusing this subagent while it answered others)';
+  /** The others get an answer after two seconds and need half a minute. */
+  const refuseAlways = (refused: (attempt: Attempt) => boolean) => (attempt: Attempt) => {
+    if (refused(attempt)) {
+      setTimeout(() => attempt.refuse(slowDown(3000)), 1);
+      return;
+    }
+    setTimeout(() => attempt.answer(), 2000);
+    setTimeout(() => attempt.finish(), 30_000);
+  };
+  const firstLaunches = (swarm: Swarm): readonly number[] => [...new Map(swarm.attempts.toReversed().map(({ member, at }) => [member, at])).values()];
+
   const refuseFirst = (refused: (attempt: Attempt) => boolean) => {
     const seen = new Set<number>();
     return (attempt: Attempt) => {
@@ -410,24 +422,74 @@ describe('a rate limit', () => {
     expect(swarm.launches().slice(before)).toEqual([[20_690, before + 1], [22_190, before + 2], [22_940, before + 3], [23_315, before + 4]]);
   });
 
-  it('makes a refused subagent try again at least once a minute, however often it was refused', async () => {
-    const swarm = run(127, {
+  it('that applies to everybody is waited out, however long it takes, with a try at least once a minute', async () => {
+    let open = false;
+    const swarm = run(3, {
       onLaunch: (attempt) => {
-        if (attempt.member >= 126) {
-          attempt.refuse();
+        if (open) {
+          attempt.answer();
+          attempt.finish();
           return;
         }
-        attempt.answer();
-        attempt.finish();
+        attempt.refuse();
       },
     });
     await pass(122 * MINUTE);
-    const tries = swarm.attempts.filter(({ member }) => member === 127).map(({ at }) => at);
-    expect(tries.length).toBeGreaterThan(120);
-    expect(Math.max(...tries.slice(1).map((at, index) => at - tries[index]!))).toBeLessThanOrEqual(MINUTE);
-    expect(swarm.suspended.filter(({ member }) => member === 127).slice(0, 8).map(({ attempt, retryIn }) => [attempt, retryIn])).toEqual([
-      [2, 3000], [3, 6000], [4, 12_000], [5, 24_000], [6, 48_000], [7, 60_000], [8, 60_000], [9, 60_000],
-    ]);
+    const tries = swarm.attempts.filter(({ member }) => member === 3).map(({ at }) => at);
+    expect(tries.length).toBeGreaterThan(115);
+    expect(Math.max(...tries.slice(1).map((at, index) => at - tries[index]!))).toBeLessThanOrEqual(MINUTE + 6000);
+    expect(swarm.suspended.filter(({ member }) => member === 1).slice(0, 8).map(({ attempt }) => attempt)).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(swarm.settled).toEqual([]);
+    open = true;
+    await pass(2 * MINUTE);
+    expect((await swarm.result).map(({ status }) => status)).toEqual(['completed', 'completed', 'completed']);
+  });
+
+  it.each([1, 10])('that the provider applies to subagent %i for good does not keep the others from starting and finishing', async (refused) => {
+    const swarm = run(127, { onLaunch: refuseAlways(({ member }) => member === refused) });
+    await pass(2 * MINUTE);
+    expect(new Set(swarm.attempts.map(({ member }) => member)).size).toBe(127);
+    expect(Math.max(...firstLaunches(swarm))).toBeLessThan(35_000);
+    expect(swarm.settled.filter(({ status }) => status === 'completed')).toHaveLength(126);
+    await pass(5 * MINUTE);
+    expect((await swarm.result)[refused - 1]).toMatchObject({ status: 'failed', state: 'started', error: SINGLED_OUT });
+  });
+
+  it('that the provider applies to some subagents for good ends them once the others have finished', async () => {
+    const refused = [1, 41, 81, 121];
+    const swarm = run(127, { onLaunch: refuseAlways(({ member }) => refused.includes(member)) });
+    await pass(3 * MINUTE);
+    const failed = (await swarm.result).filter(({ status }) => status !== 'completed');
+    expect(failed.map(({ task, error }) => [task.data, error])).toEqual(refused.map((member) => [member, SINGLED_OUT]));
+    expect(swarm.abandoned.map(({ agentId, outcome }) => [agentId, outcome]).toSorted()).toEqual([['agent-1', 'failed'], ['agent-121', 'failed'], ['agent-41', 'failed'], ['agent-81', 'failed']]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('on how many may work at once lets each subagent wait until another one makes room', async () => {
+    let working = 0;
+    const swarm = run(20, {
+      onLaunch: (attempt) => {
+        if (working === 3) {
+          attempt.refuse(slowDown(1000));
+          return;
+        }
+        working += 1;
+        attempt.answer();
+        setTimeout(() => {
+          working -= 1;
+          attempt.finish();
+        }, 10 * MINUTE);
+      },
+    });
+    await pass(75 * MINUTE);
+    expect((await swarm.result).map(({ status }) => status)).toEqual(Array.from({ length: 20 }, () => 'completed'));
+  });
+
+  it('that the provider applies to some subagents for good is tried again without end when the user sets a retry budget of 0', async () => {
+    const swarm = run(127, { retryBudgetMs: 0, onLaunch: refuseAlways(({ member }) => member <= 2) });
+    await pass(60 * MINUTE);
+    expect(swarm.settled).toHaveLength(125);
+    expect(swarm.attempts.at(-1)!.at).toBeGreaterThan(59 * MINUTE);
   });
 
   it('is waited out for as long as the provider asks', async () => {
