@@ -270,7 +270,8 @@ export function swarmCardCounts(rows: readonly SwarmCardRow[], { result, roster,
   const progress = running ? call?.progress : undefined;
   if (progress !== undefined) {
     const { total, queued, suspended, completed, failed, aborted: cancelled } = progress;
-    return { total, done: Math.max(completed + failed + cancelled, done), queued, running: progress.running, suspended, completed, failed, cancelled };
+    const ended = Math.max(completed + failed + cancelled, done);
+    return { total, done: ended, queued, running: Math.max(0, total - ended - queued - suspended), suspended, completed, failed, cancelled };
   }
   const total = Math.max(rows.length, roster.slots.length);
   return {

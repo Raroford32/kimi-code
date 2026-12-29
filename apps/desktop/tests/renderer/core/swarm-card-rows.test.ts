@@ -419,7 +419,8 @@ describe('a swarm that is still running after a reconnect', () => {
 
   it('never counts back when a member ends before the next progress report', () => {
     const progress = { total: 127, queued: 77, running: 40, suspended: 0, completed: 10, failed: 0, aborted: 0 };
-    expect(cardOf(swarm, { members: listed, running: true, call: { started: refs(50), progress } }).counts.done).toBe(20);
+    const { counts } = cardOf(swarm, { members: listed, running: true, call: { started: refs(50), progress } });
+    expect(counts).toMatchObject({ total: 127, done: 20, queued: 77, running: 30, suspended: 0 });
   });
 });
 
