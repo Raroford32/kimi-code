@@ -4140,6 +4140,7 @@ describe('AgentSwarm tool execution contract', () => {
 
     expect(runSwarm).toHaveBeenCalledWith({
       callerAgentId: 'main',
+      onProgress: expect.any(Function),
       tasks: [
         {
           kind: 'spawn',
@@ -4374,6 +4375,7 @@ describe('AgentSwarm tool execution contract', () => {
     });
     expect(runSwarm).toHaveBeenCalledWith({
       callerAgentId: 'main',
+      onProgress: expect.any(Function),
       tasks: [
         {
           kind: 'resume',

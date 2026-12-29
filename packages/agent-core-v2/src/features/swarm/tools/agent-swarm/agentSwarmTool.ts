@@ -22,6 +22,7 @@ import { renderPrompt } from '#/_base/utils/render-prompt';
 import { IConfigService } from '#/app/config/config';
 import { RuntimeCompactionStrategy } from '#/features/compaction/strategy';
 import { ISessionSwarmService, type SessionSwarmTask } from '#/features/swarm/session/sessionSwarm';
+import type { SwarmProgress } from '#/features/swarm/session/swarmProgress';
 import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { IAgentSwarmService } from '#/features/swarm/agent/swarm';
 import { resolveSwarmMaxSubagents, resolveSwarmTimeoutMs } from '#/features/swarm/configSection';
@@ -36,6 +37,7 @@ import {
   type AgentSwarmToolInput,
 } from './agent-swarm';
 import AGENT_SWARM_DESCRIPTION from './agent-swarm.md?raw';
+import { SwarmProgressReporter } from './swarmProgressReporter';
 import { clipSwarmResult, renderSwarmResult, type SwarmMemberResult } from './swarmResult';
 
 const DEFAULT_SUBAGENT_TYPE = 'coder';
@@ -123,14 +125,17 @@ export class AgentSwarmTool implements IAgentSwarmTool {
     ctx: ToolExecuteContext<AgentSwarmToolInput, AgentToolContext, AgentToolFields, AgentToolPrepared>,
   ): Promise<ToolReturn> {
     if (!this.swarmMode.isActive) return failedToolReturn(SWARM_MODE_OFF_MESSAGE);
+    const reporter = new SwarmProgressReporter((fields) => ctx.set(fields));
     try {
-      const members = await this.runSwarm(ctx.args, ctx.signal, ctx.call.id);
+      const members = await this.runSwarm(ctx.args, ctx.signal, ctx.call.id, (progress) => reporter.report(progress));
       const text = renderSwarmResult(members);
       this.results.set(ctx.call, { members, text });
       ctx.prepared.interruptionResult = () => ({ output: text, isError: true });
       return textToolReturn(text);
     } catch (error) {
       return failedToolReturn(error instanceof Error ? error.message : String(error));
+    } finally {
+      reporter.finish();
     }
   }
 
@@ -138,6 +143,7 @@ export class AgentSwarmTool implements IAgentSwarmTool {
     args: AgentSwarmToolInput,
     signal: AbortSignal,
     toolCallId: string,
+    onProgress: (progress: SwarmProgress) => void,
   ): Promise<SwarmMemberResult[]> {
     if ((args.items?.length ?? 0) === 0 && args.model !== undefined) {
       throw new Error2(ErrorCodes.VALIDATION_FAILED, SWARM_RESUME_ONLY_WITH_MODEL_UNAVAILABLE);
@@ -185,6 +191,7 @@ export class AgentSwarmTool implements IAgentSwarmTool {
     const results = await this.swarmService.run({
       callerAgentId: this.callerAgentId,
       tasks,
+      onProgress,
     });
     return results.map(({ task, ...result }) => ({
       ...result,
