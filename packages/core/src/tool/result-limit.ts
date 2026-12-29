@@ -1,5 +1,6 @@
 import type { ContentPart, ToolCall } from '#/llm/message';
-import { codePointBoundaryStart, sliceOnCodePointBoundary } from '#/utils/code-points';
+import { ResultExcerpt, shapeLines, type ResultTextLimits, type RetainedText } from '#/tool/result-excerpt';
+import { sliceOnCodePointBoundary } from '#/utils/code-points';
 
 export const DEFAULT_TOOL_RESULT_MAX_CHARS = 50_000;
 
@@ -7,9 +8,11 @@ export const DEFAULT_TOOL_RESULT_MAX_RETAINED_CHARS = 10_000_000;
 
 export const DEFAULT_TOOL_RESULT_MAX_LINE_CHARS = 2_000;
 
-const TOOL_RESULT_PREVIEW_HEAD_CHARS = 4_096;
-const TOOL_RESULT_PREVIEW_TAIL_CHARS = 1_024;
-const TRUNCATION_MARKER = '[...truncated]';
+export const DEFAULT_TOOL_RESULT_LIMITS: ResultTextLimits = {
+  maxChars: DEFAULT_TOOL_RESULT_MAX_CHARS,
+  maxLineChars: DEFAULT_TOOL_RESULT_MAX_LINE_CHARS,
+  maxRetainedChars: DEFAULT_TOOL_RESULT_MAX_RETAINED_CHARS,
+};
 
 export type ToolResultBody = string | ContentPart[];
 
@@ -18,6 +21,8 @@ export interface ToolResultSpill {
   readonly totalChars?: number;
   readonly separateNotice?: string;
   readonly suffix?: string;
+  readonly excerpt?: ResultExcerpt;
+  readonly readWhole?: () => Promise<string | undefined>;
 }
 
 export interface ToolResultLimitContext {
@@ -47,33 +52,40 @@ export const unboundedResult: ToolResultLimiter = {
 };
 
 export function boundedResult(options: BoundedResultOptions = {}): ToolResultLimiter {
-  const maxChars = options.maxChars ?? DEFAULT_TOOL_RESULT_MAX_CHARS;
-  const maxLineChars = options.maxLineChars ?? DEFAULT_TOOL_RESULT_MAX_LINE_CHARS;
-  const maxRetainedChars = options.maxRetainedChars ?? DEFAULT_TOOL_RESULT_MAX_RETAINED_CHARS;
+  const limits: ResultTextLimits = {
+    maxChars: options.maxChars ?? DEFAULT_TOOL_RESULT_MAX_CHARS,
+    maxLineChars: options.maxLineChars ?? DEFAULT_TOOL_RESULT_MAX_LINE_CHARS,
+    maxRetainedChars: options.maxRetainedChars ?? DEFAULT_TOOL_RESULT_MAX_RETAINED_CHARS,
+  };
+  const { maxChars, maxLineChars, maxRetainedChars } = limits;
   const nextStep = options.nextStep;
   return {
     limit: async (body, context) => {
-      const rawText = bodyText(body);
-      if (rawText.length <= maxChars) return { body, truncated: false };
-
       const { call, spill } = context;
-      const retainedText =
-        rawText.length <= maxRetainedChars
-          ? rawText
-          : sliceOnCodePointBoundary(rawText, maxRetainedChars);
-      const shaped = shapeBody(body, maxLineChars);
-      const totalChars = spill?.totalChars ?? rawText.length;
+      const rawText = bodyText(body);
+      const excerpt = spill?.excerpt !== undefined && rawText.startsWith(spill.excerpt.body) ? spill.excerpt : undefined;
+      if (excerpt === undefined && rawText.length <= maxChars) return { body, truncated: false };
+
+      const added = excerpt === undefined ? '' : rawText.slice(excerpt.body.length);
+      const text = excerpt?.followedBy(added) ?? ResultExcerpt.of(rawText, limits);
+      const measured = text.measure();
+      const { retained } = measured;
+      const shaped = typeof body === 'string' ? shapedText(measured.shaped) : shapeParts(body, maxLineChars);
+      const totalChars = spill?.totalChars ?? text.length;
       const suffix = spill?.suffix ?? '';
 
-      const outputPath = spill?.outputPath ?? await preserveSafely(context, retainedText);
+      const outputPath = spill?.outputPath ?? await preserveSafely(context, async () => {
+        const whole = excerpt === undefined ? rawText : await spill?.readWhole?.();
+        return whole === undefined ? undefined : sliceOnCodePointBoundary(whole + added, maxRetainedChars);
+      });
       const keepInline = outputPath !== undefined && shaped.textChars <= maxChars;
       const remaining = keepInline ? dropInlineSuffixLines(suffix, bodyText(shaped.body)) : suffix;
       const footer = [spill?.separateNotice, remaining].filter(Boolean).join('\n');
       if (outputPath === undefined) {
-        const fallback = renderUnpersisted(call, retainedText, totalChars, maxChars, footer);
+        const fallback = renderUnpersisted(call, retained, totalChars, maxChars, footer);
         return { body: mergePointer(shaped.body, fallback), truncated: true };
       }
-      const preservedChars = spill?.outputPath !== undefined ? totalChars : retainedText.length;
+      const preservedChars = spill?.outputPath !== undefined ? totalChars : retained.length;
 
       if (keepInline) {
         const pointer = renderAppendedPointer(
@@ -88,7 +100,7 @@ export function boundedResult(options: BoundedResultOptions = {}): ToolResultLim
       }
       const pointer = renderPersisted({
         call,
-        previewText: retainedText,
+        preview: retained,
         outputPath,
         preservedChars,
         totalChars,
@@ -108,19 +120,23 @@ interface ShapedBody {
   readonly hasMedia: boolean;
 }
 
-async function preserveSafely(context: ToolResultLimitContext, text: string): Promise<string | undefined> {
+async function preserveSafely(
+  context: ToolResultLimitContext,
+  read: () => Promise<string | undefined>,
+): Promise<string | undefined> {
   try {
-    return await context.preserve(text);
+    const text = await read();
+    return text === undefined ? undefined : await context.preserve(text);
   } catch {
     return undefined;
   }
 }
 
-function shapeBody(body: ToolResultBody, maxLineChars: number): ShapedBody {
-  if (typeof body === 'string') {
-    const text = shapeLines(body, maxLineChars);
-    return { body: text, textChars: text.length, hasMedia: false };
-  }
+function shapedText(text: string | undefined): ShapedBody {
+  return { body: text ?? '', textChars: text?.length ?? Number.POSITIVE_INFINITY, hasMedia: false };
+}
+
+function shapeParts(body: readonly ContentPart[], maxLineChars: number): ShapedBody {
   const out: ContentPart[] = [];
   let textChars = 0;
   let hasMedia = false;
@@ -139,22 +155,6 @@ function shapeBody(body: ToolResultBody, maxLineChars: number): ShapedBody {
     out.push(part);
   }
   return { body: out, textChars, hasMedia };
-}
-
-function shapeLines(text: string, maxLineChars: number): string {
-  const lines = text.match(/[^\r\n]*(?:\r\n|[\n\r])|[^\r\n]+/g) ?? [];
-  const out: string[] = [];
-  for (const line of lines) {
-    if (line.length <= maxLineChars) {
-      out.push(line);
-      continue;
-    }
-    const lineBreak = /[\r\n]+$/.exec(line)?.[0] ?? '';
-    const suffix = TRUNCATION_MARKER + lineBreak;
-    const effectiveMaxLength = Math.max(maxLineChars, suffix.length);
-    out.push(sliceOnCodePointBoundary(line, effectiveMaxLength - suffix.length) + suffix);
-  }
-  return out.join('');
 }
 
 function bodyText(body: ToolResultBody): string {
@@ -214,7 +214,7 @@ function renderAppendedPointer(
 
 interface PersistedPointer {
   readonly call: Pick<ToolCall, 'id' | 'name'>;
-  readonly previewText: string;
+  readonly preview: RetainedText;
   readonly outputPath: string;
   readonly preservedChars: number;
   readonly totalChars: number;
@@ -225,7 +225,7 @@ interface PersistedPointer {
 }
 
 function renderPersisted(pointer: PersistedPointer): string {
-  const { call, previewText, outputPath, preservedChars, totalChars, maxChars, suffix, hasMedia, nextStep } = pointer;
+  const { call, preview, outputPath, preservedChars, totalChars, maxChars, suffix, hasMedia, nextStep } = pointer;
   const partial = preservedChars < totalChars;
   const lines = [
     partial
@@ -239,19 +239,19 @@ function renderPersisted(pointer: PersistedPointer): string {
       ? `output_size_chars: ${String(totalChars)} (only the first ${String(preservedChars)} characters were preserved)`
       : `output_size_chars: ${String(totalChars)}`,
   ];
-  if (preservedChars === previewText.length) {
-    lines.push(`output_size_bytes: ${String(Buffer.byteLength(previewText, 'utf8'))}`);
+  if (preservedChars === preview.length) {
+    lines.push(`output_size_bytes: ${String(preview.bytes)}`);
   }
   lines.push(`output_path: ${outputPath}`);
   if (nextStep !== undefined) lines.push(`next_step: ${nextStep}`);
-  appendPreviewLines(lines, previewText);
+  appendPreviewLines(lines, preview);
   if (suffix.length > 0) lines.push('', suffix);
   return lines.join('\n');
 }
 
 function renderUnpersisted(
   call: Pick<ToolCall, 'id' | 'name'>,
-  previewText: string,
+  preview: RetainedText,
   totalChars: number,
   maxChars: number,
   suffix: string,
@@ -262,24 +262,18 @@ function renderUnpersisted(
     `tool_call_id: ${call.id}`,
     `output_size_chars: ${String(totalChars)}`,
   ];
-  appendPreviewLines(lines, previewText);
+  appendPreviewLines(lines, preview);
   if (suffix.length > 0) lines.push('', suffix);
   return lines.join('\n');
 }
 
-function appendPreviewLines(lines: string[], previewText: string): void {
-  const head = sliceOnCodePointBoundary(previewText, TOOL_RESULT_PREVIEW_HEAD_CHARS);
-  const tailStart = codePointBoundaryStart(
-    previewText,
-    Math.max(head.length, previewText.length - TOOL_RESULT_PREVIEW_TAIL_CHARS),
-  );
-  const tail = previewText.slice(tailStart);
+function appendPreviewLines(lines: string[], { length, head, tail, tailStart }: RetainedText): void {
   lines.push('', `[preview: chars [0, ${String(head.length)})]`, head);
   if (tail === '') return;
   if (tailStart > head.length) {
     lines.push('', `[elided: chars [${String(head.length)}, ${String(tailStart)})]`);
   }
-  lines.push('', `[preview: chars [${String(tailStart)}, ${String(previewText.length)})]`, tail);
+  lines.push('', `[preview: chars [${String(tailStart)}, ${String(length)})]`, tail);
 }
 
 function dropInlineSuffixLines(suffix: string, shapedText: string): string {

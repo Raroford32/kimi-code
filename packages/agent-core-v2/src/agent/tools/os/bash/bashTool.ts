@@ -1,4 +1,4 @@
-import { open, stat, type FileHandle } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import type { Readable } from 'node:stream';
 
 import { CLOSED } from '@moonshot-ai/core/loop/contract/outcome';
@@ -32,10 +32,7 @@ import { acquireOrWhenReady, pinnedGeneration, IAgentEnvironmentService } from '
 import { EnvironmentWorkspaceView } from '#/environment/environmentWorkspaceView';
 import { IBashParserService } from '#/app/bashParser/bashParser';
 import { analyzeBashReadOnly } from '#/agent/permissionPolicy/policies/bash-read-only';
-import {
-  DEFAULT_TOOL_RESULT_MAX_CHARS,
-  DEFAULT_TOOL_RESULT_MAX_RETAINED_CHARS,
-} from '#/tool/toolContract';
+import { DEFAULT_TOOL_RESULT_MAX_CHARS } from '#/tool/toolContract';
 import { ToolOutputAccumulator } from '#/tool/output-accumulator';
 import { toInputJsonSchema } from '#/tool/input-schema';
 import { literalRulePattern, matchesGlobRuleSubject } from '#/tool/rule-match';
@@ -44,6 +41,7 @@ import { renderPrompt } from '#/_base/utils/render-prompt';
 import { sliceOnCodePointBoundary } from '@moonshot-ai/core/utils/code-points';
 import { isAbortError, userCancellationReason } from '#/_base/utils/abort';
 import bashDescriptionTemplate from './bash.md?raw';
+import { readFinishedLog, readLogText } from './commandLog';
 import { trackCommandStop } from './commandStops';
 import {
   BASH_INTERRUPTED_BY_USER,
@@ -238,7 +236,6 @@ export class BashTool implements IBashTool {
     const candidateOutputFile = this.taskOutputs.openExternalFile === undefined
       ? undefined
       : this.taskOutputs.taskOutputPhysicalPath(taskId);
-    const builder = new ToolOutputAccumulator();
     let stopWhileStarting: BashStopContext | undefined;
     prepared.stop = (context) => {
       stopWhileStarting = context;
@@ -277,6 +274,11 @@ export class BashTool implements IBashTool {
 
     const outputFile = proc.outputFile;
     const directOutput = outputFile !== undefined ? ctx.useOutputFile() : undefined;
+    const logFile = outputFile ?? this.taskOutputs.taskOutputPhysicalPath(taskId);
+    const builder = new ToolOutputAccumulator({
+      read: (chars) => readLogText(logFile, chars),
+      saved: outputFile === undefined ? () => ctx.flush().then(() => stat(logFile)) : undefined,
+    });
     let timedOut = false;
     let stopReason: string | undefined;
     let leftRunning = false;
@@ -423,9 +425,11 @@ export class BashTool implements IBashTool {
           const log = ctx.output(0);
           const saved = log.error === undefined && ctx.snapshot().outputError === undefined && log.totalBytes > 0;
           const notice = abort.type === 'stopped' ? BASH_INTERRUPTED_BY_USER : abort.reason;
+          const partial = builder.error('');
           return {
-            ...builder.error(''),
+            ...partial,
             spill: {
+              ...partial.spill,
               totalChars: builder.totalChars,
               outputPath: saved ? log.path : undefined,
               separateNotice: ctx.context.origin === 'shellCommand' ? undefined : notice,
@@ -476,25 +480,22 @@ export class BashTool implements IBashTool {
         unfollow?.();
         lease.dispose();
       }
-      const resultBuilder = detached && outputFile !== undefined
-        ? new ToolOutputAccumulator()
-        : builder;
-      const fileSizeBytes = resultBuilder === builder || outputFile === undefined
-        ? 0
-        : await hydrateBuilderFromFile(outputFile, resultBuilder);
+      const finished = detached && outputFile !== undefined
+        ? await readFinishedLog(outputFile)
+        : { builder, sizeBytes: 0 };
       setFields(status, proc.exitCode);
       const result = await this.completionResult(
         ctx,
         taskId,
         proc,
-        resultBuilder,
+        finished.builder,
         timeoutMs,
         {
           status,
           stopReason,
           exitCode: proc.exitCode,
         },
-        Math.max(resultBuilder.totalChars, fileSizeBytes),
+        Math.max(finished.builder.totalChars, finished.sizeBytes),
       );
       return timedToolReturn(ctx, result);
     } finally {
@@ -578,9 +579,11 @@ export class BashTool implements IBashTool {
       (ctx.snapshot().detached
         ? `\nnext_step: Use TaskOutput(task_id="${taskId}", timeout=0) to read incremental task output, or Read the output_path directly.`
         : '');
-    const existingSuffix = ctx.fields().spill?.suffix;
+    const existing = ctx.fields().spill;
+    const existingSuffix = existing?.suffix;
     ctx.set({
       spill: {
+        ...existing,
         outputPath: output.outputPath,
         totalChars,
         suffix: existingSuffix !== undefined ? `${existingSuffix}\n${taskInfo}` : taskInfo,
@@ -692,24 +695,6 @@ function outputLimitReason(): string {
 
 function outputFileLimitReason(): string {
   return 'Output limit exceeded: the command produced more than 5 GiB of output and was terminated.';
-}
-
-async function hydrateBuilderFromFile(path: string, builder: ToolOutputAccumulator): Promise<number> {
-  let file: FileHandle | undefined;
-  try {
-    file = await open(path, 'r');
-    const { size } = await file.stat();
-    if (size === 0) return 0;
-    const length = Math.min(size, DEFAULT_TOOL_RESULT_MAX_RETAINED_CHARS);
-    const buffer = Buffer.alloc(length);
-    const { bytesRead } = await file.read(buffer, 0, length, 0);
-    builder.write(buffer.subarray(0, bytesRead).toString('utf8'));
-    return size;
-  } catch {
-    return 0;
-  } finally {
-    await file?.close();
-  }
 }
 
 function shellQuote(s: string): string {

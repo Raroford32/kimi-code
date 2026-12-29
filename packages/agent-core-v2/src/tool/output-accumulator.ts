@@ -1,3 +1,4 @@
+import { ResultExcerpt } from '@moonshot-ai/core/tool/result-excerpt';
 import { sliceOnCodePointBoundary } from '@moonshot-ai/core/utils/code-points';
 import type { ToolReturn } from '@moonshot-ai/core/tool/types';
 import {
@@ -7,6 +8,7 @@ import {
 } from '#/agent/toolExecutor/toolPrepared';
 import type { AgentToolResultData } from '#/agent/toolExecutor/toolResult';
 import {
+  DEFAULT_TOOL_RESULT_LIMITS,
   DEFAULT_TOOL_RESULT_MAX_CHARS,
   DEFAULT_TOOL_RESULT_MAX_RETAINED_CHARS,
   type ToolResultSpill,
@@ -17,14 +19,27 @@ export type ToolOutputAccumulatorResult = AgentToolResultData & {
   readonly brief?: string;
 };
 
+export interface ToolOutputLog {
+  readonly read: (chars: number) => Promise<string>;
+  readonly saved?: (() => Promise<unknown>) | undefined;
+}
+
 export class ToolOutputAccumulator {
-  private readonly buffer: string[] = [];
-  private retainedChars = 0;
+  private readonly excerpt: ResultExcerpt | undefined;
+  private readonly kept: string[] = [];
+  private keptChars = 0;
+  private loggedChars = 0;
   private totalCharsValue = 0;
   private saturated = false;
+  private endsWithNewline = false;
+  private waitingForLog = false;
+
+  constructor(private readonly log?: ToolOutputLog) {
+    this.excerpt = log === undefined ? undefined : new ResultExcerpt(DEFAULT_TOOL_RESULT_LIMITS);
+  }
 
   get nChars(): number {
-    return this.retainedChars;
+    return this.loggedChars + this.keptChars;
   }
 
   get totalChars(): number {
@@ -34,14 +49,18 @@ export class ToolOutputAccumulator {
   write(text: string): void {
     this.totalCharsValue += text.length;
     if (this.saturated) return;
-    const remainingRetention = DEFAULT_TOOL_RESULT_MAX_RETAINED_CHARS - this.retainedChars;
-    const kept =
-      text.length <= remainingRetention
-        ? text
-        : sliceOnCodePointBoundary(text, remainingRetention);
+    const kept = sliceOnCodePointBoundary(text, DEFAULT_TOOL_RESULT_MAX_RETAINED_CHARS - this.nChars);
     if (kept.length !== text.length) this.saturated = true;
-    this.buffer.push(kept);
-    this.retainedChars += kept.length;
+    if (kept.length === 0) return;
+    this.endsWithNewline = kept.endsWith('\n');
+    this.excerpt?.write(kept);
+    if (this.log !== undefined && this.log.saved === undefined) {
+      this.loggedChars += kept.length;
+      return;
+    }
+    this.kept.push(kept);
+    this.keptChars += kept.length;
+    this.releaseLogged();
   }
 
   ok(message = '', options: { readonly brief?: string } = {}): ToolOutputAccumulatorResult {
@@ -49,12 +68,12 @@ export class ToolOutputAccumulator {
     if (finalMessage.length > 0 && !finalMessage.endsWith('.')) {
       finalMessage += '.';
     }
-    const output = this.buffer.join('');
+    const { output, spill } = this.result('', this.completionSpill(finalMessage));
     return {
       isError: false,
       output: output.length === 0 ? finalMessage : output,
       brief: options.brief,
-      spill: this.completionSpill(finalMessage),
+      spill,
     };
   }
 
@@ -62,20 +81,47 @@ export class ToolOutputAccumulator {
     message: string,
     options: { readonly brief?: string } = {},
   ): ToolOutputAccumulatorResult {
-    const output = this.buffer.join('');
+    const ownLine = message.length === 0 || this.nChars === 0 || this.endsWithNewline;
     return {
       isError: true,
-      output:
-        message.length === 0
-          ? output
-          : output.length === 0
-            ? message
-            : output.endsWith('\n')
-              ? `${output}${message}`
-              : `${output}\n${message}`,
+      ...this.result(ownLine ? message : `\n${message}`, this.retentionSpill(message)),
       brief: options.brief,
-      spill: this.retentionSpill(message),
     };
+  }
+
+  private result(suffix: string, spill: ToolResultSpill | undefined): Pick<ToolOutputAccumulatorResult, 'output' | 'spill'> {
+    if (this.excerpt === undefined) return { output: this.kept.join('') + suffix, spill };
+    const excerpt = this.excerpt.followedBy(suffix);
+    if (excerpt.length <= DEFAULT_TOOL_RESULT_MAX_CHARS) return { output: excerpt.body, spill };
+    const { nChars } = this;
+    const readWhole = async (): Promise<string | undefined> => {
+      const text = await this.readRetained();
+      return text === undefined ? undefined : text.slice(0, nChars) + suffix;
+    };
+    return { output: excerpt.body, spill: { ...spill, excerpt, readWhole } };
+  }
+
+  private async readRetained(): Promise<string | undefined> {
+    const kept = this.kept.join('');
+    const { log, loggedChars } = this;
+    if (log === undefined || loggedChars === 0) return kept;
+    const logged = await log.read(loggedChars);
+    return logged.length === loggedChars ? logged + kept : undefined;
+  }
+
+  // A log that failed once takes no more text, so what it does not have yet stays in memory.
+  private releaseLogged(): void {
+    if (this.log?.saved === undefined || this.waitingForLog || this.keptChars <= DEFAULT_TOOL_RESULT_MAX_CHARS) return;
+    this.waitingForLog = true;
+    const { length } = this.kept;
+    void this.log.saved().then(() => {
+      for (const { length: chars } of this.kept.splice(0, length)) {
+        this.keptChars -= chars;
+        this.loggedChars += chars;
+      }
+      this.waitingForLog = false;
+      this.releaseLogged();
+    }, () => {});
   }
 
   toToolReturn(
@@ -106,7 +152,7 @@ export class ToolOutputAccumulator {
   }
 
   private retentionSpill(suffix?: string): ToolResultSpill | undefined {
-    if (this.totalCharsValue <= this.retainedChars) return undefined;
+    if (this.totalCharsValue <= this.nChars) return undefined;
     return {
       totalChars: this.totalCharsValue,
       suffix: suffix !== undefined && suffix.length > 0 ? suffix : undefined,

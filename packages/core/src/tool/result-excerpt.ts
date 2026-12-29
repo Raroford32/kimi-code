@@ -51,9 +51,11 @@ export class ResultExcerpt {
   get body(): string {
     const { maxChars } = this.limits;
     if (this.written <= maxChars) return this.head + this.carry;
-    const head = sliceOnCodePointBoundary(this.head, maxChars);
+    const head = (this.head + this.carry).slice(0, maxChars + 1);
     const { tail } = this.measure().retained;
-    return `${head}\n[...${String(this.written - head.length - tail.length)} characters left out...]\n${tail}`;
+    const rest = this.written - head.length;
+    if (rest <= tail.length) return head + tail.slice(tail.length - rest);
+    return `${head}\n[...${String(rest - tail.length)} characters left out...]\n${tail}`;
   }
 
   write(text: string): void {
@@ -78,7 +80,7 @@ export class ResultExcerpt {
       return settled.measure();
     }
     const shaped = this.shaped === undefined ? undefined : this.shaped + shapeLine(this.line, this.limits.maxLineChars);
-    const head = sliceOnCodePointBoundary(this.head, Math.min(PREVIEW_HEAD_CHARS, this.retainedChars));
+    const head = sliceOnCodePointBoundary(this.head.slice(0, this.retainedChars), PREVIEW_HEAD_CHARS);
     const endStart = this.retainedChars - this.retainedEnd.length;
     const from = codePointBoundaryStart(this.retainedEnd, Math.max(head.length, this.retainedChars - PREVIEW_TAIL_CHARS) - endStart);
     return {
