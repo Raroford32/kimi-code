@@ -15,6 +15,7 @@ import { ISubagentRolesReminder } from '#/features/subagent/agent/subagentRolesR
 import { ICloudSecondaryModelService } from '#/features/subagent/session/cloudSecondaryModel';
 import { ISessionSubagentService } from '#/features/subagent/session/subagent';
 import { ISessionSubagentScopeCacheService } from '#/features/subagent/session/subagentScopeCache';
+import { ISubagentScopeBudget } from '#/features/subagent/session/subagentScopeCacheBudget';
 import { SubagentFeature } from '#/features/subagent/subagentFeature';
 import { ISubagentTool } from '#/features/subagent/tools/agent/agent';
 import { SubagentTool } from '#/features/subagent/tools/agent/agentTool';
@@ -39,6 +40,7 @@ describe('SubagentFeature — assembly (src/features/subagent)', () => {
       manager.contributedServices().map((entry) => ({ scope: entry.scope, id: String(entry.id) })),
     ).toEqual([
       { scope: LifecycleScope.App, id: String(ICloudSecondaryModelService) },
+      { scope: LifecycleScope.App, id: String(ISubagentScopeBudget) },
       { scope: LifecycleScope.Session, id: String(ISessionSubagentService) },
       { scope: LifecycleScope.Session, id: String(ISessionSubagentScopeCacheService) },
       { scope: LifecycleScope.Agent, id: String(IAgentSubagentModelsReminderService) },

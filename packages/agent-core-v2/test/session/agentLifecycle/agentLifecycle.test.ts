@@ -121,6 +121,7 @@ import { IProjectTrust } from '#/project/projectTrust/projectTrust';
 import { IAgentLifecycleService } from '#/session/agentLifecycle/agentLifecycle';
 import { AgentLifecycleService } from '#/session/agentLifecycle/agentLifecycleService';
 import { getOrRestoreAgent } from '#/session/agentLifecycle/getOrRestoreAgent';
+import { ISessionSubagentScopeCacheService } from '#/features/subagent/session/subagentScopeCache';
 import { ensureMainAgent } from '#/session/agentLifecycle/mainAgent';
 import { ISessionMcpHandle } from '#/features/mcp/session/sessionMcpHandle';
 import { ISessionProjectInfo } from '#/session/projectInfo/projectInfo';
@@ -640,6 +641,12 @@ describe('AgentLifecycleService', () => {
     ix.set(IKosongConfigService, { _serviceBrand: undefined, ready: Promise.resolve() });
     ix.stub(ISessionLockService, new InMemorySessionLockService());
     ix.set(IAgentLifecycleService, new SyncDescriptor(AgentLifecycleService));
+    ix.stub(ISessionSubagentScopeCacheService, {
+      _serviceBrand: undefined,
+      hold: () => ({ dispose: () => {} }),
+      lookedUp: () => {},
+      restored: () => {},
+    });
   });
   afterEach(() => {
     disposables.dispose();

@@ -98,7 +98,6 @@ import {
     SubagentStarted,
 } from '#/features/subagent/session/mirrorAgentRun';
 import {
-    DEFAULT_SUBAGENT_SCOPE_CACHE_SIZE,
     DEFAULT_SUBAGENT_SCOPE_EVICT_TIMEOUT_MS,
     ISessionSubagentScopeCacheService,
     resolveSubagentScopeCacheSize,
@@ -106,6 +105,8 @@ import {
     SUBAGENT_SCOPE_CACHE_SIZE_ENV,
     SUBAGENT_SCOPE_EVICT_TIMEOUT_ENV,
 } from '#/features/subagent/session/subagentScopeCache';
+import { type HeapReading, ISubagentScopeBudget } from '#/features/subagent/session/subagentScopeCacheBudget';
+import { SubagentScopeBudgetService } from '#/features/subagent/session/subagentScopeCacheBudgetService';
 import { SessionSubagentScopeCacheService } from '#/features/subagent/session/subagentScopeCacheService';
 import { ISessionWorkdir } from '#/session/workdir/workdir';
 import { ISessionWorkspaceContext } from '#/session/workspaceContext/workspaceContext';
@@ -204,14 +205,10 @@ function scopeCacheTestAgentServices(add: ScopedServiceAdder): void {
 }
 
 describe('resolveSubagentScopeCacheSize', () => {
-  it('returns the default when the variable is unset, empty, or whitespace-only', () => {
-    expect(resolveSubagentScopeCacheSize({})).toBe(DEFAULT_SUBAGENT_SCOPE_CACHE_SIZE);
-    expect(resolveSubagentScopeCacheSize({ [SUBAGENT_SCOPE_CACHE_SIZE_ENV]: '' })).toBe(
-      DEFAULT_SUBAGENT_SCOPE_CACHE_SIZE,
-    );
-    expect(resolveSubagentScopeCacheSize({ [SUBAGENT_SCOPE_CACHE_SIZE_ENV]: '   ' })).toBe(
-      DEFAULT_SUBAGENT_SCOPE_CACHE_SIZE,
-    );
+  it('leaves the size to the available heap when the variable is unset, empty, or whitespace-only', () => {
+    expect(resolveSubagentScopeCacheSize({})).toBeUndefined();
+    expect(resolveSubagentScopeCacheSize({ [SUBAGENT_SCOPE_CACHE_SIZE_ENV]: '' })).toBeUndefined();
+    expect(resolveSubagentScopeCacheSize({ [SUBAGENT_SCOPE_CACHE_SIZE_ENV]: '   ' })).toBeUndefined();
   });
 
   it('returns the integer for a positive integer value', () => {
@@ -529,6 +526,7 @@ describe('SessionSubagentScopeCacheService', () => {
     ix.set(IKosongConfigService, { _serviceBrand: undefined, ready: Promise.resolve() });
     ix.set(ISessionLockService, new InMemorySessionLockService());
     ix.set(IAgentLifecycleService, new SyncDescriptor(AgentLifecycleService));
+    ix.set(ISubagentScopeBudget, new SyncDescriptor(SubagentScopeBudgetService, [{ onDidCollect: Event.None }]));
   });
 
   afterEach(() => {
@@ -849,6 +847,7 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
   let removeAgent: Mock<(context: AgentContext) => Promise<void>>;
   let bus: EventBusService;
   let logs: ReturnType<typeof recordingLog>;
+  let heap: Emitter<HeapReading>;
 
   beforeEach(() => {
     disposables = new DisposableStore();
@@ -885,6 +884,8 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
     } as unknown as IAgentLifecycleService);
     ix.stub(ISessionEventBus, bus);
     ix.stub(ILogService, logs.log);
+    heap = disposables.add(new Emitter<HeapReading>());
+    ix.set(ISubagentScopeBudget, new SyncDescriptor(SubagentScopeBudgetService, [{ onDidCollect: heap.event }]));
     vi.stubEnv(SUBAGENT_SCOPE_CACHE_SIZE_ENV, '1');
   });
 
