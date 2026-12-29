@@ -37,7 +37,7 @@ const LISTENING = '0A';
 export class ProcessSampler {
   readonly samples: ProcessSample[] = [];
   readonly pid: number;
-  private readonly seen = new Map<string, TrackedProcess>();
+  private readonly seen = new Map<string, { readonly pid: number; readonly started: string }>();
   private machine = machineTicks();
   private timer: NodeJS.Timeout | undefined;
   private endedAt: number | undefined;
@@ -73,8 +73,7 @@ export class ProcessSampler {
     }
     const children = descendants(this.pid);
     for (const child of children) {
-      const key = `${child.pid}@${child.started}`;
-      if (!this.seen.has(key)) this.seen.set(key, { pid: child.pid, started: child.started, command: commandOf(child.pid) });
+      this.seen.set(`${child.pid}@${child.started}`, { pid: child.pid, started: child.started });
     }
     const sample: ProcessSample = {
       at: epochNow(),
@@ -92,9 +91,9 @@ export class ProcessSampler {
   }
 
   survivors(): readonly TrackedProcess[] {
-    return [...this.seen.values()].filter(({ pid, started }) => {
+    return [...this.seen.entries()].flatMap(([key, { pid, started }]) => {
       const stat = statOf(pid);
-      return stat !== undefined && stat.started === started && stat.state !== 'Z';
+      return stat === undefined || stat.state === 'Z' || `${pid}@${stat.started}` !== key ? [] : [{ pid, started, command: commandOf(pid) }];
     });
   }
 }
