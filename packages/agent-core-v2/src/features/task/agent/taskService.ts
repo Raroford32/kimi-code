@@ -19,7 +19,7 @@ import type { WireRecord } from '#/wire/record';
 import { IWireService } from '#/wire/wire';
 import { agentTaskInfo } from './handler';
 import { type AgentTaskIncrementalOutput, type AgentTaskOutputSnapshot, type AgentTaskOutputTail, IAgentTaskService, PARTIAL_OUTPUT_NOTICE, type SessionClosedError } from './task';
-import { taskKey, TaskStarted, TaskTerminated } from './taskOps';
+import { taskIn, taskKey, tasksIn, TaskStarted, TaskTerminated } from './taskOps';
 import { emptyOutputSnapshot, IAgentTaskOutputService } from './taskOutput';
 import { type AgentTaskInfo, type AgentTaskStatus, TERMINAL_STATUSES } from './types';
 
@@ -143,7 +143,7 @@ export class AgentTaskHistoryService extends Service implements IAgentTaskHistor
   }
 
   getTask(taskId: string): AgentTaskInfo | undefined {
-    const info = this.states.get(taskKey).get(taskId);
+    const info = taskIn(this.states.get(taskKey), taskId);
     return info?.status === 'running' && this.lost.has(taskId) ? { ...info, status: 'lost' } : info;
   }
 
@@ -152,7 +152,7 @@ export class AgentTaskHistoryService extends Service implements IAgentTaskHistor
   }
 
   *values(): IterableIterator<AgentTaskInfo> {
-    for (const info of this.states.get(taskKey).values()) {
+    for (const info of tasksIn(this.states.get(taskKey))) {
       yield info.status === 'running' && this.lost.has(info.taskId) ? { ...info, status: 'lost' } : info;
     }
   }

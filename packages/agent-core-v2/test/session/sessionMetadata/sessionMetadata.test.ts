@@ -939,6 +939,55 @@ describe('SessionMetadata', () => {
     expect(await saved()).toHaveLength(127);
   });
 
+  describe('in a session with many agents', () => {
+    async function openLarge() {
+      const meta = ix.get(ISessionMetadata);
+      const store = ix.get(IAtomicDocumentStore);
+      await Promise.all(Array.from({ length: 5000 }, (_, index) => meta.registerAgent(`old-${String(index)}`, { type: 'sub' })));
+      const writes = vi.spyOn(store, 'set');
+      return { meta, writes, saved: async () => Object.keys((await createFreshMetadata(ix).read()).agents ?? {}).filter((agentId) => !agentId.startsWith('old-')) };
+    }
+
+    it('those that start one after the other share few saves, are known at once and are all saved before the session closes', async () => {
+      const { meta, writes, saved } = await openLarge();
+      const agentIds = Array.from({ length: 127 }, (_, index) => `agent-${String(index)}`);
+      for (const agentId of agentIds) {
+        await meta.registerAgent(agentId, { type: 'sub', labels: { swarmItem: agentId } });
+        expect((await meta.read()).agents?.[agentId]).toEqual({ type: 'sub', labels: { swarmItem: agentId } });
+      }
+      await drainSessionMetadataWrites();
+      expect(writes.mock.calls.length).toBeLessThanOrEqual(2);
+      expect((await saved()).toSorted()).toEqual(agentIds.toSorted());
+    });
+
+    it('a new one is saved without waiting for anything else to happen', async () => {
+      const { meta, saved } = await openLarge();
+      await meta.registerAgent('agent-0', { type: 'sub' });
+      await vi.waitFor(async () => {
+        expect(await saved()).toEqual(['agent-0']);
+      }, { timeout: 5000 });
+    });
+
+    it('one that is removed right after it was registered stays removed', async () => {
+      const { meta, saved } = await openLarge();
+      await meta.registerAgent('agent-0', { type: 'sub' });
+      await meta.registerAgent('agent-1', { type: 'sub' });
+      await meta.unregisterAgent('agent-0');
+      await drainSessionMetadataWrites();
+      expect(await saved()).toEqual(['agent-1']);
+    });
+
+    it('saves a new one with the next write when its own failed', async () => {
+      const { meta, writes, saved } = await openLarge();
+      await meta.registerAgent('agent-0', { type: 'sub' });
+      writes.mockRejectedValueOnce(new Error('ENOSPC: no space left on device'));
+      await drainSessionMetadataWrites();
+      expect(await saved()).toEqual([]);
+      await meta.setTitle('Renamed');
+      expect(await saved()).toEqual(['agent-0']);
+    });
+  });
+
   it('keeps the order of registering, unregistering and registering an agent again', async () => {
     const meta = ix.get(ISessionMetadata);
     await meta.ready;

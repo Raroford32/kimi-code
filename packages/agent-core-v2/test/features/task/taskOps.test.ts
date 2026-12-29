@@ -6,7 +6,7 @@ import { TestInstantiationService } from '#/_base/di/test';
 import { IEventBus } from '#/app/event/eventBus';
 import { EventBusService } from '#/app/event/eventBusService';
 import type { AgentTaskInfo } from '#/features/task/agent/task';
-import { taskKey, TaskStarted, TaskTerminated } from '#/features/task/agent/taskOps';
+import { taskIn, taskKey, tasksIn, TaskStarted, TaskTerminated } from '#/features/task/agent/taskOps';
 import { InMemoryStorageService } from '#/persistence/backends/memory/inMemoryStorageService';
 import { IAppendLogStore } from '#/persistence/interface/appendLogStore';
 import { IFileSystemStorageService } from '#/persistence/interface/storage';
@@ -81,18 +81,20 @@ function info(taskId: string, status: AgentTaskInfo['status']): AgentTaskInfo {
   } as AgentTaskInfo;
 }
 
+const ids = () => [...tasksIn(agentState.get(taskKey))].map(({ taskId }) => taskId);
+
 describe('task ops (wire-backed)', () => {
   it('started/terminated fold into the task map by id and persist to the journal', async () => {
-    expect(agentState.get(taskKey).size).toBe(0);
+    expect(ids()).toEqual([]);
 
     await dispatcher.dispatch(new TaskStarted({ agentId: 'test-agent', info: info('t1', 'running') }));
-    expect(agentState.get(taskKey).get('t1')?.status).toBe('running');
+    expect(taskIn(agentState.get(taskKey), 't1')?.status).toBe('running');
 
     await dispatcher.dispatch(new TaskTerminated({ agentId: 'test-agent', info: info('t1', 'completed') }));
-    expect(agentState.get(taskKey).get('t1')?.status).toBe('completed');
+    expect(taskIn(agentState.get(taskKey), 't1')?.status).toBe('completed');
 
     await dispatcher.dispatch(new TaskStarted({ agentId: 'test-agent', info: info('t2', 'running') }));
-    expect(agentState.get(taskKey).size).toBe(2);
+    expect(ids()).toEqual(['t1', 't2']);
 
     expect(await readRecords()).toEqual([
       {
@@ -116,12 +118,30 @@ describe('task ops (wire-backed)', () => {
     ]);
   });
 
-  it('apply returns a new Map on change (the model is the restore seed)', async () => {
+  it('a change leaves the earlier state as it was (the model is the restore seed)', async () => {
     const before = agentState.get(taskKey);
     await dispatcher.dispatch(new TaskStarted({ agentId: 'test-agent', info: info('t1', 'running') }));
     const after = agentState.get(taskKey);
     expect(after).not.toBe(before);
-    expect(after.get('t1')?.status).toBe('running');
+    expect([taskIn(before, 't1'), taskIn(after, 't1')?.status]).toEqual([undefined, 'running']);
+  });
+
+  it('a change in a long session copies no more tasks than one in a short session', async () => {
+    const started = async (from: number, to: number) => {
+      for (let index = from; index < to; index += 1) {
+        await dispatcher.dispatch(new TaskStarted({ agentId: 'test-agent', info: info(`t${String(index)}`, 'running') }));
+      }
+    };
+    await started(0, 3000);
+    const before = agentState.get(taskKey);
+    await dispatcher.dispatch(new TaskTerminated({ agentId: 'test-agent', info: info('t7', 'completed') }));
+    await started(3000, 3001);
+    const after = agentState.get(taskKey);
+
+    const copied = after.chunks.filter((chunk, index) => chunk !== before.chunks[index]).reduce((sum, { size }) => sum + size, 0);
+    expect(copied).toBeLessThanOrEqual(512);
+    expect(ids()).toEqual(Array.from({ length: 3001 }, (_, index) => `t${String(index)}`));
+    expect([taskIn(before, 't7')?.status, taskIn(after, 't7')?.status, taskIn(before, 't3000')]).toEqual(['running', 'completed', undefined]);
   });
 
   it('replay rebuilds the task map from persisted task.* records silently', async () => {
@@ -143,9 +163,7 @@ describe('task ops (wire-backed)', () => {
       records,
     );
     const model = host.agentState.get(taskKey);
-    expect(model.size).toBe(2);
-    expect(model.get('t1')?.status).toBe('completed');
-    expect(model.get('t2')?.status).toBe('running');
+    expect([...tasksIn(model)].map(({ taskId, status }) => [taskId, status])).toEqual([['t1', 'completed'], ['t2', 'running']]);
     expect(emissions).toEqual([]);
   });
 });
