@@ -54,7 +54,7 @@ import {
 import type { AgentActivitySnapshot } from '@moonshot-ai/agent-core-v2/agent/loop/loop';
 import { TaskStarted, TaskTerminatedNotice } from '@moonshot-ai/agent-core-v2/features/task/agent/taskOps';
 import type { AgentTaskInfo } from '@moonshot-ai/agent-core-v2/features/task/agent/types';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { ConversationTurn } from '../src/protocol/conversation';
 import {
@@ -76,7 +76,7 @@ import {
   type BroadcastTarget,
   SessionEventBroadcaster,
 } from '../src/transport/ws/v1/sessionEventBroadcaster';
-import { CONTEXT_FRAME_INTERVAL_MS } from '../src/transport/ws/v1/sessionAgentFeed';
+import { AGENT_STATE_INTERVAL_MS } from '../src/transport/ws/v1/sessionAgentFeed';
 import { IProviderCatalogService } from '@moonshot-ai/agent-core-v2/features/providerCatalog/catalog/providerCatalogService';
 
 type FakeBusEvent = { type: string };
@@ -106,6 +106,9 @@ class FakeAgentBus {
         if (i >= 0) list.splice(i, 1);
       },
     };
+  }
+  listenerCount(type: string): number {
+    return this.perType.get(type)?.length ?? 0;
   }
   emit(e: FakeBusEvent): void {
     for (const h of [...this.allHandlers]) h(e);
@@ -2586,6 +2589,12 @@ describe('SessionEventBroadcaster', () => {
       view.envelopes.filter((frame) => STATE_FRAME_TYPES.has(frame.type)) as unknown as StateFrame[];
     const settle = (ms = 0): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+    function useIntervals(): () => Promise<unknown> {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      onTestFinished(() => { vi.useRealTimers(); });
+      return () => vi.advanceTimersByTimeAsync(AGENT_STATE_INTERVAL_MS);
+    }
+
     function withAgentState(handle: FakeAgentHandle) {
       let permission = 'manual';
       let todos: { title: string; status: string }[] = [];
@@ -2781,14 +2790,14 @@ describe('SessionEventBroadcaster', () => {
 
       const view = collectingTarget();
       await bc.subscribe('s1', view.target, ['agent-1']);
-      expect(logger.warn).toHaveBeenCalledTimes(2);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
       expect(stateFramesOf(view)).toEqual([
         expect.objectContaining({ type: 'agent', agent_id: 'agent-1', model: 'broken', status: 'idle' }),
         expect.objectContaining({ type: 'todo', agent_id: 'agent-1', items: [] }),
       ]);
 
       sub.bus.emit(agentEvent('agent.status.updated', { contextTokens: 10 }));
-      await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledTimes(3));
+      await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledTimes(2));
       expect(logger.warn).toHaveBeenLastCalledWith(
         expect.objectContaining({ sessionId: 's1', agentId: 'agent-1', err: failure }),
         expect.stringContaining('agent state'),
@@ -2802,7 +2811,7 @@ describe('SessionEventBroadcaster', () => {
         );
       });
       expect(stateFramesOf(view).map((frame) => frame.type)).toEqual(['agent', 'todo', 'context']);
-      expect(logger.warn).toHaveBeenCalledTimes(3);
+      expect(logger.warn).toHaveBeenCalledTimes(2);
     });
 
     it('delivers the agent and todo baseline to a subscriber that joins during a context read failure', async () => {
@@ -2851,10 +2860,11 @@ describe('SessionEventBroadcaster', () => {
         expect(stateFramesOf(lateView).map((frame) => frame.type)).toEqual(['agent', 'todo', 'context']);
       });
       expect(stateFramesOf(lateView)[2]).toMatchObject({ context_tokens: 0, max_context_tokens: 1000 });
-      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledTimes(2);
     });
 
     it('pushes todo, goal and permission changes and stays quiet when nothing changed', async () => {
+      const nextInterval = useIntervals();
       const lc = new FakeLifecycle();
       const main = lc.addAgent('main');
       const state = withAgentState(main);
@@ -2866,11 +2876,11 @@ describe('SessionEventBroadcaster', () => {
       const subscribed = stateFramesOf(view).length;
 
       state.setTodos([{ title: 'ship', status: 'pending' }]);
-      await settle();
+      await nextInterval();
       state.setTodos([]);
-      await settle();
+      await nextInterval();
       state.setPermission('auto');
-      await settle();
+      await nextInterval();
       state.setGoal({
         objective: 'ship it',
         status: 'active',
@@ -2879,9 +2889,9 @@ describe('SessionEventBroadcaster', () => {
         wallClockMs: 5,
         budget: {},
       });
-      await settle();
+      await nextInterval();
       main.bus.emit(agentEvent('agent.status.updated', { permission: 'auto' }));
-      await settle();
+      await nextInterval();
 
       expect(stateFramesOf(view).slice(subscribed)).toEqual([
         expect.objectContaining({ type: 'todo', items: [{ title: 'ship', status: 'pending' }] }),
@@ -2952,7 +2962,7 @@ describe('SessionEventBroadcaster', () => {
       state.setContextTokens(200);
       await settle();
       state.setContextTokens(300);
-      await settle(CONTEXT_FRAME_INTERVAL_MS + 50);
+      await settle(AGENT_STATE_INTERVAL_MS + 50);
 
       expect(stateFramesOf(view).slice(subscribed)).toEqual([
         expect.objectContaining({ type: 'context', context_tokens: 300, max_context_tokens: 1000 }),
@@ -3009,6 +3019,7 @@ describe('SessionEventBroadcaster', () => {
     });
 
     it('preserves main subscription across session close and reopen while dropping closed side agents', async () => {
+      const nextInterval = useIntervals();
       const lc = openSession('s1');
       lc.addAgent('main');
       lc.addAgent('btw-1');
@@ -3022,10 +3033,10 @@ describe('SessionEventBroadcaster', () => {
       const reopened = openSession('s1');
       const reopenedMain = reopened.addAgent('main');
       managerEvents.fireDidCreate('s1', sessionHandle(core, 's1'));
-      await settle();
+      await nextInterval();
 
       reopenedMain.bus.emit(turnBoundaryEvent('main', 'started', 5));
-      await settle();
+      await nextInterval();
 
       const afterEnded = stateFramesOf(view).filter(
         (frame) => frame.type === 'agent' && frame.agent_id === 'main' && frame['status'] === 'running',
@@ -3034,6 +3045,7 @@ describe('SessionEventBroadcaster', () => {
     });
 
     it('pushes idle when subscribing mid-turn and the in-flight turn ends', async () => {
+      const nextInterval = useIntervals();
       const lc = new FakeLifecycle();
       const main = lc.addAgent('main');
       const state = withAgentState(main);
@@ -3051,11 +3063,111 @@ describe('SessionEventBroadcaster', () => {
       const attached = statuses().length;
 
       main.bus.emit(turnBoundaryEvent('main', 'ended', 1));
-      await settle();
+      await nextInterval();
       state.setPermission('auto');
-      await settle();
+      await nextInterval();
 
       expect(statuses().slice(attached)).toEqual(['idle', 'idle']);
+    });
+
+    it('reads the state of an agent only while someone is subscribed to it', async () => {
+      const nextInterval = useIntervals();
+      const lc = new FakeLifecycle();
+      lc.addAgent('main');
+      const members = Array.from({ length: 20 }, (_, index) => {
+        const handle = lc.addAgent(`agent-${index}`);
+        return { handle, state: withAgentState(handle), subscribe: vi.spyOn(handle.bus, 'subscribe') };
+      });
+      sessions.set('s1', lc);
+      bc = makeBroadcasterForAgents();
+      const workEverywhere = async (tokens: number): Promise<void> => {
+        for (const { handle, state } of members) {
+          handle.bus.emit(turnBoundaryEvent(handle.id, 'started', 1));
+          state.setContextTokens(tokens);
+          state.setTodos([{ title: `at ${tokens}`, status: 'pending' }]);
+        }
+        await nextInterval();
+      };
+      const readers = (): string[] => members.filter(({ state }) => state.statusReads() > 0).map(({ handle }) => handle.id);
+
+      const main = collectingTarget();
+      await bc.subscribe('s1', main.target, ['main']);
+      await workEverywhere(1);
+      expect(readers()).toEqual([]);
+      expect(lc.addAgent('agent-new').bus.listenerCount('agent.status.updated')).toBe(0);
+
+      const panel = collectingTarget();
+      await bc.subscribe('s1', panel.target, ['agent-3']);
+      expect(stateFramesOf(panel)).toContainEqual(expect.objectContaining({ type: 'todo', items: [{ title: 'at 1', status: 'pending' }] }));
+      await workEverywhere(2);
+      expect(readers()).toEqual(['agent-3']);
+      expect(stateFramesOf(panel).at(-1)).toMatchObject({ type: 'context', context_tokens: 2 });
+
+      bc.unsubscribe('s1', panel.target);
+      const reads = members[3]!.state.statusReads();
+      await workEverywhere(3);
+      expect(members[3]!.state.statusReads()).toBe(reads);
+      expect(members[3]!.handle.bus.listenerCount('agent.status.updated')).toBe(0);
+    });
+
+    it('reads a busy agent once per interval, sends its last state and does not hold back the end of a turn', async () => {
+      const nextInterval = useIntervals();
+      const lc = new FakeLifecycle();
+      const sub = lc.addAgent('agent-0');
+      const state = withAgentState(sub);
+      const settings = vi.spyOn(sub.accessor.get(IAgentLoopService) as { getModel(): string }, 'getModel');
+      sessions.set('s1', lc);
+      sub.bus.emit(turnBoundaryEvent('agent-0', 'started', 1));
+      bc = makeBroadcasterForAgents();
+      const view = collectingTarget();
+      await bc.subscribe('s1', view.target, ['agent-0']);
+      const [subscribed, readsBefore] = [stateFramesOf(view).length, settings.mock.calls.length];
+      const contextReadsBefore = state.statusReads();
+
+      for (let change = 1; change <= 200; change += 1) {
+        state.setContextTokens(change);
+        state.setTodos([{ title: `change ${change}`, status: 'pending' }]);
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+      expect(settings.mock.calls.length - readsBefore).toBe(1);
+      await nextInterval();
+      const titles = (): unknown[] => stateFramesOf(view).slice(subscribed).flatMap((frame) => (frame.type === 'todo' ? [(frame['items'] as { title: string }[])[0]!.title] : []));
+      expect(titles()).toEqual(['change 1', 'change 200']);
+      expect(stateFramesOf(view).slice(subscribed).filter((frame) => frame.type === 'context')).toMatchObject([{ context_tokens: 200 }]);
+      expect(state.statusReads() - contextReadsBefore).toBe(1);
+      expect(settings.mock.calls.length - readsBefore).toBe(3);
+
+      state.setTodos([{ title: 'last', status: 'pending' }]);
+      await Promise.resolve();
+      expect(titles().at(-1)).toBe('change 200');
+      sub.bus.emit(turnBoundaryEvent('agent-0', 'ended', 1));
+      await Promise.resolve();
+      expect(stateFramesOf(view).findLast((frame) => frame.type === 'agent')).toMatchObject({ status: 'idle' });
+      expect(titles().at(-1)).toBe('last');
+    });
+
+    it('brings earlier subscribers up to date before a new one gets its first state', async () => {
+      const nextInterval = useIntervals();
+      const lc = new FakeLifecycle();
+      const main = lc.addAgent('main');
+      const state = withAgentState(main);
+      sessions.set('s1', lc);
+      bc = makeBroadcasterForAgents();
+      const [first, second] = [collectingTarget(), collectingTarget()];
+      const lastTodo = (view: ReturnType<typeof collectingTarget>): unknown =>
+        stateFramesOf(view).findLast((frame) => frame.type === 'todo')?.['items'];
+      await bc.subscribe('s1', first.target, ['main']);
+      const [before, after] = [[{ title: 'before', status: 'pending' }], [{ title: 'after', status: 'pending' }]];
+      state.setTodos(before);
+      await Promise.resolve();
+      state.setTodos(after);
+
+      await bc.subscribe('s1', second.target, ['main']);
+      expect([lastTodo(first), lastTodo(second)]).toEqual([after, after]);
+      state.setTodos(before);
+      await nextInterval();
+      expect([lastTodo(first), lastTodo(second)]).toEqual([before, before]);
     });
   });
 });

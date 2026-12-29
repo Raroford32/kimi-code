@@ -298,6 +298,7 @@ export class SessionEventBroadcaster {
         }
         continue;
       }
+      state.agents?.settle(agentId);
       agents.set(agentId, { generation: 0, debugContext });
       added.push(agentId);
     }
@@ -315,6 +316,7 @@ export class SessionEventBroadcaster {
       if (subscription === undefined) continue;
       releaseConversation(subscription);
       agents.delete(agentId);
+      state.agents?.release(agentId);
     }
     if (agents.size > 0) return;
     state.targets.delete(target);
@@ -544,6 +546,7 @@ export class SessionEventBroadcaster {
       (agentId, message) => {
         this.sendAgentFrame(state, agentId, message);
       },
+      (agentId) => [...state.targets.values()].some((agents) => agents.has(agentId)),
       (listener) => {
         const subscription = config?.onDidSectionChange?.((event) => {
           if (AGENT_STATE_CONFIG_DOMAINS.has(event.domain)) listener();
