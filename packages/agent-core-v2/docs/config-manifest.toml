@@ -513,10 +513,12 @@ timeout_ms = 7200000
 #   hooks: stripEnv
 #   env:
 #     timeout_ms <- KIMI_CODE_SWARM_TIMEOUT_MS (custom parse)
+#     max_subagents <- KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS (custom parse)
 # ##########################################################################
 
 [swarm]
 timeout_ms = 7200000
+max_subagents = 1000
 
 # ##########################################################################
 # task
