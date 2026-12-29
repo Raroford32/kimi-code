@@ -68,8 +68,6 @@ async function setup() {
   const { tasksStore } = await import('../../../src/renderer/client/stores/tasks');
   const { warningsStore } = await import('../../../src/renderer/client/stores/warnings');
   const scopes = await import('../../../src/renderer/client/client/observationScope');
-  const clockModule = await import('../../../src/renderer/client/client/useTaskClock');
-  const createClock = vi.spyOn(clockModule, 'useTaskClock');
   const sessions = ['a', 'b', 'c'].map((id): AppSession => ({
     id, title: id, cwd: '/workspace', workspaceId: 'ws1', busy: false,
     archived: false, model: 'model', messageCount: 1,
@@ -137,9 +135,7 @@ async function setup() {
   };
   const { useSessionViews } = await import('../../../src/renderer/client/composables/useSessionViews');
   const { workspaceGroups } = useSessionViews();
-  const clock = createClock.mock.results[0]!.value as ReturnType<typeof clockModule.useTaskClock>;
   cleanups.push(() => {
-    clock.dispose();
     sessionsStore().setActiveSessionId(undefined);
     sessionListStore().cancelBackgroundReads();
     sessionViewsStore().stopSessionTimeClock();
@@ -204,7 +200,7 @@ async function setup() {
   const connection = (connected: boolean) => {
     handlers.onConnectionChange(connected);
   };
-  return { stores, hooks, workspace, stopClient, startKimiClient, activeWorkspaceId, workspaceGroups, api, hostApi, clock, scopes, goal, hostEvent, connection, turn, conversation, agent, compaction, waitFor, baselines, event, filesStore, goalStore, approvalsStore, modelsStore, tasksStore, warningsStore, sessionsStore, sessionListStore, sessionViewsStore, configStore };
+  return { stores, hooks, workspace, stopClient, startKimiClient, activeWorkspaceId, workspaceGroups, api, hostApi, scopes, goal, hostEvent, connection, turn, conversation, agent, compaction, waitFor, baselines, event, filesStore, goalStore, approvalsStore, modelsStore, tasksStore, warningsStore, sessionsStore, sessionListStore, sessionViewsStore, configStore };
 }
 
 async function addRemoteWorkspace() {
@@ -556,17 +552,15 @@ it('applies goal frames for an offscreen session', async () => {
   expect(h.goalStore().goalBySession.a).toBeUndefined();
 });
 
-it('executes the registered HMR cleanup against the real client runtime and module-owned task clock', async () => {
+it('executes the registered HMR cleanup against the real client runtime', async () => {
   const h = await setup();
   await h.hooks.useSessionSelection().selectSession('a');
   const offscreen = h.scopes.sessionReadScope.offscreenOptions('background');
-  const dispose = vi.spyOn(h.clock, 'dispose');
   const cancelBackgroundReads = vi.spyOn(h.sessionListStore(), 'cancelBackgroundReads');
   const match = clientSource.match(/if \(import\.meta\.hot\) \{\s*import\.meta\.hot\.dispose\(\(\) => \{([\s\S]*?)\n  \}\);/);
   expect(match).not.toBeNull();
-  const cleanup = new Function('stopKimiClient', 'taskClock', match![1]!);
-  cleanup(h.stopClient, h.clock);
-  expect(dispose).toHaveBeenCalledOnce();
+  const cleanup = new Function('stopKimiClient', match![1]!);
+  cleanup(h.stopClient);
   expect(cancelBackgroundReads).toHaveBeenCalledOnce();
   expect(offscreen.signal?.aborted).toBe(true);
   const restarted = h.startKimiClient();

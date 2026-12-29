@@ -45,10 +45,14 @@ function createKimiConnection() {
       createOnConnectionChangeHandler,
       createOnConversationHandler,
     } = useKimiEvents();
+    const onEvent = createOnEventHandler();
 
     setEventConn(
       api.connectEvents({
-        onEvent: createOnEventHandler(),
+        onEvent: (event, meta) => {
+          tasksStore().applyQueuedTasks();
+          onEvent(event, meta);
+        },
         onError: createOnErrorHandler(),
         onConnectionChange: createOnConnectionChangeHandler(),
         onConversation: createOnConversationHandler(),
@@ -57,7 +61,7 @@ function createKimiConnection() {
           tasksStore().replaceRunningTasks(sessionId, agentId, tasks, endedMembers);
         },
         onTask: (sessionId, agentId, task) => {
-          tasksStore().upsertTask(sessionId, agentId, task);
+          tasksStore().queueTask(sessionId, agentId, task);
         },
         onAgentState: (sessionId, agentId, state) => {
           if (state.status === 'ended') {

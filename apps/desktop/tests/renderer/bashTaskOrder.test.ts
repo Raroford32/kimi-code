@@ -3,7 +3,7 @@ import type { TaskItem } from '../../src/renderer/types';
 import { sortBashTasks } from '../../src/renderer/lib/bashTaskOrder';
 
 function task(id: string, state: TaskItem['state'], createdAt?: string, completedAt?: string): TaskItem {
-  return { id, name: id, kind: 'bash', state, timing: '', runInBackground: true, createdAt, completedAt };
+  return { id, name: id, kind: 'bash', state, runInBackground: true, createdAt, completedAt };
 }
 
 describe('sortBashTasks', () => {

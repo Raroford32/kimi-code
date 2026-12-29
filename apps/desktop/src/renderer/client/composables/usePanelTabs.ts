@@ -265,7 +265,7 @@ export function usePanelTabs({ client, sideWidth, t, locale, onTabRemoved, onBro
   }
 
   function agentTaskOf(target: string): AppTask | undefined {
-    return client.activeAppTasks.value.find((tk) => tk.agentId === target || tk.id === target);
+    return client.activeAppTasks.value.findLast((tk) => tk.agentId === target || tk.id === target);
   }
 
   function agentTaskDescriptionOf(target: string): string | undefined {

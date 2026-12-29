@@ -210,8 +210,8 @@ describe('Kimi client — remote sessionDeleted teardown', () => {
         action: 'run',
         display: {},
       }]);
-      tasksStore().upsertTask(sessionId, 'main', { taskId: 't1', kind: 'shell', state: 'running', detached: true });
-      tasksStore().upsertTask(survivorId, 'main', { taskId: 't2', kind: 'shell', state: 'running', detached: true });
+      tasksStore().upsertTasks(sessionId, 'main', [{ taskId: 't1', kind: 'shell', state: 'running', detached: true }]);
+      tasksStore().upsertTasks(survivorId, 'main', [{ taskId: 't2', kind: 'shell', state: 'running', detached: true }]);
       agentStatesStore().setState(sessionId, 'main', {
         status: 'running',
         compacting: false,

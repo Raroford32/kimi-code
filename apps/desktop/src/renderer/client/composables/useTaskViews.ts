@@ -1,5 +1,5 @@
 import { computed } from 'vue';
-import type { AppTask } from '../../core/api';
+import { keepUnchanged, type AppTask } from '../../core/api';
 import {
   buildSwarmGroups,
   sessionTasksToAppTasks,
@@ -11,9 +11,6 @@ import {
   type SwarmRoster,
 } from '../../core/client';
 import type { TaskItem, TaskState } from '../../core/client/types';
-import { formatDuration as formatTaskDuration } from '../../core/lib';
-import { t, clientLocale } from '../client/deps';
-import { useTaskClock } from '../client/useTaskClock';
 import { sessionRuntimeStore } from '../stores/sessionRuntime';
 import { sessionsStore } from '../stores/sessions';
 import { tasksStore } from '../stores/tasks';
@@ -27,6 +24,18 @@ const TASK_STATES: Record<AppTask['status'], TaskState> = {
   cancelled: 'cancelled',
   ended: 'done',
 };
+
+export interface TaskLookup {
+  readonly byId: ReadonlyMap<string, TaskItem>;
+  readonly byCall: ReadonlyMap<string, TaskItem>;
+  readonly detachableCalls: ReadonlySet<string>;
+  readonly withoutCall: ReadonlyMap<string, TaskItem>;
+  readonly agentsWithoutCall: readonly string[];
+}
+
+function isSubagentCard(task: AppTask): boolean {
+  return task.kind === 'subagent' && task.runInBackground === true;
+}
 
 function createTaskViews() {
   const { activeMainConversation } = useMainConversation();
@@ -76,27 +85,9 @@ function createTaskViews() {
     return typeof entry === 'object' ? swarmMemberTask(entry, task) : entry;
   }
 
-  function toUiTask(task: AppTask): TaskItem {
-    let timing = '';
-    let durationMs: number | undefined;
-    if (task.status === 'running' && task.startedAt) {
-      durationMs = Date.now() - new Date(task.startedAt).getTime();
-      const elapsed = Math.round(durationMs / 1000);
-      const m = Math.floor(elapsed / 60);
-      const s = elapsed % 60;
-      timing = t('tasks.timingRunning', { time: `${m}:${String(s).padStart(2, '0')}` });
-    } else if (task.completedAt && task.startedAt) {
-      durationMs = new Date(task.completedAt).getTime() - new Date(task.startedAt).getTime();
-      timing = t('tasks.timingDone', {
-        time: formatTaskDuration(durationMs, clientLocale()),
-      });
-    } else {
-      timing = task.status;
-    }
+  const taskItems = new WeakMap<AppTask, TaskItem>();
 
-    const output: string[] | undefined =
-      task.outputLines && task.outputLines.length > 0 ? task.outputLines : undefined;
-
+  function toUiTask(task: AppTask, swarmIndex: number | undefined): TaskItem {
     const command = task.command ?? findBashCommandForTask(task);
     const meta =
       task.kind === 'bash' && command
@@ -104,25 +95,40 @@ function createTaskViews() {
         : task.kind === 'subagent'
           ? (findSubagentPromptForTask(task) ?? task.subagentType)
           : undefined;
+    const known = taskItems.get(task);
+    if (known !== undefined && known.meta === meta && known.swarmIndex === swarmIndex) return known;
 
-    return {
+    const item: TaskItem = {
       id: task.id,
       agentId: task.agentId,
       name: task.description,
       kind: task.kind,
       state: TASK_STATES[task.status],
-      timing,
-      durationMs,
+      startedAt: task.startedAt,
+      durationMs: task.completedAt && task.startedAt ? Date.parse(task.completedAt) - Date.parse(task.startedAt) : undefined,
       meta,
-      output,
+      output: task.outputLines && task.outputLines.length > 0 ? task.outputLines : undefined,
       runInBackground: task.runInBackground,
       parentToolCallId: task.parentToolCallId,
-      swarmIndex: task.swarmIndex,
+      swarmIndex,
       completedAt: task.completedAt,
       createdAt: task.createdAt,
       model: task.model,
       thinkingEffort: task.thinkingEffort,
     };
+    taskItems.set(task, item);
+    return item;
+  }
+
+  function subagentCardSerials(sessionId: string, tasks: readonly AppTask[]): ReadonlyMap<string, number> {
+    const runtime = sessionRuntimeStore().runtimeFor(sessionId);
+    const serials = (runtime.subagentCardSerials ??= new Map());
+    const unnumbered = tasks
+      .filter((task) => isSubagentCard(task) && !serials.has(task.agentId ?? task.id))
+      .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
+    let next = serials.size === 0 ? 0 : Math.max(...serials.values()) + 1;
+    for (const task of unnumbered) serials.set(task.agentId ?? task.id, next++);
+    return serials;
   }
 
   const activeAppTasks = computed<AppTask[]>(() => {
@@ -139,42 +145,48 @@ function createTaskViews() {
     );
   });
 
-  const taskClock = useTaskClock(activeAppTasks);
-
-  const tasks = computed<TaskItem[]>(() => {
-    const _trackedTick = taskClock.tick.value;
-    const items = activeAppTasks.value.map(toUiTask);
+  const tasks = computed<TaskItem[]>((previous) => {
     const sid = sessionsStore().activeSessionId;
-    if (sid) {
-      const runtime = sessionRuntimeStore().runtimeFor(sid);
-      let serials = runtime.subagentCardSerials;
-      if (!serials) {
-        serials = new Map();
-        runtime.subagentCardSerials = serials;
+    const serials = sid ? subagentCardSerials(sid, activeAppTasks.value) : undefined;
+    const items = activeAppTasks.value.map((task) =>
+      toUiTask(task, isSubagentCard(task) ? serials?.get(task.agentId ?? task.id) : task.swarmIndex),
+    );
+    return keepUnchanged(previous, items);
+  });
+
+  const taskLookup = computed<TaskLookup>(() => {
+    const byId = new Map<string, TaskItem>();
+    const byCall = new Map<string, TaskItem>();
+    const detachableCalls = new Set<string>();
+    const withoutCall = new Map<string, TaskItem>();
+    const agentsWithoutCall: string[] = [];
+    for (const task of tasks.value) {
+      const call = task.parentToolCallId;
+      if (call === undefined && task.kind === 'subagent' && task.agentId) agentsWithoutCall.push(task.agentId);
+      for (const id of [task.id, task.agentId]) {
+        if (id === undefined) continue;
+        byId.set(id, task);
+        if (call === undefined) withoutCall.set(id, task);
       }
-      const cards = items.filter((item) => item.kind === 'subagent' && item.runInBackground);
-      const unnumbered = cards
-        .filter((item) => !serials.has(item.agentId ?? item.id))
-        .toSorted((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
-      let next = serials.size === 0 ? 0 : Math.max(...serials.values()) + 1;
-      for (const item of unnumbered) serials.set(item.agentId ?? item.id, next++);
-      for (const item of cards) item.swarmIndex = serials.get(item.agentId ?? item.id);
+      if (call === undefined) continue;
+      if (!byCall.has(call)) byCall.set(call, task);
+      if (task.state === 'run' && task.runInBackground !== true) detachableCalls.add(call);
     }
-    return items;
+    return { byId, byCall, detachableCalls, withoutCall, agentsWithoutCall };
   });
 
   const swarms = computed<SwarmGroup[]>(() => buildSwarmGroups(activeAppTasks.value));
-  const swarmMembersByToolCallId = computed<Map<string, SwarmMember[]>>(() =>
-    swarmMembersByToolCall(activeAppTasks.value),
+  const swarmMembersByToolCallId = computed<ReadonlyMap<string, SwarmMember[]>>((previous) =>
+    swarmMembersByToolCall(activeAppTasks.value, previous),
   );
 
   return {
     activeAppTasks,
     tasks,
+    taskLookup,
     swarms,
     swarmMembersByToolCallId,
     findBashCommandForTask,
-    taskClock,
   };
 }
 

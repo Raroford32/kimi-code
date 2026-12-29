@@ -42,31 +42,39 @@ function toAppTaskKind(kind: SessionTask['kind']): AppTask['kind'] {
   return 'tool';
 }
 
+const appTasks = new WeakMap<SessionTask, AppTask>();
+
+function toAppTask(task: SessionTask, sessionId: string): AppTask {
+  const status = toAppTaskStatus(task.state);
+  return {
+    id: task.taskId,
+    agentId: task.agentId,
+    sessionId,
+    kind: toAppTaskKind(task.kind),
+    description: task.description ?? '',
+    status,
+    command: task.command,
+    createdAt: task.startedAt ?? '',
+    startedAt: task.startedAt,
+    completedAt: task.endedAt,
+    text: task.resultSummary ?? (task.kind === 'subagent' ? task.error : undefined),
+    subagentPhase: task.kind === 'subagent' ? toSubagentPhase(task, status) : undefined,
+    suspendedReason: status === 'running' ? task.stateReason : undefined,
+    attempt: status === 'running' ? task.attempt : undefined,
+    retryAt: status === 'running' ? task.retryAt : undefined,
+    model: task.model,
+    thinkingEffort: task.thinkingEffort,
+    runInBackground: task.detached,
+    parentToolCallId: task.parentToolCallId,
+    swarmIndex: task.swarmIndex,
+  };
+}
+
 export function sessionTasksToAppTasks(tasks: readonly SessionTask[], sessionId: string): AppTask[] {
   return tasks.map((task) => {
-    const status = toAppTaskStatus(task.state);
-    return {
-      id: task.taskId,
-      agentId: task.agentId,
-      sessionId,
-      kind: toAppTaskKind(task.kind),
-      description: task.description ?? '',
-      status,
-      command: task.command,
-      createdAt: task.startedAt ?? '',
-      startedAt: task.startedAt,
-      completedAt: task.endedAt,
-      text: task.resultSummary ?? (task.kind === 'subagent' ? task.error : undefined),
-      subagentPhase: task.kind === 'subagent' ? toSubagentPhase(task, status) : undefined,
-      suspendedReason: status === 'running' ? task.stateReason : undefined,
-      attempt: status === 'running' ? task.attempt : undefined,
-      retryAt: status === 'running' ? task.retryAt : undefined,
-      model: task.model,
-      thinkingEffort: task.thinkingEffort,
-      runInBackground: task.detached,
-      parentToolCallId: task.parentToolCallId,
-      swarmIndex: task.swarmIndex,
-    };
+    let row = appTasks.get(task);
+    if (row?.sessionId !== sessionId) appTasks.set(task, (row = toAppTask(task, sessionId)));
+    return row;
   });
 }
 

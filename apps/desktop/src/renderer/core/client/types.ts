@@ -311,7 +311,7 @@ export interface TaskItem {
   name: string;
   kind: string;
   state: TaskState;
-  timing: string;
+  startedAt?: string;
   durationMs?: number;
   meta?: string;
   output?: string[];

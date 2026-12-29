@@ -26,7 +26,7 @@ afterEach(() => {
 
 describe('cancelTask', () => {
   it('stops the task over the event connection and leaves its state to the task frames', async () => {
-    tasksStore().upsertTask('s1', 'main', { taskId: 'bash-1', kind: 'shell', state: 'running', detached: true });
+    tasksStore().upsertTasks('s1', 'main', [{ taskId: 'bash-1', kind: 'shell', state: 'running', detached: true }]);
 
     await useTaskActions().cancelTask('bash-1');
 
@@ -74,7 +74,7 @@ describe('cancelTask', () => {
   });
 
   it('keeps a post-reset cancel pending when the pre-reset cancel settles', async () => {
-    tasksStore().upsertTask('s1', 'main', { taskId: 'bash-1', kind: 'shell', state: 'running', detached: true });
+    tasksStore().upsertTasks('s1', 'main', [{ taskId: 'bash-1', kind: 'shell', state: 'running', detached: true }]);
     let resolveFirst!: (value: TaskCommandResult) => void;
     let resolveSecond!: (value: TaskCommandResult) => void;
     connection.stopTask
@@ -84,7 +84,7 @@ describe('cancelTask', () => {
 
     const first = cancelTask('bash-1');
     tasksStore().$resetSession('s1');
-    tasksStore().upsertTask('s1', 'main', { taskId: 'bash-1', kind: 'shell', state: 'running', detached: true });
+    tasksStore().upsertTasks('s1', 'main', [{ taskId: 'bash-1', kind: 'shell', state: 'running', detached: true }]);
     const second = cancelTask('bash-1');
 
     resolveFirst({ code: 0 });
