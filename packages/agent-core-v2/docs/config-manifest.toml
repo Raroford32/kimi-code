@@ -68,6 +68,7 @@
 #   env:
 #     keep_alive_on_exit <- KIMI_CODE_BACKGROUND_KEEP_ALIVE_ON_EXIT (custom parse)
 #     bash_task_timeout_s <- KIMI_CODE_BACKGROUND_BASH_TASK_TIMEOUT_S (custom parse)
+#     command_min_available_memory_mb <- KIMI_CODE_COMMAND_MIN_AVAILABLE_MEMORY_MB (custom parse)
 #     print_wait_ceiling_s <- KIMI_CODE_BACKGROUND_PRINT_WAIT_CEILING_S (custom parse)
 #     print_background_mode <- KIMI_CODE_BACKGROUND_PRINT_BACKGROUND_MODE (custom parse)
 #     print_max_turns <- KIMI_CODE_BACKGROUND_PRINT_MAX_TURNS (custom parse)
@@ -77,6 +78,7 @@
 # keep_alive_on_exit: boolean
 # bash_task_timeout_s: integer
 # kill_grace_period_ms: integer
+# command_min_available_memory_mb: integer
 # print_wait_ceiling_s: integer
 # print_background_mode: "exit" | "drain" | "steer"
 # print_max_turns: integer
@@ -542,6 +544,7 @@ max_loop_delay_ms = 250
 #   env:
 #     keep_alive_on_exit <- KIMI_CODE_BACKGROUND_KEEP_ALIVE_ON_EXIT (custom parse)
 #     bash_task_timeout_s <- KIMI_CODE_BACKGROUND_BASH_TASK_TIMEOUT_S (custom parse)
+#     command_min_available_memory_mb <- KIMI_CODE_COMMAND_MIN_AVAILABLE_MEMORY_MB (custom parse)
 #     print_wait_ceiling_s <- KIMI_CODE_BACKGROUND_PRINT_WAIT_CEILING_S (custom parse)
 #     print_background_mode <- KIMI_CODE_BACKGROUND_PRINT_BACKGROUND_MODE (custom parse)
 #     print_max_turns <- KIMI_CODE_BACKGROUND_PRINT_MAX_TURNS (custom parse)
@@ -551,6 +554,7 @@ max_loop_delay_ms = 250
 # keep_alive_on_exit: boolean
 # bash_task_timeout_s: integer
 # kill_grace_period_ms: integer
+# command_min_available_memory_mb: integer
 # print_wait_ceiling_s: integer
 # print_background_mode: "exit" | "drain" | "steer"
 # print_max_turns: integer
