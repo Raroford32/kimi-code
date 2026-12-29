@@ -177,22 +177,30 @@ describe('ToolOutputAccumulator', () => {
 describe('ToolOutputAccumulator of a command with a log', () => {
   function log(options: { readonly direct?: boolean } = {}) {
     const state = { text: '', pending: '', broken: false, checks: 0 };
+    let lastCheck: Promise<void> = Promise.resolve();
+    const save = async (): Promise<void> => {
+      state.checks += 1;
+      await Promise.resolve();
+      if (state.broken) throw new Error('disk full');
+      state.text += state.pending;
+      state.pending = '';
+    };
     const source: ToolOutputLog = {
       read: async (chars) => state.text.slice(0, chars),
-      saved: options.direct === true ? undefined : async () => {
-        state.checks += 1;
-        await Promise.resolve();
-        if (state.broken) throw new Error('disk full');
-        state.text += state.pending;
-        state.pending = '';
-      },
+      saved: options.direct === true ? undefined : () => (lastCheck = save()),
+    };
+    const settled = async (): Promise<void> => {
+      for (let seen: Promise<void> | undefined; seen !== lastCheck;) {
+        seen = lastCheck;
+        await seen.catch(() => {});
+      }
     };
     const write = (builder: ToolOutputAccumulator, text: string): void => {
       if (options.direct === true) state.text += text;
       else state.pending += text;
       builder.write(text);
     };
-    return { state, source, write };
+    return { state, source, write, settled };
   }
 
   function heldChars(value: unknown): number {
@@ -211,10 +219,8 @@ describe('ToolOutputAccumulator of a command with a log', () => {
     return { ...limited, saved };
   }
 
-  const settled = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
-
   it.each([true, false])('holds the same little text however much the command prints (it writes the log itself: %s)', async (direct) => {
-    const { source, write } = log({ direct });
+    const { source, write, settled } = log({ direct });
     const builder = new ToolOutputAccumulator(source);
     const chunk = `${'x'.repeat(99)}\n`.repeat(640);
     for (let part = 0; part < 128; part += 1) {
@@ -245,7 +251,7 @@ describe('ToolOutputAccumulator of a command with a log', () => {
       (builder: ToolOutputAccumulator) => builder.error(''),
     ]) {
       for (const direct of [true, false]) {
-        const [whole, { source, write }] = [new ToolOutputAccumulator(), log({ direct })];
+        const [whole, { source, write, settled }] = [new ToolOutputAccumulator(), log({ direct })];
         const builder = new ToolOutputAccumulator(source);
         whole.write(text);
         for (let from = 0; from < text.length; from += 65_521) write(builder, text.slice(from, from + 65_521));
@@ -260,7 +266,7 @@ describe('ToolOutputAccumulator of a command with a log', () => {
   });
 
   it('keeps what the log does not have yet, and everything from the moment the log fails', async () => {
-    const { state, source, write } = log();
+    const { state, source, write, settled } = log();
     const builder = new ToolOutputAccumulator(source);
     const [first, second, third] = ['a', 'b', 'c'].map((character) => character.repeat(60_000));
     write(builder, first!);

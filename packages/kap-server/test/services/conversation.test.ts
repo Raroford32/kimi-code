@@ -2519,8 +2519,6 @@ describe('a conversation opened while its agent works', () => {
     return { feed, turns: () => turnsFromFrames(frames) };
   }
 
-  const settled = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
-
   function seeded(seed: number): (below: number) => number {
     let state = seed;
     return (below) => {
@@ -2645,7 +2643,7 @@ describe('a conversation opened while its agent works', () => {
       if (view !== undefined) views.push(view.turns());
       vi.advanceTimersByTime(1_000);
       act(h);
-      await settled();
+      await h.dispatcher.flush();
     }
     expect(view!.turns()).toEqual(turnsFromFrames([{ type: 'turns', ...(await view!.feed.page(undefined, 20)) }]));
     views.push(view!.turns());
@@ -2751,7 +2749,6 @@ describe('a conversation opened while its agent works', () => {
       for (let round = 0; round < 10; round += 1) {
         socket.read();
         await vi.advanceTimersByTimeAsync(20);
-        await settled();
       }
       const shown = turnsFromFrames(socket.frames.filter(isConversationFrame));
       const now = turnsFromFrames([{ type: 'turns', ...(await feed.page(undefined, 20)) }]);
@@ -2765,7 +2762,6 @@ describe('a conversation opened while its agent works', () => {
         warnings.push(`warning ${index}`);
         void h.dispatcher.dispatch(new WarningIssued({ agentId: 'main', message: `warning ${index}` }));
       }
-      await settled();
       if (below(3) === 0) socket.read(below(1_000));
       await vi.advanceTimersByTimeAsync(20);
       if (below(12) === 0) await readEverything();

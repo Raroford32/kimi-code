@@ -940,21 +940,15 @@ describe('BashTool', () => {
 
   it.each([true, false])('passes only the ends of a long output on once its log has the rest (log can be written: %s)', async (outputPersistenceAvailable) => {
     const line = `${'漢'.repeat(99)}\n`;
-    const stdout = new PassThrough();
+    const stdout = Readable.from([...Array.from({ length: 80 }, () => line.repeat(100)), 'the end\n']);
     const proc = { ...processWithOutput(), stdout, wait: async () => { await once(stdout, 'end'); return 0; } };
     const { runner } = createTestRunner(proc);
     const tool = bashTool(runner, createTestEnv(), createTestCtx(), createTaskChannel({ outputPersistenceAvailable }).service);
 
-    const running = executeTool(tool, context({ command: 'build', timeout: 60 }));
-    for (let part = 0; part < 80; part += 1) {
-      stdout.write(line.repeat(100));
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-    stdout.end('the end\n');
-    const result = await running;
+    const result = await executeTool(tool, context({ command: 'build', timeout: 60 }));
 
     const printed = `${line.repeat(8_000)}the end\n`;
-    const output = String(result.output);
+    const output = result.output as string;
     expect(output.length).toBeLessThan(55_000);
     expect([printed.startsWith(output.slice(0, 50_000)), output.endsWith('\nthe end\n')]).toEqual([true, true]);
     expect(await result.spill?.readWhole?.()).toBe(printed);
