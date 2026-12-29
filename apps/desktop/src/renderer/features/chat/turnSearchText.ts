@@ -2225,17 +2225,17 @@ function turnFileChangesSignature(info: { changes: TurnFileChange[]; expected?: 
   return `${info.expected ?? ''}|${rows.join(';')}`;
 }
 
-const snapshotIds = new WeakMap<ModelContextSnapshot, number>();
-let nextSnapshotId = 1;
+const objectIds = new WeakMap<object, number>();
+let nextObjectId = 1;
+
+function objectId(object: object): number {
+  let id = objectIds.get(object);
+  if (id === undefined) objectIds.set(object, (id = nextObjectId++));
+  return id;
+}
 
 function contextPreludeSignature(turnIndex: number, snapshot: ModelContextSnapshot | null | undefined): string {
-  if (turnIndex !== 0 || !snapshot) return '';
-  let id = snapshotIds.get(snapshot);
-  if (id === undefined) {
-    id = nextSnapshotId++;
-    snapshotIds.set(snapshot, id);
-  }
-  return String(id);
+  return turnIndex === 0 && snapshot ? String(objectId(snapshot)) : '';
 }
 
 function assistantRunDynamicSignature(
@@ -2260,11 +2260,7 @@ function assistantRunDynamicSignature(
         if (bctx) parts.push(`b:${block.tool.id}:${bctx.element ?? ''}:${bctx.url ?? ''}:${bctx.title ?? ''}:${bctx.page ?? ''}:${bctx.address ?? ''}`);
       } else if (entry === turn && normalizeToolName(block.tool.name) === 'agentswarm') {
         const members = ctx.resolveSwarmMembers?.(block.tool.id);
-        if (members && members.length > 0) {
-          parts.push(
-            `sw:${block.tool.id}:${members.map((m) => `${m.id}:${m.phase}:${m.name}:${m.agentId ?? ''}:${m.subagentType ?? ''}:${m.model ?? ''}:${m.thinkingEffort ?? ''}:${m.text ?? ''}:${m.outputLines?.length ?? 0}`).join(',')}`,
-          );
-        }
+        if (members && members.length > 0) parts.push(`sw:${block.tool.id}:${objectId(members)}`);
       } else if (entry === turn && normalizeToolName(block.tool.name) === 'task') {
         const target = block.tool.agentId ?? ctx.resolveAgentTaskId?.(block.tool.id);
         const bm = ctx.resolveAgentModel?.(block.tool.id, target);

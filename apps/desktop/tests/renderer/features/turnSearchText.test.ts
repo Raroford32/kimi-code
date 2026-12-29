@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ChatTurn } from '../../../src/renderer/core/client/types';
 import { BROWSER_TOOL_NAME, compileSearchQuery, compileSearchSegments, countCompiledMatches } from '../../../src/renderer/core/lib';
 import { createTurnSearchIndexCache, extractTurnSearchSegments, turnSearchCacheKey, type TurnSearchContext } from '../../../src/renderer/features/chat/turnSearchText';
@@ -239,6 +239,22 @@ describe('extractTurnSearchSegments', () => {
     const collapsed = getIndex(turn, 0, ctx);
     expect(collapsed).not.toBe(opened);
     expect(countCompiledMatches(collapsed, compileSearchQuery('Audit virtualized search')).count).toBe(0);
+  });
+
+  it('knows from the member list alone whether the text of a swarm changed, without reading the reports', () => {
+    const read = vi.fn(() => 'A long report');
+    const members = Array.from({ length: 3 }, (_, i) => ({
+      id: `agent-${i}`, agentId: `agent-${i}`, name: `Audit #${i}`, phase: 'completed' as const, swarmIndex: i, get text() { return read(); },
+    }));
+    const swarmTurn: ChatTurn = {
+      id: 't-swarm-key', no: 1, role: 'assistant', text: '',
+      blocks: [{ kind: 'tool', tool: { id: 'sw-key', name: 'AgentSwarm', arg: '{"description":"Audit"}', status: 'ok' } }],
+    };
+    const keyOf = (list: typeof members) => turnSearchCacheKey(swarmTurn, 0, makeContext({ resolveSwarmMembers: () => list }));
+    const key = keyOf(members);
+    expect(keyOf(members)).toBe(key);
+    expect(keyOf([...members])).not.toBe(key);
+    expect(read).not.toHaveBeenCalled();
   });
 
   it('extracts TodoTool, SwarmTool, EditTool, BashTool, ReadTool, GrepTool, and GlobTool parity across collapsed and expanded states', () => {
