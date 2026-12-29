@@ -164,7 +164,10 @@ export class ProcessStarterHost {
 /** Turns this process into a helper that starts commands for its parent, until the parent is gone. */
 export function serveProcessStarter(): void {
   const reply = (message: StarterReply, onSent?: () => void): void => {
-    if (process.connected) process.send?.(message, undefined, undefined, () => onSent?.());
+    if (!process.connected) return;
+    process.send?.(message, undefined, undefined, (error) => {
+      if (error === null) onSent?.();
+    });
   };
   const host = new ProcessStarterHost(reply);
   // The terminal or a service manager can signal the whole group. The parent decides when its commands stop.
