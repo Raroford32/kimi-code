@@ -1,14 +1,24 @@
 import {
   CoreLoopEvent,
   IAgentBlobService,
+  IAgentLifecycleService,
   IAgentLoopService,
+  IAgentScopeContext,
+  IAgentTaskOutputService,
+  IAgentToolExecutorService,
   IEventBus,
   IEventDispatcher,
+  IEventService,
   ILogService,
   InteractionRequestEvent,
   InteractionResolvedEvent,
+  ISessionManager,
+  ISessionMetadata,
+  ISessionStateService,
   makeAgentScopeContext,
+  type AgentContext,
   type IAgentScopeHandle,
+  type Scope,
 } from '@moonshot-ai/agent-core-v2';
 import type { CollectionView } from '@moonshot-ai/agent-core-v2/_base/di/collection';
 import { ContextAppendLoopEvent, ContextAppendMessage, ContextClear, ContextUndo } from '@moonshot-ai/agent-core-v2/agent/contextMemory/contextEvents';
@@ -26,7 +36,9 @@ import type { LoopEmitted } from '@moonshot-ai/core/loop/index';
 import { EventDispatcherService } from '@moonshot-ai/agent-core-v2/state/eventDispatcherService';
 import type { WireRecord } from '@moonshot-ai/agent-core-v2/wire/record';
 import type { IWireService } from '@moonshot-ai/agent-core-v2/wire/wire';
-import { describe, expect, it, vi } from 'vitest';
+import { isConversationFrame, turnsFromFrames, type KapFrame, type KapTurn } from '@moonshot-ai/testkit/kap';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WebSocket } from 'ws';
 
 import type { ConversationItem, ConversationTurn } from '../../src/protocol/conversation';
 import {
@@ -38,7 +50,12 @@ import {
   type ConversationState,
 } from '../../src/services/conversation/conversationFold';
 import { ConversationFeed, type ConversationEvent, type FeedEvent } from '../../src/services/conversation/conversationFeed';
+import { ConversationService } from '../../src/services/conversation/conversationService';
+import { LiveStep } from '../../src/services/conversation/liveStep';
 import { withModelContext } from '../../src/services/conversation/modelContext';
+import { ConnectionRegistry } from '../../src/transport/ws/connectionRegistry';
+import { SessionEventBroadcaster } from '../../src/transport/ws/v1/sessionEventBroadcaster';
+import { WsConnectionV1 } from '../../src/transport/ws/v1/wsConnectionV1';
 
 let clock = 1_000;
 
@@ -230,6 +247,66 @@ describe('conversation fold', () => {
     expect(itemReads).toBeLessThan(parts * 2);
     expect(turn.items).toHaveLength(parts + 1);
     expect(turn.items[1]).toMatchObject({ item_id: 's1:0', text: 'rewritten' });
+  });
+
+  it('records the steps and tool calls of a long turn without rescanning the items already in it', () => {
+    const calls = 300;
+    const state = fold([
+      turnPrompt(0, 'p1'),
+      userMessage('p1', 'hello'),
+      stepBegin(0, 1, 's1'),
+      ...Array.from({ length: calls }, (_, index) => [
+        toolCall(0, 1, 's1', `old-${String(index)}`, 'Bash', { command: 'ls' }),
+        toolResult(`old-${String(index)}`, 'ok'),
+      ]).flat(),
+      stepEnd(0, 1, 's1', { finishReason: 'tool_use', usage: { inputOther: 3, output: 2 } }),
+    ], undefined, true);
+    const turn = state.turns[0]!;
+    let itemReads = 0;
+    turn.items = new Proxy(turn.items, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) itemReads++;
+        return Reflect.get(target, key, receiver) as unknown;
+      },
+    });
+    const steps = 50;
+    for (let step = 2; step < steps + 2; step++) {
+      const id = `new-${String(step)}`;
+      for (const entry of [
+        stepBegin(0, step, `s${String(step)}`),
+        contentPart(0, step, `s${String(step)}`, { type: 'text', text: 'next' }, 0),
+        record('interaction.request', { id: `i-${id}`, kind: 'approval', toolCallId: id, request: { toolName: 'Bash', turnId: 0 } }),
+        record('interaction.resolved', { id: `i-${id}`, response: { decision: 'approved' } }),
+        toolCall(0, step, `s${String(step)}`, id, 'Bash', { command: 'ls' }),
+        record('task.started', { info: { kind: 'process', taskId: `task-${id}`, parentToolCallId: id } }),
+        toolResult(id, 'ok'),
+        stepEnd(0, step, `s${String(step)}`, { finishReason: 'tool_use', usage: { inputOther: 3, output: 2 } }),
+      ]) applyConversationRecord(state, entry);
+    }
+
+    expect(itemReads).toBeLessThan(steps * 40);
+    expect(turn.items).toHaveLength(1 + calls + steps * 2);
+    expect(turn.items.at(-1)).toMatchObject({ item_id: `new-${String(steps + 1)}`, status: 'ended', task_id: `task-new-${String(steps + 1)}`, stage: undefined });
+    expect(turn.steps.map((step) => step.index)).toEqual(Array.from({ length: steps + 1 }, (_, index) => index + 1));
+    expect(turn.usage).toEqual({ input_other: 3 * (steps + 1), output: 2 * (steps + 1), input_cache_read: 0, input_cache_creation: 0 });
+  });
+
+  it('replaces an ended call in place when the same turn uses its id again', () => {
+    const state = fold([
+      turnPrompt(0, 'p1'),
+      userMessage('p1', 'hello'),
+      stepBegin(0, 1, 's1'),
+      toolCall(0, 1, 's1', 'Bash_1', 'Bash', { command: 'ls' }),
+      toolResult('Bash_1', 'first'),
+      toolCall(0, 1, 's1', 'Read_1', 'Read', { path: 'a.ts' }),
+      toolCall(0, 1, 's1', 'Bash_1', 'Bash', { command: 'pwd' }),
+      record('interaction.request', { id: 'i1', kind: 'approval', toolCallId: 'Read_1', request: { toolName: 'Read', turnId: 0 } }),
+      toolResult('Bash_1', 'second'),
+    ]);
+
+    expect(shape(state.turns[0])).toEqual(['opener:hello', 'tool:Bash_1:ended', 'tool:Read_1:running']);
+    expect(state.turns[0]?.items[1]).toMatchObject({ input: { command: 'pwd' }, output: 'second' });
+    expect(state.turns[0]?.items[2]).toMatchObject({ stage: 'awaiting_approval', interaction_id: 'i1' });
   });
 
   it('attaches the request debug to the last item of each step only when debugging', () => {
@@ -1097,19 +1174,38 @@ function emptyView<T>(): CollectionView<T> {
   return { items: [], records: [], onDidChange: () => ({ dispose: () => {} }) } as unknown as CollectionView<T>;
 }
 
-interface FeedHarness {
+interface RunningCallStub {
+  fields: Readonly<Record<string, unknown>>;
+  output: Buffer;
+}
+
+interface AgentHarness {
   readonly bus: EventBusService;
   readonly agentContext: ReturnType<typeof makeAgentScopeContext>['agentContext'];
   readonly dispatcher: EventDispatcherService;
-  readonly feed: ConversationFeed;
-  readonly events: ConversationEvent[];
+  readonly handle: IAgentScopeHandle;
   readonly warn: ReturnType<typeof vi.fn>;
+  readonly loop: { snapshot(): { readonly state: 'idle' | 'running'; readonly activeTurnId?: number } };
+  readonly calls: Map<string, RunningCallStub>;
   failNextReplay(): void;
   holdNextReplay(): { readonly reached: Promise<void>; readonly release: () => void };
   rewind(length: number): void;
 }
 
+interface FeedHarness extends AgentHarness {
+  readonly feed: ConversationFeed;
+  readonly events: ConversationEvent[];
+}
+
 function feedHarness(records: readonly WireRecord[], blobs: IAgentBlobService = passThroughBlobs): FeedHarness {
+  const agent = agentHarness(records, blobs);
+  const feed = new ConversationFeed(agent.handle);
+  const events: ConversationEvent[] = [];
+  feed.subscribe((event) => events.push(event));
+  return { ...agent, feed, events };
+}
+
+function agentHarness(records: readonly WireRecord[], blobs: IAgentBlobService = passThroughBlobs, agentId = 'main'): AgentHarness {
   const log = { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() };
   const logger = log as unknown as ILogService;
   const journal = [...records];
@@ -1138,28 +1234,43 @@ function feedHarness(records: readonly WireRecord[], blobs: IAgentBlobService = 
     readRestorableChain: () => [...journal],
     readJournalChain: () => [...journal],
   } as unknown as IWireService;
-  const scope = makeAgentScopeContext({ agentId: 'main', agentScope: 'agents/main' });
+  const scope = makeAgentScopeContext({ agentId, agentScope: `agents/${agentId}` });
   const bus = new EventBusService();
   bus.activateAgent(scope.agentContext);
   const dispatcher = new EventDispatcherService(wire, bus, scope, new AgentStateService(), logger, emptyView(), emptyView());
+  const loopService = { snapshot: () => ({ state: 'idle' as const }), getModel: () => '', getEffectiveThinkingLevel: () => 'off' };
+  const calls: AgentHarness['calls'] = new Map();
   const services = new Map<unknown, unknown>([
+    [IAgentScopeContext, scope],
     [IEventBus, bus],
     [IEventDispatcher, dispatcher],
     [IAgentBlobService, blobs],
-    [IAgentLoopService, { snapshot: () => ({ state: 'idle' }) }],
+    [IAgentLoopService, loopService],
+    [IAgentToolExecutorService, {
+      handlerForCall: (id: string) => {
+        const call = calls.get(id);
+        return call === undefined ? undefined : { snapshot: () => ({ phase: 'execute', taskId: id, fields: call.fields }) };
+      },
+    }],
+    [IAgentTaskOutputService, {
+      readTaskOutputTail: async (id: string, maxBytes: number) => {
+        const output = calls.get(id)?.output;
+        if (output === undefined) return undefined;
+        const offset = Math.max(0, output.byteLength - maxBytes);
+        return { offset, data: output.subarray(offset) };
+      },
+    }],
     [ILogService, logger],
   ]);
-  const handle = { id: 'main', accessor: { get: (id: unknown) => services.get(id) } } as unknown as IAgentScopeHandle;
-  const feed = new ConversationFeed(handle);
-  const events: ConversationEvent[] = [];
-  feed.subscribe((event) => events.push(event));
+  const handle = { id: agentId, accessor: { get: (id: unknown) => services.get(id) } } as unknown as IAgentScopeHandle;
   return {
     bus,
     agentContext: scope.agentContext,
     dispatcher,
-    feed,
-    events,
+    handle,
     warn: log.warn,
+    loop: loopService,
+    calls,
     failNextReplay: () => {
       failReplay = true;
     },
@@ -1189,12 +1300,12 @@ const userPrompt = (id: string, text: string): ContextAppendMessage =>
 
 const loopEvent = (event: LoopRecordedEvent): ContextAppendLoopEvent => new ContextAppendLoopEvent({ agentId: 'main', event });
 
-const emitCore = (h: FeedHarness, event: LoopEmitted): void => {
+const emitCore = (h: AgentHarness, event: LoopEmitted): void => {
   h.bus.publish(new CoreLoopEvent({ agentId: 'main', event }), h.agentContext);
 };
 
 const streamPart = (
-  h: FeedHarness,
+  h: AgentHarness,
   part: StreamedMessagePart,
   options: { turnId?: number; step?: number; block?: number } = {},
 ): void => {
@@ -1208,7 +1319,7 @@ const streamPart = (
 };
 
 const retryAttempt = (
-  h: FeedHarness,
+  h: AgentHarness,
   options: { turnId?: number; step?: number; reason: 'backoff' | 'recovery' },
 ): void => {
   const turnId = options.turnId ?? 0;
@@ -1240,7 +1351,7 @@ const retryAttempt = (
 };
 
 const beginAttempt = (
-  h: FeedHarness,
+  h: AgentHarness,
   options: { turnId?: number; step?: number } = {},
 ): void => {
   const turnId = options.turnId ?? 0;
@@ -1289,11 +1400,12 @@ const frameSummary = (events: readonly FeedEvent[]): unknown[] => {
 const updated = (
   fields: Readonly<Record<string, unknown>>,
   output?: { offset: number; text: string },
+  toolCallId = 'call-1',
 ): ToolUpdated => new ToolUpdated({
   agentId: 'main',
   origin: 'loop',
   turnId: 0,
-  toolCallId: 'call-1',
+  toolCallId,
   taskId: 'task-1',
   status: 'running',
   detached: false,
@@ -1306,11 +1418,16 @@ const flushed = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 async function runningTurn(h: FeedHarness): Promise<void> {
   await h.dispatcher.restore();
   await h.feed.ready;
+  await openTurn(h);
+  h.events.length = 0;
+}
+
+async function openTurn(h: AgentHarness): Promise<void> {
+  vi.spyOn(h.loop, 'snapshot').mockReturnValue({ state: 'running', activeTurnId: 0 });
   await h.dispatcher.dispatch(prompt(0, 'p1'));
   await h.dispatcher.dispatch(userPrompt('p1', 'run it'));
   await h.dispatcher.dispatch(loopEvent({ type: 'step.begin', uuid: 's1', turnId: '0', step: 1 }));
   await flushed();
-  h.events.length = 0;
 }
 
 describe('conversation feed', () => {
@@ -1845,6 +1962,102 @@ describe('conversation feed', () => {
     h.dispatcher.dispose();
   });
 
+  async function runningCall(h: FeedHarness, args: unknown = { command: 'make' }, toolCallId = 'call-1'): Promise<void> {
+    await h.dispatcher.dispatch(loopEvent({ type: 'tool.call', stepUuid: 's1', toolCallId, name: 'Bash', args, turnId: '0', step: 1 }));
+    await flushed();
+    h.events.length = 0;
+  }
+
+  it('does not serialize the output so far or an unchanged field again for every chunk of a running call', async () => {
+    const h = feedHarness([]);
+    await runningTurn(h);
+    const command = 'x'.repeat(256 * 1024);
+    await runningCall(h, { command });
+    const task = { kind: 'process', command };
+    const chunk = 'y'.repeat(1024);
+
+    const stringify = vi.spyOn(JSON, 'stringify');
+    let serialized = 0;
+    try {
+      for (let index = 0; index < 512; index += 1) {
+        await h.dispatcher.dispatch(updated({ task, progress: { percent: Math.floor(index / 256) } }, { offset: index * 1024, text: chunk }));
+      }
+      for (const result of stringify.mock.results) serialized += String(result.value).length;
+    } finally {
+      stringify.mockRestore();
+    }
+
+    expect(serialized).toBeLessThan(1024);
+    expect(h.events.filter((event) => event.type === 'item.updated')).toEqual([
+      expect.objectContaining({ set: { fields: { task, progress: { percent: 0 } } } }),
+      expect.objectContaining({ set: { fields: { task, progress: { percent: 1 } } } }),
+    ]);
+    expect(h.events.filter((event) => event.type === 'item.delta')).toHaveLength(512);
+    h.dispatcher.dispose();
+  });
+
+  it('streams every byte of a noisy call but keeps only the newest part for a page that loads late', async () => {
+    const h = feedHarness([]);
+    await runningTurn(h);
+    await runningCall(h);
+    await runningCall(h, { command: 'date' }, 'call-2');
+    await h.dispatcher.dispatch(updated({}, { offset: 0, text: 'Tuesday\n' }, 'call-2'));
+    const chunk = `漢字 🌏 ${'z'.repeat(4096)}\n`;
+    const size = Buffer.byteLength(chunk);
+    const chunks = 1000;
+    for (let index = 0; index < chunks; index += 1) await h.dispatcher.dispatch(updated({}, { offset: index * size, text: chunk }));
+
+    const page = await h.feed.page(undefined, 20);
+    const [, noisy, short] = page.turns[0]!.items;
+    expect(short).toMatchObject({ item_id: 'call-2', output: 'Tuesday\n' });
+    expect(short).not.toHaveProperty('output_omitted_bytes', expect.anything());
+    const { output, output_omitted_bytes: omitted } = noisy as { output: string; output_omitted_bytes: number };
+    expect(chunk.repeat(chunks).endsWith(output)).toBe(true);
+    expect(omitted + Buffer.byteLength(output)).toBe(size * chunks);
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(1.1 * 1024 * 1024);
+
+    const streamed = h.events.flatMap((event) => (event.type === 'item.delta' && event.item_id === 'call-1' ? [event.delta] : []));
+    expect(streamed.join('')).toBe(chunk.repeat(chunks));
+
+    await h.dispatcher.dispatch(loopEvent({ type: 'tool.result', toolCallId: 'call-1', result: { output: 'built' } }));
+    await flushed();
+    const ended = (await h.feed.page(undefined, 20)).turns[0]?.items[1];
+    expect(ended).toMatchObject({ status: 'ended', output: 'built' });
+    expect(ended).not.toHaveProperty('output_omitted_bytes', expect.anything());
+    h.dispatcher.dispose();
+  });
+
+  it('announces a record with the same work in a long turn as in a short one', async () => {
+    const collectionWrites = async (calls: number): Promise<number> => {
+      const h = feedHarness([
+        prompt(0, 'p1').serialize(),
+        userPrompt('p1', 'run it').serialize(),
+        loopEvent({ type: 'step.begin', uuid: 's1', turnId: '0', step: 1 }).serialize(),
+        ...Array.from({ length: calls }, (_, index) => loopEvent({ type: 'tool.call', stepUuid: 's1', toolCallId: `old-${String(index)}`, name: 'Bash', args: {}, turnId: '0', step: 1 }).serialize()),
+      ]);
+      vi.spyOn(h.loop, 'snapshot').mockReturnValue({ state: 'running', activeTurnId: 0 });
+      await h.dispatcher.restore();
+      await h.feed.ready;
+      const recorded = h.dispatcher.dispatch(loopEvent({ type: 'tool.call', stepUuid: 's1', toolCallId: 'call-1', name: 'Bash', args: {}, turnId: '0', step: 1 }));
+      const mapWrites = vi.spyOn(Map.prototype, 'set');
+      const setWrites = vi.spyOn(Set.prototype, 'add');
+      try {
+        h.feed.flushPending();
+        return mapWrites.mock.calls.length + setWrites.mock.calls.length;
+      } finally {
+        mapWrites.mockRestore();
+        setWrites.mockRestore();
+        await recorded;
+        expect(frameSummary(h.events)).toEqual(['item.started:call-1']);
+        h.dispatcher.dispose();
+      }
+    };
+
+    const short = await collectionWrites(10);
+    expect(short).toBeGreaterThan(0);
+    expect(await collectionWrites(1000)).toBe(short);
+  });
+
   it('keeps a page within 1 MiB by dropping its oldest turns and always keeps the newest turn', async () => {
     const turnRecords = (turnId: number, text: string): WireRecord[] => [
       prompt(turnId, `p${turnId}`).serialize(),
@@ -2280,5 +2493,501 @@ describe('model context for the debug view', () => {
       'ctx_0',
     ]);
     h.dispatcher.dispose();
+  });
+});
+
+describe('a conversation opened while its agent works', () => {
+  type Work = (h: AgentHarness) => void;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_700_000_000_000 });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  interface OpenView {
+    readonly feed: ConversationFeed;
+    turns(): KapTurn[];
+  }
+
+  async function openView(h: AgentHarness, step: LiveStep): Promise<OpenView> {
+    const feed = await new ConversationFeed(h.handle, { step }).ready;
+    const frames: KapFrame[] = [];
+    feed.subscribe((event) => frames.push(event as unknown as KapFrame));
+    frames.unshift({ type: 'turns', ...(await feed.page(undefined, 20)) });
+    return { feed, turns: () => turnsFromFrames(frames) };
+  }
+
+  function seeded(seed: number): (below: number) => number {
+    let state = seed;
+    return (below) => {
+      state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+      return Math.floor((state / 2 ** 32) * below);
+    };
+  }
+
+  function randomRun(below: (limit: number) => number): Work[] {
+    const work: Work[] = [];
+    const words = ['plan ', '漢字 ', '🌏', '\n', 'done. ', '"quoted" '];
+    const text = (): string => Array.from({ length: 1 + below(3) }, () => words[below(words.length)]!).join('');
+    const record = (h: AgentHarness, event: LoopRecordedEvent): void => { void h.dispatcher.dispatch(loopEvent(event)); };
+
+    const stream = (turnId: number, step: number, calls: readonly string[]): string[] => {
+      const blocks = ['', ''];
+      for (const [block, kind] of (['think', 'text'] as const).entries()) {
+        for (let chunk = below(4); chunk > 0; chunk -= 1) {
+          const delta = text();
+          blocks[block] += delta;
+          work.push((h) => { streamPart(h, kind === 'think' ? { type: 'think', think: delta } : { type: 'text', text: delta }, { turnId, step, block }); });
+        }
+      }
+      for (const id of calls) {
+        work.push((h) => { streamPart(h, { type: 'function', id, name: 'Bash', arguments: '{"command":' }, { turnId, step }); });
+        work.push((h) => { streamPart(h, { type: 'tool_call_part', toolCallId: id, argumentsPart: '"ls"}' }, { turnId, step }); });
+      }
+      return blocks;
+    };
+
+    const runCall = (turnId: number, step: number, id: string): void => {
+      if (below(3) === 0) {
+        work.push((h) => {
+          void h.dispatcher.dispatch(new InteractionRequestEvent({ agentId: 'main', id: `i-${id}`, kind: 'approval', toolCallId: id, request: { toolCallId: id, toolName: 'Bash', action: 'run', display: { kind: 'command', command: 'ls' }, turnId } }));
+        });
+        work.push((h) => { void h.dispatcher.dispatch(new InteractionResolvedEvent({ agentId: 'main', id: `i-${id}`, response: { decision: 'approved' } })); });
+      }
+      work.push((h) => {
+        emitCore(h, { type: 'tool.started', turnId, step, toolCall: { type: 'function', id, name: 'Bash', arguments: '{"command":"ls"}' } });
+        record(h, { type: 'tool.call', stepUuid: `s${turnId}-${step}`, toolCallId: id, name: 'Bash', args: { command: 'ls' }, turnId: String(turnId), step });
+      });
+      work.push((h) => {
+        h.calls.set(id, { fields: {}, output: Buffer.alloc(0) });
+        void h.dispatcher.dispatch(updated({}, undefined, id));
+      });
+      let reported = 0;
+      let printed = 0;
+      for (let chunk = below(4); chunk > 0; chunk -= 1) {
+        const line = text();
+        const [from, to] = [printed, printed += Buffer.byteLength(line)];
+        work.push((h) => {
+          const call = h.calls.get(id)!;
+          call.output = Buffer.concat([call.output, Buffer.from(line)]);
+        });
+        if (below(3) === 0 && chunk > 1) continue;
+        const since = reported;
+        reported = to;
+        const fields = { progress: { bytes: from } };
+        work.push((h) => {
+          const call = h.calls.get(id)!;
+          call.fields = fields;
+          void h.dispatcher.dispatch(updated(fields, { offset: since, text: call.output.toString('utf8', since, to) }, id));
+        });
+      }
+    };
+
+    for (let turnId = 0; turnId < 2; turnId += 1) {
+      work.push((h) => {
+        vi.spyOn(h.loop, 'snapshot').mockReturnValue({ state: 'running', activeTurnId: turnId });
+        void h.dispatcher.dispatch(prompt(turnId, `p${turnId}`));
+        void h.dispatcher.dispatch(userPrompt(`p${turnId}`, `question ${turnId}`));
+      });
+      for (let step = 1; step <= 1 + below(3); step += 1) {
+        const stepId = `s${turnId}-${step}`;
+        const calls = Array.from({ length: below(3) }, (_, index) => `call-${stepId}-${index}`);
+        work.push((h) => { emitCore(h, { type: 'step.started', turnId, step, stepId }); });
+        work.push((h) => { record(h, { type: 'step.begin', uuid: stepId, turnId: String(turnId), step }); });
+        if (below(3) === 0) {
+          stream(turnId, step, calls);
+          work.push((h) => { retryAttempt(h, { turnId, step, reason: below(2) === 0 ? 'recovery' : 'backoff' }); });
+          work.push((h) => { beginAttempt(h, { turnId, step }); });
+        }
+        const [thought, answer] = stream(turnId, step, calls);
+        work.push((h) => {
+          emitCore(h, { type: 'message.appended', turnId, step, source: 'llm', message: { role: 'assistant', content: [], toolCalls: [] } });
+          for (const [block, part] of [{ type: 'think', think: thought! } as const, { type: 'text', text: answer! } as const].entries()) {
+            const empty = (part.type === 'think' ? part.think : part.text).length === 0;
+            if (!empty) record(h, { type: 'content.part', turnId: String(turnId), step, stepUuid: stepId, block, part });
+          }
+        });
+        for (const id of calls) runCall(turnId, step, id);
+        for (const id of calls) {
+          work.push((h) => {
+            emitCore(h, { type: 'tool.ended', turnId, step, toolCallId: id, detached: false, outcome: { type: 'succeeded', output: 'ok' } });
+            record(h, { type: 'tool.result', toolCallId: id, result: { output: 'ok' } });
+            h.calls.delete(id);
+          });
+        }
+        work.push((h) => {
+          emitCore(h, { type: 'step.ended', turnId, step, outcome: { type: 'continue' } });
+          record(h, { type: 'step.end', uuid: stepId, turnId: String(turnId), step, finishReason: 'end_turn' });
+        });
+      }
+      work.push((h) => {
+        void h.dispatcher.dispatch(new TurnEnded({ agentId: 'main', turnId, reason: 'completed' }));
+        emitCore(h, { type: 'turn.ended', promptIds: [], turnId, outcome: { type: 'done' } });
+        vi.spyOn(h.loop, 'snapshot').mockReturnValue({ state: 'idle' });
+      });
+    }
+    return work;
+  }
+
+  async function viewsOf(work: readonly Work[], openAt: number): Promise<KapTurn[][]> {
+    vi.setSystemTime(1_700_000_000_000);
+    const h = agentHarness([]);
+    await h.dispatcher.restore();
+    const step = new LiveStep(h.bus);
+    const views: KapTurn[][] = [];
+    let view: OpenView | undefined;
+    for (const [index, act] of [...work, () => {}].entries()) {
+      if (index === openAt) view = await openView(h, step);
+      if (view !== undefined) views.push(view.turns());
+      vi.advanceTimersByTime(1_000);
+      act(h);
+      await h.dispatcher.flush();
+    }
+    expect(view!.turns()).toEqual(turnsFromFrames([{ type: 'turns', ...(await view!.feed.page(undefined, 20)) }]));
+    views.push(view!.turns());
+    view!.feed.dispose();
+    step.dispose();
+    h.dispatcher.dispose();
+    return views;
+  }
+
+  it.each([1, 2, 3, 4, 5, 6])('shows the same as one opened from the start, whenever it is opened (run %i)', async (seed) => {
+    const make = (): Work[] => randomRun(seeded(seed));
+    const fromStart = await viewsOf(make(), 0);
+    const length = make().length;
+    expect(length).toBeGreaterThan(20);
+
+    for (let openAt = 1; openAt <= length; openAt += 1) {
+      const late = await viewsOf(make(), openAt);
+      const expected = fromStart.slice(openAt);
+      expect(late).toHaveLength(expected.length);
+      late.forEach((view, index) => {
+        const early = expected[index]!.map(withoutStreamedInput);
+        expect(withoutUnreported(view.map(withoutStreamedInput), early), `opened at ${openAt}, ${index} events later`).toEqual(early);
+      });
+    }
+  });
+
+  function withoutStreamedInput(turn: KapTurn): KapTurn {
+    return {
+      ...turn,
+      items: turn.items.map((item) => (item['stage'] === 'input' ? item : { ...item, input_text: undefined })),
+    };
+  }
+
+  function withoutUnreported(late: readonly KapTurn[], early: readonly KapTurn[]): KapTurn[] {
+    return late.map((turn, turnIndex) => ({
+      ...turn,
+      items: turn.items.map((item, index) => {
+        const reported = early[turnIndex]?.items[index]?.['output'] as string | undefined;
+        const output = item['output'];
+        if (item['status'] !== 'running' || typeof output !== 'string' || output === reported) return item;
+        expect(output.startsWith(reported ?? '')).toBe(true);
+        return { ...item, output: reported };
+      }),
+    }));
+  }
+
+  class ReadBySteps {
+    readonly OPEN = 1;
+    readonly readyState = 1;
+    readonly frames: KapFrame[] = [];
+    bufferedAmount = 0;
+
+    on(): void {}
+
+    close(): void {}
+
+    send(text: string): void {
+      this.frames.push(JSON.parse(text) as KapFrame);
+      this.bufferedAmount += Buffer.byteLength(text);
+    }
+
+    read(bytes = this.bufferedAmount): void {
+      this.bufferedAmount -= Math.min(bytes, this.bufferedAmount);
+    }
+  }
+
+  async function connect(h: AgentHarness, feed: ConversationFeed, socket: ReadBySteps): Promise<SessionEventBroadcaster> {
+    const never = () => ({ dispose: () => {} });
+    const agents = { list: () => [h.agentContext], handleOf: () => h.handle, create: async () => h.agentContext, onDidCreate: never, onWillClose: never, onDidClose: never };
+    const session = { id: 's1', accessor: { get: (id: unknown) => (id === IAgentLifecycleService ? agents : undefined) } };
+    const services = new Map<unknown, unknown>([
+      [ISessionManager, { list: () => [], get: () => session, resume: async () => session }],
+      [IEventService, { subscribe: never }],
+    ]);
+    const broadcaster = new SessionEventBroadcaster({
+      core: { accessor: { get: (id: unknown) => services.get(id) } } as unknown as Scope,
+      conversations: { feed: async () => feed, onDidCreateFeed: never } as unknown as ConversationService,
+    });
+    const connection = new WsConnectionV1({
+      socket: socket as unknown as WebSocket,
+      broadcaster,
+      taskSource: async () => ({ kind: 'session_not_found' }),
+      connectionRegistry: new ConnectionRegistry(),
+      remoteAddress: null,
+      userAgent: null,
+      highWaterMarkBytes: 200,
+      queueLimitBytes: 800,
+    });
+    await broadcaster.subscribe('s1', connection, ['main']);
+    return broadcaster;
+  }
+
+  it.each([1, 2, 3, 4, 5, 6])('ends up the same for a client that reads slowly, whenever it falls behind (run %i)', async (seed) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: 1_700_000_000_000 });
+    const below = seeded(seed + 100);
+    const h = agentHarness([]);
+    await h.dispatcher.restore();
+    const feed = await new ConversationFeed(h.handle).ready;
+    const socket = new ReadBySteps();
+    const broadcaster = await connect(h, feed, socket);
+    const received = (type: string): KapFrame[] => socket.frames.filter((frame) => frame.type === type);
+    const readEverything = async (): Promise<void> => {
+      for (let round = 0; round < 10; round += 1) {
+        socket.read();
+        await vi.advanceTimersByTimeAsync(20);
+      }
+      const shown = turnsFromFrames(socket.frames.filter(isConversationFrame));
+      const now = turnsFromFrames([{ type: 'turns', ...(await feed.page(undefined, 20)) }]);
+      expect(shown.map(withoutStreamedInput)).toEqual(now.map(withoutStreamedInput));
+    };
+
+    const warnings: string[] = [];
+    for (const [index, act] of randomRun(seeded(seed)).entries()) {
+      act(h);
+      if (below(6) === 0) {
+        warnings.push(`warning ${index}`);
+        void h.dispatcher.dispatch(new WarningIssued({ agentId: 'main', message: `warning ${index}` }));
+      }
+      if (below(3) === 0) socket.read(below(1_000));
+      await vi.advanceTimersByTimeAsync(20);
+      if (below(12) === 0) await readEverything();
+    }
+    await readEverything();
+    expect(received('notice').map((frame) => frame['title'])).toEqual(warnings);
+    expect(received('turns').length).toBeGreaterThan(1);
+    await broadcaster.close();
+    feed.dispose();
+    h.dispatcher.dispose();
+  });
+
+  it('keeps no conversation and no output of an agent nobody opened, and finds both when someone does', async () => {
+    const h = agentHarness([]);
+    await h.dispatcher.restore();
+    const subscribe = vi.spyOn(h.bus, 'subscribe');
+    const attach = vi.spyOn(h.dispatcher, 'attach');
+    const step = new LiveStep(h.bus);
+    await openTurn(h);
+    await h.dispatcher.dispatch(loopEvent({ type: 'tool.call', stepUuid: 's1', toolCallId: 'call-1', name: 'Bash', args: { command: 'make' }, turnId: '0', step: 1 }));
+    const chunk = `漢字 ${'z'.repeat(4096)}\n`;
+    const chunks = 600;
+    const printed = Buffer.from(chunk.repeat(chunks));
+    const task = { kind: 'process', command: 'make' };
+    h.calls.set('call-1', { fields: { task, note: 'only for the result' }, output: printed });
+    const size = Buffer.byteLength(chunk);
+    for (let index = 0; index < chunks - 1; index += 1) await h.dispatcher.dispatch(updated({ task }, { offset: index * size, text: chunk }));
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(attach).not.toHaveBeenCalled();
+
+    const view = await openView(h, step);
+    const shown = () => view.turns()[0]!.items[1] as unknown as { fields: unknown; output: string; output_omitted_bytes: number };
+    expect(shown().fields).toEqual({ task });
+    expect(printed.toString().endsWith(shown().output)).toBe(true);
+    expect(shown().output_omitted_bytes + Buffer.byteLength(shown().output)).toBe(printed.byteLength);
+
+    await h.dispatcher.dispatch(updated({ task }, { offset: (chunks - 1) * size, text: `${chunk}new 🌏` }));
+    expect(printed.toString().endsWith(shown().output.slice(0, -'new 🌏'.length))).toBe(true);
+    expect(shown().output.endsWith('\nnew 🌏')).toBe(true);
+    expect(shown().output_omitted_bytes + Buffer.byteLength(shown().output)).toBe(printed.byteLength + Buffer.byteLength('new 🌏'));
+    view.feed.dispose();
+    h.dispatcher.dispose();
+  });
+
+  it('shows why a request waits when it is opened between two attempts', async () => {
+    const h = agentHarness([]);
+    await h.dispatcher.restore();
+    const step = new LiveStep(h.bus);
+    await openTurn(h);
+    streamPart(h, { type: 'text', text: 'lost with the attempt' }, { block: 0 });
+    retryAttempt(h, { reason: 'backoff' });
+
+    const view = await openView(h, step);
+    expect(view.turns()[0]).toMatchObject({ retry: { attempt: 1, next_attempt: 2, error: { status_code: 429 } }, items: [{ item_id: 'p1' }] });
+    beginAttempt(h);
+    streamPart(h, { type: 'text', text: 'second try' }, { block: 0 });
+    await flushed();
+    expect(view.turns()[0]).toMatchObject({ items: [{ item_id: 'p1' }, { item_id: 's1:0', text: 'second try' }] });
+    expect(view.turns()[0]).not.toHaveProperty('retry');
+    view.feed.dispose();
+    h.dispatcher.dispose();
+  });
+
+  it('opens with what a running call prints from now on when its earlier output cannot be read', async () => {
+    const h = agentHarness([]);
+    await h.dispatcher.restore();
+    await openTurn(h);
+    await h.dispatcher.dispatch(loopEvent({ type: 'tool.call', stepUuid: 's1', toolCallId: 'call-1', name: 'Bash', args: { command: 'make' }, turnId: '0', step: 1 }));
+    h.calls.set('call-1', { fields: {}, output: undefined as unknown as Buffer });
+
+    const view = await openView(h, new LiveStep(h.bus));
+    await h.dispatcher.dispatch(updated({}, { offset: 100, text: 'later\n' }));
+    await h.dispatcher.dispatch(updated({}, { offset: 106, text: 'and later\n' }));
+    expect(view.turns()[0]!.items[1]).toMatchObject({ output: 'later\nand later\n', output_omitted_bytes: 100 });
+    view.feed.dispose();
+    h.dispatcher.dispose();
+  });
+});
+
+describe('conversations of a session', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  interface SessionAgent extends AgentHarness {
+    attached(): number;
+  }
+
+  function sessionAgent(agentId: string): SessionAgent {
+    const h = agentHarness([], passThroughBlobs, agentId);
+    let attached = 0;
+    const attach = h.dispatcher.attach.bind(h.dispatcher);
+    vi.spyOn(h.dispatcher, 'attach').mockImplementation((participant) => {
+      const attachment = attach(participant);
+      attached += 1;
+      return {
+        dispose: () => {
+          attached -= 1;
+          attachment.dispose();
+        },
+      };
+    });
+    return { ...h, attached: () => attached };
+  }
+
+  async function openSession(...ids: readonly string[]) {
+    const agents = new Map(ids.map((id) => [id, sessionAgent(id)]));
+    for (const agent of agents.values()) await agent.dispatcher.restore();
+    const created = new Set<(event: { handle: IAgentScopeHandle }) => void>();
+    const closed = new Set<(agent: AgentContext) => void>();
+    const lifecycle = {
+      list: () => [...agents.values()].map((agent) => agent.agentContext),
+      handleOf: (id: string) => agents.get(id)?.handle,
+      onDidCreateScope: (listener: (event: { handle: IAgentScopeHandle }) => void) => {
+        created.add(listener);
+        return { dispose: () => { created.delete(listener); } };
+      },
+      onDidClose: (listener: (agent: AgentContext) => void) => {
+        closed.add(listener);
+        return { dispose: () => { closed.delete(listener); } };
+      },
+      create: ({ agentId }: { agentId: string }) => create(agentId),
+    };
+    const create = async (id: string): Promise<SessionAgent> => {
+      const agent = sessionAgent(id);
+      agents.set(id, agent);
+      for (const listener of [...created]) listener({ handle: agent.handle });
+      await agent.dispatcher.restore();
+      return agent;
+    };
+    const metadata = { read: async () => ({ agents: Object.fromEntries(ids.map((id) => [id, {}])) }) };
+    const services = new Map<unknown, unknown>([[IAgentLifecycleService, lifecycle], [ISessionMetadata, metadata], [ISessionStateService, { has: () => false }]]);
+    const session = { id: 's1', accessor: { get: (id: unknown) => services.get(id) } };
+    const manager = { list: () => [session], get: () => session, resume: async () => session };
+    const core = { accessor: { get: (id: unknown) => (id === ISessionManager ? manager : undefined) } } as unknown as Scope;
+    const service = new ConversationService(core);
+    return {
+      agents,
+      service,
+      close(id: string): void {
+        const agent = agents.get(id)!;
+        agents.delete(id);
+        for (const listener of [...closed]) listener(agent.agentContext);
+      },
+      create,
+    };
+  }
+
+  const longAfter = (): void => { vi.advanceTimersByTime(10 * 60_000); };
+
+  it('follows the main agent all the time and any other agent only while someone uses its conversation', async () => {
+    const { agents, service } = await openSession('main', 'agent-1', 'agent-2');
+    const attached = (): number[] => [...agents.values()].map((agent) => agent.attached());
+    expect(attached()).toEqual([1, 0, 0]);
+
+    const read = await service.feed('s1', 'agent-1');
+    expect(await service.feed('s1', 'agent-1')).toBe(read);
+    expect(attached()).toEqual([1, 1, 0]);
+    longAfter();
+    expect(attached()).toEqual([1, 0, 0]);
+
+    const watched = await service.feed('s1', 'agent-1');
+    const [first, second] = [watched.subscribe(() => {}), watched.subscribe(() => {})];
+    longAfter();
+    first.dispose();
+    longAfter();
+    expect(attached()).toEqual([1, 1, 0]);
+    second.dispose();
+    expect(attached()).toEqual([1, 1, 0]);
+    longAfter();
+    expect(attached()).toEqual([1, 0, 0]);
+    service.dispose();
+    expect(attached()).toEqual([0, 0, 0]);
+  });
+
+  it('tells its listeners about an agent that appears or comes back, before anyone opened it', async () => {
+    const { service, create, close } = await openSession('main');
+    const announced: string[] = [];
+    service.onDidCreateFeed(({ agentId }) => announced.push(agentId));
+
+    const first = await create('agent-1');
+    expect(announced).toEqual(['agent-1']);
+    expect(first.attached()).toBe(0);
+    await service.feed('s1', 'agent-1');
+    expect(first.attached()).toBe(1);
+
+    close('agent-1');
+    expect(first.attached()).toBe(0);
+    announced.length = 0;
+    const second = await create('agent-1');
+    expect(announced).toEqual(['agent-1']);
+    await service.feed('s1', 'agent-1');
+    expect([first.attached(), second.attached()]).toEqual([0, 1]);
+    service.dispose();
+  });
+
+  it('opens the conversation of an agent that is unloaded while it opens', async () => {
+    const { agents, service, close } = await openSession('main', 'agent-1');
+    const unloaded = agents.get('agent-1')!;
+    vi.spyOn(unloaded.dispatcher, 'attach').mockImplementation(() => {
+      queueMicrotask(() => { close('agent-1'); });
+      return { dispose: () => {} };
+    });
+
+    const feed = await service.feed('s1', 'agent-1');
+    expect(agents.get('agent-1')).not.toBe(unloaded);
+    expect(agents.get('agent-1')!.attached()).toBe(1);
+    expect(feed.turns()).toEqual([]);
+    service.dispose();
+  });
+
+  it.each([
+    ['stays', [], 'journal is broken'],
+    ['closes with its session', ['main', 'agent-1'], 'agent agent-1 closed before its conversation was restored'],
+  ])('reports a conversation that cannot be restored when its agent %s', async (_what, closing, message) => {
+    const { agents, service, close } = await openSession('main', 'agent-1');
+    vi.spyOn(agents.get('agent-1')!.dispatcher, 'attach').mockImplementation(() => {
+      if (closing.length === 0) throw new Error('journal is broken');
+      queueMicrotask(() => { for (const id of closing) close(id); });
+      return { dispose: () => {} };
+    });
+    await expect(service.feed('s1', 'agent-1')).rejects.toThrow(message);
+    expect([...agents.keys()]).toEqual(closing.length === 0 ? ['main', 'agent-1'] : []);
+    service.dispose();
   });
 });

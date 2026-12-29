@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { PassThrough, Readable, type Writable } from 'node:stream';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -936,8 +937,24 @@ describe('BashTool', () => {
 
     const result = await executeTool(tool, context({ command: 'yes', timeout: 60 }));
 
-    expect(result.output).toBe('x'.repeat(10_000_000));
+    expect(await result.spill?.readWhole?.()).toBe('x'.repeat(10_000_000));
     expect(result.spill?.totalChars).toBe(10 * 1024 * 1024 + 1);
+  });
+
+  it.each([true, false])('passes only the ends of a long output on once its log has the rest (log can be written: %s)', async (outputPersistenceAvailable) => {
+    const line = `${'漢'.repeat(99)}\n`;
+    const stdout = Readable.from([...Array.from({ length: 80 }, () => line.repeat(100)), 'the end\n']);
+    const proc = { ...processWithOutput(), stdout, wait: async () => { await once(stdout, 'end'); return 0; } };
+    const { runner } = createTestRunner(proc);
+    const tool = bashTool(runner, createTestEnv(), createTestCtx(), createTaskChannel({ outputPersistenceAvailable }).service);
+
+    const result = await executeTool(tool, context({ command: 'build', timeout: 60 }));
+
+    const printed = `${line.repeat(8_000)}the end\n`;
+    const output = result.output as string;
+    expect(output.length).toBeLessThan(55_000);
+    expect([printed.startsWith(output.slice(0, 50_000)), output.endsWith('\nthe end\n')]).toEqual([true, true]);
+    expect(await result.spill?.readWhole?.()).toBe(printed);
   });
 
   it('ends a command that streams more than 16 MiB with the output-limit message', async () => {
@@ -985,9 +1002,8 @@ describe('BashTool', () => {
     const result = await executeTool(tool, context({ command: 'fail-and-flood', timeout: 60 }));
 
     expect(result).toMatchObject({ isError: true });
-    expect(typeof result.output).toBe('string');
-    const output = result.output as string;
-    expect(output.startsWith('E'.repeat(10_000_000))).toBe(true);
+    const output = await result.spill?.readWhole?.();
+    expect(output?.startsWith('E'.repeat(10_000_000))).toBe(true);
     expect(output).toContain('Command failed with exit code: 1.');
     expect(result.spill?.totalChars).toBe(10 * 1024 * 1024 + 1);
   });
@@ -1000,9 +1016,8 @@ describe('BashTool', () => {
 
     const result = await executeTool(tool, context({ command: 'flood', timeout: 60 }));
 
-    expect(result.output).toBe(fullOutput);
     const spill = result.spill;
-    expect(spill).toBeDefined();
+    expect(await spill?.readWhole?.()).toBe(fullOutput);
     const taskId = /\/tasks\/(bash-[0-9a-z]{8})\/output\.log$/.exec(
       spill!.outputPath!,
     )?.[1];
@@ -1022,8 +1037,9 @@ describe('BashTool', () => {
 
     const result = await executeTool(tool, context({ command: 'flood', timeout: 60 }));
 
-    expect(result.output).toBe(fullOutput);
-    expect(result.spill).toEqual({ suffix: 'Command executed successfully.' });
+    expect(await result.spill?.readWhole?.()).toBe(fullOutput);
+    expect(result.spill).toMatchObject({ suffix: 'Command executed successfully.' });
+    expect(result.spill).not.toHaveProperty('outputPath');
     expect(persisted.size).toBe(0);
   });
 

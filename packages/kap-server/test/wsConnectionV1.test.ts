@@ -63,6 +63,8 @@ function makeBroadcaster(overrides: Record<string, unknown> = {}): SessionEventB
     addGlobalTarget: () => {},
     removeGlobalTarget: () => {},
     sendPendingInteractions: () => {},
+    pauseConversation: () => {},
+    resumeConversation: async () => {},
     ...overrides,
   } as unknown as SessionEventBroadcaster;
 }
@@ -515,6 +517,183 @@ describe('WsConnectionV1 outbound buffer', () => {
     conn.send(frame('item.delta', 's1', 1));
     await vi.advanceTimersByTimeAsync(16);
     expect(socket.sent).toHaveLength(0);
+  });
+});
+
+describe('WsConnectionV1 with a client that reads slowly', () => {
+  const MARK = 1_000;
+  const LIMIT = 10_000;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function piece(agentId: string, text: string): BroadcastFrame {
+    return { type: 'item.delta', session_id: 's1', agent_id: agentId, event_created_at: '2026-01-01T00:00:00.000Z', turn_id: 't1', item_id: 'i1', field: 'text', delta: text };
+  }
+
+  function page(agentId: string): BroadcastFrame {
+    return { type: 'turns', session_id: 's1', agent_id: agentId, event_created_at: '2026-01-01T00:00:00.000Z', turns: [], has_more: false };
+  }
+
+  function pausingBroadcaster(resume: (target: WsConnectionV1, agentId: string) => void = (target, agentId) => { target.send(page(agentId)); }) {
+    const paused: string[] = [];
+    const broadcaster = makeBroadcaster({
+      pauseConversation: (_sessionId: string, _target: unknown, agentId: string) => { paused.push(agentId); },
+      resumeConversation: async (_sessionId: string, target: WsConnectionV1, agentId: string) => {
+        await Promise.resolve();
+        resume(target, agentId);
+      },
+    });
+    return { broadcaster, paused };
+  }
+
+  const summary = (socket: FakeSocket): string[] =>
+    (socket.frames() as { type: string; agent_id: string; title?: string }[]).map((sent) => sent.title ?? `${sent.type} ${sent.agent_id}`);
+
+  it('holds back what the client has not read instead of piling it up, and starts the conversation over once it reads again', async () => {
+    const socket = new FakeSocket();
+    const { broadcaster, paused } = pausingBroadcaster();
+    const conn = makeConn(socket, { broadcaster, highWaterMarkBytes: MARK, queueLimitBytes: LIMIT, heartbeatIntervalMs: 60_000 });
+
+    socket.bufferedAmount = MARK + 1;
+    for (let index = 0; index < 200; index += 1) {
+      for (let part = 0; part < 100; part += 1) conn.send(piece('main', 'x'.repeat(100)));
+      if (index % 100 === 0) conn.send(frame('notice', 's1', index));
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(socket.sent).toEqual([]);
+    expect(new Set(paused)).toEqual(new Set(['main']));
+
+    socket.bufferedAmount = MARK;
+    await vi.advanceTimersByTimeAsync(5);
+    conn.send(piece('main', 'and on'));
+    await vi.advanceTimersByTimeAsync(16);
+    expect(summary(socket)).toEqual(['frame-0', 'frame-100', 'turns main', 'item.delta main']);
+    conn.close();
+  });
+
+  it('sends what a client that catches up in time has missed without starting over', async () => {
+    const socket = new FakeSocket();
+    const { broadcaster, paused } = pausingBroadcaster();
+    const conn = makeConn(socket, { broadcaster, highWaterMarkBytes: MARK, queueLimitBytes: LIMIT });
+
+    socket.bufferedAmount = MARK + 1;
+    for (let part = 0; part < 90; part += 1) conn.send(piece('main', 'x'.repeat(100)));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(socket.sent).toEqual([]);
+
+    socket.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(5);
+    expect(socket.frames()).toEqual([piece('main', 'x'.repeat(9_000))]);
+    expect(paused).toEqual([]);
+    conn.close();
+  });
+
+  it('starts conversations over one at a time, as fast as the client reads them', async () => {
+    const socket = new FakeSocket();
+    const { broadcaster } = pausingBroadcaster((target, agentId) => {
+      target.send(frame('notice', 's1', agentId === 'a' ? 1 : 2));
+      socket.bufferedAmount = MARK + 1;
+      target.send(page(agentId));
+    });
+    const conn = makeConn(socket, { broadcaster, highWaterMarkBytes: MARK, queueLimitBytes: LIMIT, flushIntervalMs: 1_000 });
+
+    socket.bufferedAmount = MARK + 1;
+    for (const agentId of ['a', 'b']) conn.send(piece(agentId, 'x'.repeat(LIMIT)));
+    await vi.advanceTimersByTimeAsync(5);
+    expect(socket.sent).toEqual([]);
+
+    socket.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(5);
+    expect(summary(socket)).toEqual(['frame-1', 'turns a']);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(summary(socket)).toEqual(['frame-1', 'turns a']);
+
+    socket.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(5);
+    expect(summary(socket)).toEqual(['frame-1', 'turns a', 'frame-2', 'turns b']);
+    conn.close();
+  });
+
+  it('does not load the next conversation while one still loads', async () => {
+    const socket = new FakeSocket();
+    const loading: string[] = [];
+    let loaded = (): void => {};
+    const broadcaster = makeBroadcaster({
+      resumeConversation: (_sessionId: string, target: WsConnectionV1, agentId: string) => {
+        loading.push(agentId);
+        return new Promise<void>((resolve) => {
+          loaded = () => { target.send(page(agentId)); resolve(); };
+        });
+      },
+    });
+    const conn = makeConn(socket, { broadcaster, highWaterMarkBytes: MARK, queueLimitBytes: LIMIT });
+
+    socket.bufferedAmount = MARK + 1;
+    for (const agentId of ['a', 'b']) conn.send(piece(agentId, 'x'.repeat(LIMIT)));
+    await vi.advanceTimersByTimeAsync(5);
+    socket.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(5);
+    conn.send(frame('notice', 's1', 1), 'immediate');
+    expect(loading).toEqual(['a']);
+
+    loaded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(loading).toEqual(['a', 'b']);
+    loaded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(summary(socket)).toEqual(['frame-1', 'turns a', 'turns b']);
+    conn.close();
+  });
+
+  it('takes up the next conversation when one can no longer be resumed', async () => {
+    const socket = new FakeSocket();
+    const { broadcaster } = pausingBroadcaster((target, agentId) => {
+      if (agentId === 'gone') throw new Error('session closed');
+      target.send(page(agentId));
+    });
+    const conn = makeConn(socket, { broadcaster, highWaterMarkBytes: MARK, queueLimitBytes: LIMIT });
+
+    socket.bufferedAmount = MARK + 1;
+    for (const agentId of ['gone', 'main']) conn.send(piece(agentId, 'x'.repeat(LIMIT)));
+    await vi.advanceTimersByTimeAsync(5);
+    socket.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(5);
+    expect(summary(socket)).toEqual(['turns main']);
+    conn.close();
+  });
+
+  it('pings the client past everything that waits for it', async () => {
+    const socket = new FakeSocket();
+    const conn = makeConn(socket, { highWaterMarkBytes: MARK, heartbeatIntervalMs: 1_000 });
+
+    socket.bufferedAmount = MARK + 1;
+    conn.send(frame('notice', 's1', 1), 'immediate');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(socket.frames()).toEqual([{ type: 'ping' }]);
+    socket.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(5);
+    expect(socket.frames().slice(1)).toEqual([frame('notice', 's1', 1)]);
+    conn.close();
+  });
+
+  it('gives up on a client that leaves more unread than may wait when none of it may be dropped', async () => {
+    const socket = new FakeSocket();
+    const conn = makeConn(socket, { highWaterMarkBytes: MARK, queueLimitBytes: LIMIT, closeLimitBytes: 2 * LIMIT });
+    const notice = (index: number): BroadcastFrame => ({ ...frame('notice', 's1', index), title: 'x'.repeat(LIMIT / 2) }) as BroadcastFrame;
+
+    socket.bufferedAmount = MARK + 1;
+    for (let index = 0; index < 3; index += 1) conn.send(notice(index));
+    await vi.advanceTimersByTimeAsync(5);
+    expect(socket.closeCalls).toEqual([]);
+
+    conn.send(notice(3));
+    expect(socket.closeCalls).toEqual([{ code: 1013, reason: 'client reads too slowly' }]);
+    expect(socket.sent).toEqual([]);
   });
 });
 

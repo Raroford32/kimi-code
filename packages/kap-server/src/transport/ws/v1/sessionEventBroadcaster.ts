@@ -75,7 +75,7 @@ import { toConfigResponse } from '../../../routes/config';
 import { CLOSED_SESSION_FACTS, resolveSessionFacts, toWireSession, type SessionFacts, type SessionWireFields } from '../../../routes/sessions';
 import type { SessionWorktreeService } from '../../../services/worktrees/sessionWorktreeService';
 import { toWireWorkspace } from '../../../routes/workspaces';
-import type { ConversationFeed, FeedEvent } from '../../../services/conversation/conversationFeed';
+import { PAGE_BYTES, type ConversationFeed, type FeedEvent } from '../../../services/conversation/conversationFeed';
 import type { ModelContextMessage } from '../../../services/conversation/modelContext';
 import type {
   ConversationFeedCreated,
@@ -84,6 +84,7 @@ import type {
 import { workspaceRootOf } from '../../../services/workspaceVisibility';
 import { mapError } from '../../errors';
 import { ensureMainAgent, MAIN_AGENT_ID } from '../../mainAgent';
+import { isRestoredByPage, PendingEvents } from './conversationFrames';
 import { SessionAgentFeed } from './sessionAgentFeed';
 import { SessionTaskFeed } from './sessionTaskFeed';
 import { toTaskMessage } from './taskState';
@@ -127,13 +128,16 @@ interface AgentSubscription {
   generation: number;
   debugContext: boolean;
   conversation?: ConversationAttachment;
+  paused?: true;
+  outdated?: true;
+  ended?: true;
 }
 
 interface ConversationAttachment {
   readonly feed: ConversationFeed;
   readonly listener: IDisposable;
   readonly debugContext: boolean;
-  pending?: FeedEvent[];
+  pending?: PendingEvents;
 }
 
 export interface SessionSubscribeOptions {
@@ -150,8 +154,17 @@ const CONVERSATION_PAGE_TURNS = 10;
 function disposeSessionState(state: SessionState): void {
   for (const d of state.lifecycleDisposables) d.dispose();
   state.lifecycleDisposables.length = 0;
+}
+
+function awaitsPage(subscription: AgentSubscription): boolean {
+  return subscription.paused === true || subscription.conversation?.pending !== undefined;
+}
+
+function releaseConversations(state: SessionState, unless: (subscription: AgentSubscription) => boolean = () => false): void {
   for (const agents of state.targets.values()) {
-    for (const subscription of agents.values()) releaseConversation(subscription);
+    for (const subscription of agents.values()) {
+      if (!unless(subscription)) releaseConversation(subscription);
+    }
   }
 }
 
@@ -293,13 +306,15 @@ export class SessionEventBroadcaster {
     const debugContext = options.debugContext === true;
     for (const agentId of agentIds) {
       const existing = agents.get(agentId);
-      if (existing !== undefined) {
+      if (existing !== undefined && existing.ended !== true) {
         if (existing.debugContext !== debugContext) {
           releaseConversation(existing);
           existing.debugContext = debugContext;
         }
         continue;
       }
+      if (existing !== undefined) releaseConversation(existing);
+      state.agents?.settle(agentId);
       agents.set(agentId, { generation: 0, debugContext });
       added.push(agentId);
     }
@@ -317,6 +332,7 @@ export class SessionEventBroadcaster {
       if (subscription === undefined) continue;
       releaseConversation(subscription);
       agents.delete(agentId);
+      state.agents?.release(agentId);
     }
     if (agents.size > 0) return;
     state.targets.delete(target);
@@ -335,9 +351,29 @@ export class SessionEventBroadcaster {
     for (const sessionId of this.sessionsOf(target)) this.unsubscribe(sessionId, target);
   }
 
-  private async sync(state: SessionState, target: BroadcastTarget, agentId: string): Promise<void> {
+  pauseConversation(sessionId: string, target: BroadcastTarget, agentId: string): void {
+    const subscription = this.sessions.get(sessionId)?.targets.get(target)?.get(agentId);
+    if (subscription !== undefined) subscription.paused = true;
+  }
+
+  async resumeConversation(sessionId: string, target: BroadcastTarget, agentId: string): Promise<void> {
+    const state = this.sessions.get(sessionId);
+    const subscription = state?.targets.get(target)?.get(agentId);
+    if (state === undefined || subscription?.paused !== true) return;
+    const { conversation, outdated } = subscription;
+    subscription.paused = undefined;
+    subscription.outdated = undefined;
+    if (conversation === undefined || outdated === true) await this.sync(state, target, agentId, true);
+    else await this.sendPage(state, target, agentId, conversation);
+  }
+
+  private async sync(state: SessionState, target: BroadcastTarget, agentId: string, reload = false): Promise<void> {
     const subscription = state.targets.get(target)?.get(agentId);
-    if (subscription === undefined) return;
+    if (subscription === undefined || subscription.ended === true || state.detached === true) return;
+    if (subscription.paused === true) {
+      subscription.outdated = true;
+      return;
+    }
     const generation = ++subscription.generation;
     const current = (): boolean =>
       state.targets.get(target)?.get(agentId) === subscription && subscription.generation === generation;
@@ -365,7 +401,11 @@ export class SessionEventBroadcaster {
       }
       return;
     }
-    if (!current() || subscription.conversation?.feed === feed) return;
+    if (!current()) return;
+    if (subscription.conversation?.feed === feed) {
+      if (reload) await this.sendPage(state, target, agentId, subscription.conversation);
+      return;
+    }
     subscription.conversation?.listener.dispose();
     const forward = (event: FeedEvent): void => {
       this.forwardConversation(state, target, agentId, attachment, event);
@@ -416,9 +456,10 @@ export class SessionEventBroadcaster {
     attachment: ConversationAttachment,
     event: FeedEvent,
   ): void {
-    if (state.targets.get(target)?.get(agentId)?.conversation !== attachment) return;
+    const subscription = state.targets.get(target)?.get(agentId);
+    if (subscription?.conversation !== attachment) return;
     if (attachment.pending !== undefined) attachment.pending.push(event);
-    else this.sendConversation(target, state.sessionId, agentId, event);
+    else if (subscription.paused !== true || !isRestoredByPage(event)) this.sendConversation(target, state.sessionId, agentId, event);
   }
 
   private async sendPage(
@@ -427,30 +468,43 @@ export class SessionEventBroadcaster {
     agentId: string,
     attachment: ConversationAttachment,
   ): Promise<void> {
-    const pending: FeedEvent[] = [];
-    attachment.pending = pending;
-    const page = attachment.debugContext
-      ? await attachment.feed.page(undefined, CONVERSATION_PAGE_TURNS, { debugContext: true })
-      : await attachment.feed.page(undefined, CONVERSATION_PAGE_TURNS);
-    if (state.targets.get(target)?.get(agentId)?.conversation !== attachment) return;
-    attachment.pending = undefined;
-    try {
-      target.send({
-        type: 'turns',
-        session_id: state.sessionId,
-        agent_id: agentId,
-        event_created_at: new Date().toISOString(),
-        ...page,
-      });
-    } catch {
-    }
-    if (attachment.debugContext) {
-      const snapshot = attachment.feed.modelContextSnapshot();
-      if (snapshot.system_prompt !== undefined || snapshot.tools !== undefined) {
-        this.sendConversation(target, state.sessionId, agentId, { type: 'model_context.snapshot', ...snapshot });
+    const loadedMedia = new Map<string, string>();
+    for (;;) {
+      const pending = new PendingEvents(PAGE_BYTES);
+      attachment.pending = pending;
+      const page = attachment.debugContext
+        ? await attachment.feed.page(undefined, CONVERSATION_PAGE_TURNS, { debugContext: true, loadedMedia })
+        : await attachment.feed.page(undefined, CONVERSATION_PAGE_TURNS, { loadedMedia });
+      if (state.targets.get(target)?.get(agentId)?.conversation !== attachment || attachment.pending !== pending) return;
+      if (pending.overflowed) {
+        for (const event of pending.take()) this.sendConversation(target, state.sessionId, agentId, event);
+        continue;
       }
+      attachment.pending = undefined;
+      try {
+        target.send({
+          type: 'turns',
+          session_id: state.sessionId,
+          agent_id: agentId,
+          event_created_at: new Date().toISOString(),
+          ...page,
+        });
+      } catch {
+      }
+      if (attachment.debugContext) {
+        const snapshot = attachment.feed.modelContextSnapshot();
+        if (snapshot.system_prompt !== undefined || snapshot.tools !== undefined) {
+          this.sendConversation(target, state.sessionId, agentId, { type: 'model_context.snapshot', ...snapshot });
+        }
+      }
+      for (const event of pending.take()) this.sendConversation(target, state.sessionId, agentId, event);
+      const subscription = state.targets.get(target)?.get(agentId);
+      if (subscription?.ended === true && !awaitsPage(subscription)) {
+        this.endSubscription(state, target, agentId);
+        this.evictDetachedSession(state.sessionId);
+      }
+      return;
     }
-    for (const event of pending) this.sendConversation(target, state.sessionId, agentId, event);
   }
 
   private sendConversation(
@@ -479,7 +533,10 @@ export class SessionEventBroadcaster {
     this.lifecycleSubscription.dispose();
     this.feedSubscription.dispose();
     for (const sessionId of this.workTrackers.keys()) this.untrackWork(sessionId);
-    for (const state of this.sessions.values()) disposeSessionState(state);
+    for (const state of this.sessions.values()) {
+      disposeSessionState(state);
+      releaseConversations(state);
+    }
     this.sessions.clear();
     this.deletedSessionTargets.clear();
     await this.globalQueue;
@@ -490,6 +547,7 @@ export class SessionEventBroadcaster {
     if (state === undefined) return;
     this.sessions.delete(sessionId);
     disposeSessionState(state);
+    releaseConversations(state);
     state.targets.clear();
   }
 
@@ -498,6 +556,7 @@ export class SessionEventBroadcaster {
     if (state === undefined || state.detached === true) return;
     state.detached = true;
     disposeSessionState(state);
+    releaseConversations(state, awaitsPage);
     state.knownInteractions.clear();
     this.evictDetachedSession(sessionId);
   }
@@ -555,6 +614,7 @@ export class SessionEventBroadcaster {
       (agentId, message) => {
         this.sendAgentFrame(state, agentId, message);
       },
+      (agentId) => [...state.targets.values()].some((agents) => agents.has(agentId)),
       (listener) => {
         const subscription = config?.onDidSectionChange?.((event) => {
           if (AGENT_STATE_CONFIG_DOMAINS.has(event.domain)) listener();
@@ -603,27 +663,30 @@ export class SessionEventBroadcaster {
     frame: TaskEventMessage | AgentFeedMessage,
   ): void {
     const ended = frame.type === 'agent' && frame.status === 'ended';
-    let checkEvict = false;
     for (const [target, agents] of state.targets) {
       const subscription = agents.get(agentId);
       if (subscription === undefined) continue;
       if (ended) {
         subscription.conversation?.feed.flushPending();
-        releaseConversation(subscription);
-        if (agentId !== MAIN_AGENT_ID) {
-          agents.delete(agentId);
-          if (agents.size === 0) {
-            state.targets.delete(target);
-            checkEvict = true;
-          }
-        }
+        if (!awaitsPage(subscription)) this.endSubscription(state, target, agentId);
+        else if (agentId !== MAIN_AGENT_ID) subscription.ended = true;
       }
       try {
         target.send(frame);
       } catch {
       }
     }
-    if (checkEvict) this.evictDetachedSession(state.sessionId);
+    if (ended) this.evictDetachedSession(state.sessionId);
+  }
+
+  private endSubscription(state: SessionState, target: BroadcastTarget, agentId: string): void {
+    const agents = state.targets.get(target);
+    const subscription = agents?.get(agentId);
+    if (agents === undefined || subscription === undefined) return;
+    releaseConversation(subscription);
+    if (agentId === MAIN_AGENT_ID) return;
+    agents.delete(agentId);
+    if (agents.size === 0) state.targets.delete(target);
   }
 
   private trackWork(sessionId: string, session: ISessionScopeHandle): void {
