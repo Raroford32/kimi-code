@@ -26,7 +26,8 @@ describe('host pressure', () => {
     vi.useRealTimers();
   });
 
-  function host(config: SwarmConfig = {}) {
+  function host(initialConfig: SwarmConfig = {}) {
+    let config = initialConfig;
     let reading = CALM;
     let open = 0;
     const service = new HostPressureService(
@@ -43,6 +44,7 @@ describe('host pressure', () => {
       told,
       watch: () => service.watch((high) => told.push(high)),
       readers: () => open,
+      configure: (next: SwarmConfig) => { config = next; },
       async reads(change: Partial<HostReading>): Promise<boolean[]> {
         reading = { ...CALM, heapCollections: reading.heapCollections, ...change };
         told.length = 0;
@@ -107,6 +109,18 @@ describe('host pressure', () => {
     expect(await reads(memory(5999 * MB))).toEqual([true]);
     expect(await reads(memory(9001 * MB))).toEqual([false]);
     expect(await reads({ loopDelayMs: 51 })).toEqual([true]);
+  });
+
+  it('ends at once when the user raises the limit that a running swarm waits for', async () => {
+    const { watch, reads, configure } = host();
+    watch();
+    expect(await reads({ loopDelayMs: 300 })).toEqual([true]);
+    configure({ maxLoopDelayMs: 1000 });
+    expect(await reads({ loopDelayMs: 300 })).toEqual([false]);
+    configure({ maxLoopDelayMs: 200 });
+    expect(await reads({ loopDelayMs: 300 })).toEqual([true]);
+    configure({ maxLoopDelayMs: 0 });
+    expect(await reads({ loopDelayMs: 300 })).toEqual([false]);
   });
 
   it('is read only while a swarm runs, and a swarm that starts under pressure is told at once', async () => {

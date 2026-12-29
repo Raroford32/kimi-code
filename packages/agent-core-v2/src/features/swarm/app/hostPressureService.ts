@@ -26,7 +26,6 @@ export class HostPressureService implements IHostPressureService {
   private readonly timer = new IntervalTimer({ unref: true });
   private readonly failing = new Set<Check>();
   private reader: HostReader | undefined;
-  private limits: SwarmHostLimits | undefined;
   private seenCollections = 0;
 
   constructor(
@@ -47,7 +46,6 @@ export class HostPressureService implements IHostPressureService {
   }
 
   private start(): void {
-    this.limits = resolveSwarmHostLimits(this.config);
     this.reader = this.openReader();
     this.seenCollections = 0;
     this.timer.cancelAndSet(() => this.check(), READ_INTERVAL_MS);
@@ -64,7 +62,7 @@ export class HostPressureService implements IHostPressureService {
   private check(): void {
     const reading = this.reader!.read();
     const before = this.failing.size;
-    const confirmed = this.update(reading, this.limits!);
+    const confirmed = this.update(reading, resolveSwarmHostLimits(this.config));
     const high = this.failing.size > 0;
     if (high && before === 0) this.log.warn('swarm: the server is close to a limit, new subagents wait', this.describe(reading));
     if (!high && before > 0) this.log.info('swarm: the server has room again, new subagents start', this.describe(reading));
@@ -76,9 +74,9 @@ export class HostPressureService implements IHostPressureService {
     const freshHeap = reading.heapCollections !== this.seenCollections;
     this.seenCollections = reading.heapCollections;
     const roomShare = Math.min(...reading.memory.map((room) => room.availableBytes / reserveOf(room, limits)));
-    const heap = limits.maxHeapPercent > 0 && this.judge('heap', (reading.liveHeapPercent ?? 0) / limits.maxHeapPercent, HEAP_CLEAR_SHARE);
+    const heap = this.judge('heap', loadOf(reading.liveHeapPercent ?? 0, limits.maxHeapPercent), HEAP_CLEAR_SHARE);
     const memory = this.judge('memory', 1 / roomShare, 1 / MEMORY_CLEAR_SHARE);
-    const loopDelay = limits.maxLoopDelayMs > 0 && this.judge('loopDelay', reading.loopDelayMs / limits.maxLoopDelayMs, LOOP_DELAY_CLEAR_SHARE);
+    const loopDelay = this.judge('loopDelay', loadOf(reading.loopDelayMs, limits.maxLoopDelayMs), LOOP_DELAY_CLEAR_SHARE);
     return (heap && freshHeap) || memory || loopDelay;
   }
 
@@ -96,6 +94,10 @@ export class HostPressureService implements IHostPressureService {
       loopDelayMs: Math.round(loopDelayMs),
     };
   }
+}
+
+function loadOf(value: number, limit: number): number {
+  return limit === 0 ? 0 : value / limit;
 }
 
 function reserveOf({ totalBytes }: MemoryRoom, { minAvailableMemoryMb }: SwarmHostLimits): number {
