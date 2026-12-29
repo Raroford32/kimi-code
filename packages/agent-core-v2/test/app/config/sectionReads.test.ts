@@ -41,7 +41,7 @@ function envNames(bindings: AnyEnvBindings | undefined): string[] {
   if (bindings === undefined) return [];
   if (typeof bindings === 'string') return [bindings];
   if (typeof bindings.env === 'string') return [bindings.env];
-  return Object.values(bindings).flatMap((child: AnyEnvBindings) => envNames(child));
+  return Object.values(bindings).flatMap((child) => envNames(child as AnyEnvBindings));
 }
 
 async function writeConfig(storage: InMemoryStorageService, text: string): Promise<void> {
