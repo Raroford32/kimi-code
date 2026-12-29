@@ -27,7 +27,7 @@ export type SwarmInterruption =
 
 export interface SwarmLoad {
   readonly members: number;
-  readonly rounds?: number;
+  readonly rounds?: readonly number[];
   readonly resumes?: number;
   readonly memoryMiB?: number;
   readonly member?: Partial<SwarmMemberProfile>;
@@ -85,8 +85,10 @@ export interface SwarmRound {
   readonly peakActive: number;
   readonly health: LatencySummary;
   readonly cpuPct: { readonly process: number; readonly mainThread: number };
+  readonly mainThreadSeconds: number;
   readonly rssEndMiB: number;
   readonly heapEndMiB: number;
+  readonly heapAfterCollectionMiB?: number;
   readonly account: SwarmAccount;
 }
 
@@ -367,8 +369,10 @@ class LoadRun {
       peakActive,
       health: latencySummary(health.filter((sample) => sample.at >= startedAt && sample.at <= endedAt)),
       cpuPct: { process: cpu.processPct, mainThread: cpu.mainThreadPct },
+      mainThreadSeconds: ((during.at(-1)?.mainCpuMs ?? 0) - (during[0]?.mainCpuMs ?? 0)) / 1_000,
       rssEndMiB: during.at(-1)?.rssMiB ?? 0,
       heapEndMiB: this.heap.at(-1)?.usedMiB ?? 0,
+      heapAfterCollectionMiB: ending === 'finished' ? await collected(this.inspector!) : undefined,
       account: swarmAccount({
         plan,
         reportChars: this.profile.reportChars,
@@ -514,7 +518,7 @@ class LoadRun {
 }
 
 function planned(load: SwarmLoad): readonly SwarmPlan[] {
-  const fresh = Array.from({ length: load.rounds ?? 1 }, (_, index) => ({ round: index + 1, pass: 1, members: load.members }));
+  const fresh = (load.rounds ?? [load.members]).map((members, index) => ({ round: index + 1, pass: 1, members }));
   const again = Array.from({ length: load.resumes ?? 0 }, (_, index) => ({ round: 1, pass: index + 2, members: load.members }));
   return [...fresh, ...again];
 }
