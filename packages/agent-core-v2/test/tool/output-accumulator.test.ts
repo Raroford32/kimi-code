@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { ToolOutputAccumulator } from '#/tool/output-accumulator';
+import { defaultToolResultLimiter } from '#/agent/toolExecutor/toolResultLimit';
+import { ToolOutputAccumulator, type ToolOutputAccumulatorResult, type ToolOutputLog } from '#/tool/output-accumulator';
 
 describe('ToolOutputAccumulator', () => {
   it('concatenates writes and tracks counters', () => {
@@ -170,5 +171,117 @@ describe('ToolOutputAccumulator', () => {
 
     expect(builder.nChars).toBe(0);
     expect(builder.totalChars).toBe(0);
+  });
+});
+
+describe('ToolOutputAccumulator of a command with a log', () => {
+  function log(options: { readonly direct?: boolean } = {}) {
+    const state = { text: '', pending: '', broken: false, checks: 0 };
+    const source: ToolOutputLog = {
+      read: async (chars) => state.text.slice(0, chars),
+      saved: options.direct === true ? undefined : async () => {
+        state.checks += 1;
+        await Promise.resolve();
+        if (state.broken) throw new Error('disk full');
+        state.text += state.pending;
+        state.pending = '';
+      },
+    };
+    const write = (builder: ToolOutputAccumulator, text: string): void => {
+      if (options.direct === true) state.text += text;
+      else state.pending += text;
+      builder.write(text);
+    };
+    return { state, source, write };
+  }
+
+  function heldChars(value: unknown): number {
+    if (typeof value === 'string') return value.length;
+    if (typeof value !== 'object' || value === null) return 0;
+    return Object.values(value).reduce<number>((sum, field) => sum + heldChars(field), 0);
+  }
+
+  async function delivered(result: ToolOutputAccumulatorResult, spill: object) {
+    let saved: string | undefined;
+    const limited = await defaultToolResultLimiter.limit(result.output, {
+      call: { id: 'call_1', name: 'Bash' },
+      spill: { ...result.spill, ...spill },
+      preserve: async (text) => { saved = text; return '/saved.log'; },
+    });
+    return { ...limited, saved };
+  }
+
+  const settled = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+  it.each([true, false])('holds the same little text however much the command prints (it writes the log itself: %s)', async (direct) => {
+    const { source, write } = log({ direct });
+    const builder = new ToolOutputAccumulator(source);
+    const chunk = `${'x'.repeat(99)}\n`.repeat(640);
+    for (let part = 0; part < 128; part += 1) {
+      write(builder, chunk);
+      await settled();
+    }
+    expect(builder.nChars).toBe(chunk.length * 128);
+    expect(heldChars(builder)).toBeLessThan(120_000);
+    const result = builder.ok('Command executed successfully.');
+    expect(heldChars(result)).toBeLessThan(160_000);
+    expect(await result.spill?.readWhole?.()).toBe(chunk.repeat(128));
+  });
+
+  const long = `${'漢字 row 🌏 '.repeat(9)}\n`;
+  it.each([
+    ['nothing', ''],
+    ['exactly what fits a result', 'x'.repeat(50_000)],
+    ['one character more', 'x'.repeat(50_001)],
+    ['a character pair at the limit', `${'x'.repeat(49_999)}🌏tail`],
+    ['many lines', long.repeat(3_000)],
+    ['lines that are too long', `head\n${'y'.repeat(90_000)}\r\n${'z'.repeat(3_000)}\nlast`],
+    ['lines that end in every way', `${'a\r'.repeat(20_000)}${'b\r\n'.repeat(20_000)}c`],
+    ['more than is retained', `${long.repeat(140_000)}end`],
+  ])('leads to the same result as keeping everything: %s', async (_what, text) => {
+    for (const finish of [
+      (builder: ToolOutputAccumulator) => builder.ok('Command executed successfully.'),
+      (builder: ToolOutputAccumulator) => builder.error('Command failed with exit code: 1.'),
+      (builder: ToolOutputAccumulator) => builder.error(''),
+    ]) {
+      for (const direct of [true, false]) {
+        const [whole, { source, write }] = [new ToolOutputAccumulator(), log({ direct })];
+        const builder = new ToolOutputAccumulator(source);
+        whole.write(text);
+        for (let from = 0; from < text.length; from += 65_521) write(builder, text.slice(from, from + 65_521));
+        await settled();
+        expect([builder.nChars, builder.totalChars]).toEqual([whole.nChars, whole.totalChars]);
+        const [expected, actual] = [finish(whole), finish(builder)];
+        for (const spill of [{}, { outputPath: '/tasks/output.log', totalChars: text.length }]) {
+          expect(await delivered(actual, spill)).toEqual(await delivered(expected, spill));
+        }
+      }
+    }
+  });
+
+  it('keeps what the log does not have yet, and everything from the moment the log fails', async () => {
+    const { state, source, write } = log();
+    const builder = new ToolOutputAccumulator(source);
+    const [first, second, third] = ['a', 'b', 'c'].map((character) => character.repeat(60_000));
+    write(builder, first!);
+    await settled();
+    expect(state.text).toBe(first);
+    state.broken = true;
+    write(builder, second!);
+    await settled();
+    write(builder, third!);
+    await settled();
+    expect(state.checks).toBe(2);
+    const result = builder.error('stopped');
+    builder.write('printed after the result was taken');
+    expect(await result.spill?.readWhole?.()).toBe(`${first}${second}${third}\nstopped`);
+  });
+
+  it('offers no copy when the log lost what it had', async () => {
+    const { state, source, write } = log({ direct: true });
+    const builder = new ToolOutputAccumulator(source);
+    write(builder, 'x'.repeat(60_000));
+    state.text = 'only this is left';
+    expect(await builder.ok().spill?.readWhole?.()).toBeUndefined();
   });
 });
