@@ -11,7 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { HostProcessService } from '#/os/backends/node-local/hostProcessService';
 import { helperFromChildProcess, ProcessStarter, type StarterHelper } from '#/os/backends/node-local/processStarter';
+import { ProcessStarterHost } from '#/os/backends/node-local/processStarterHost';
 import type { StarterReply, StarterRequest } from '#/os/backends/node-local/processStarterProtocol';
+import { SessionShares } from '#/os/backends/node-local/sessionShare';
 
 import { startStarter, type RunningStarter } from './starterHelper';
 
@@ -71,22 +73,35 @@ describe.skipIf(process.platform !== 'linux')('starting commands through a helpe
     await expect(parentOf(true)).resolves.toBe(process.pid);
   });
 
-  it('passes on every byte of a large output to a slow reader without reading ahead of it', async () => {
+  it('passes on every byte of a large output', async () => {
     const processes = await service();
     const lines = 400_000;
     const proc = await processes.spawn('seq', [String(lines)]);
-    await once(proc.stdout, 'readable');
-    const memory = (): number => Number(/^VmRSS:\s+(\d+) kB$/m.exec(readFileSync(`/proc/${running!.helper.pid!}/status`, 'utf8'))![1]) / 1024;
-    const before = memory();
-    await vi.waitFor(() => expect(readFileSync(`/proc/${proc.pid}/wchan`, 'utf8')).not.toBe('0'));
-    expect(proc.exitCode).toBeNull();
 
     const text = await textOf(proc.stdout);
 
     expect(text.split('\n')).toHaveLength(lines + 1);
     expect(text.endsWith(`${lines}\n`)).toBe(true);
     await expect(proc.wait()).resolves.toBe(0);
-    expect(memory() - before).toBeLessThan(40);
+  });
+
+  it('makes a command wait while nobody takes its output, instead of collecting all of it', async () => {
+    const processes = await service();
+    const proc = await processes.spawn('yes');
+    const written = (): number => Number(/^wchar: (\d+)$/m.exec(readFileSync(`/proc/${proc.pid}/io`, 'utf8'))![1]);
+    const [mebibyte, far] = [2 ** 20, 8 * 2 ** 20];
+
+    let before = 0;
+    await vi.waitFor(() => {
+      const now = written();
+      const settled = now > 0 && (now === before || now > far);
+      before = now;
+      expect(settled).toBe(true);
+    }, { interval: 100, timeout: 20_000 });
+
+    expect(before).toBeLessThan(mebibyte);
+    await proc.kill('SIGKILL');
+    await proc.wait();
   });
 
   it('starts the next command directly after the helper died, and lets a command that writes to a file finish', async () => {
@@ -204,10 +219,12 @@ describe.skipIf(process.platform !== 'linux')('starting commands through a helpe
     reply({ type: 'ready' });
     const stuck = processes.spawn('sh', ['-c', 'echo $PPID']);
 
-    await vi.advanceTimersByTimeAsync(20_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(lost).toEqual([]);
+    await vi.advanceTimersByTimeAsync(10_000);
 
     expect(Number(await textOf((await stuck).stdout))).toBe(process.pid);
-    expect(requests.filter(({ type }) => type === 'ping')).toHaveLength(3);
+    expect(requests.filter(({ type }) => type === 'ping')).toHaveLength(6);
     expect(kill).toHaveBeenCalledOnce();
     expect(lost).toEqual(['it stopped answering']);
   });
@@ -246,5 +263,29 @@ describe.skipIf(process.platform !== 'linux')('starting commands through a helpe
 
     expect(outputs).toEqual(['1000\n19\n1000\n19\n', own + own, '1000\n19\n1000\n19\n', own + own]);
     expect(off).toBe(own + own);
+  });
+
+  it.skipIf(!existsSync('/proc/self/autogroup'))('lowers the share of every session that gives way, and of no other', async () => {
+    const pids = new Map<number, number>();
+    const host = new ProcessStarterHost((reply, onSent) => {
+      if (reply.type === 'started') pids.set(reply.id, reply.pid);
+      onSent?.();
+    }, new SessionShares());
+    const share = (pid: number): string => /nice (-?\d+)/.exec(readFileSync(`/proc/${pid}/autogroup`, 'utf8'))![1]!;
+    const own = share(process.pid);
+    const commands = [
+      { yielding: true, detached: true, expected: '19' },
+      { yielding: true, detached: true, expected: '19' },
+      { yielding: true, detached: false, expected: own },
+      { yielding: false, detached: true, expected: '0' },
+    ];
+    commands.forEach(({ yielding, detached }, id) => host.handle({ type: 'start', id, command: 'sleep', args: ['60'], options: { env: { PATH: process.env['PATH']! }, detached }, agentCommand: true, yielding }));
+
+    try {
+      await vi.waitFor(() => expect(commands.map((_, id) => share(pids.get(id)!))).toEqual(commands.map(({ expected }) => expected)), { timeout: 10_000 });
+      expect(share(process.pid)).toBe(own);
+    } finally {
+      for (const pid of pids.values()) process.kill(pid, 'SIGKILL');
+    }
   });
 });

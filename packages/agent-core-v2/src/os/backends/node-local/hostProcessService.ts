@@ -295,6 +295,7 @@ export class HostProcessService implements IHostProcessService {
     command: string,
     args: readonly string[],
     options: HostProcessOptions,
+    yielding: boolean,
   ): Promise<IHostProcess | undefined> | undefined {
     if (options.longLived === true) return undefined;
     const child = this.hostOptions.starter?.start({
@@ -309,6 +310,7 @@ export class HostProcessService implements IHostProcessService {
       },
       outputFile: options.outputFile,
       agentCommand: options.agentCommand ?? false,
+      yielding,
     });
     if (child === undefined) return undefined;
     return waitForSpawn(child, options.mergeStderr ?? false, undefined, options.outputFile).catch((error: unknown) => {
@@ -342,7 +344,7 @@ export class HostProcessService implements IHostProcessService {
     let child: StartedProcess;
     try {
       if (options.outputFile === undefined) {
-        const helped = this.startInHelper(program, programArgs, options);
+        const helped = this.startInHelper(program, programArgs, options, yielding);
         const proc = helped === undefined ? undefined : await helped;
         if (proc !== undefined) return proc;
         child = spawnImpl(program, [...programArgs], buildSpawnOptions(spawnOptions));
@@ -350,7 +352,7 @@ export class HostProcessService implements IHostProcessService {
       }
       const directory = dirname(options.outputFile);
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      const proc = await this.startInHelper(program, programArgs, options);
+      const proc = await this.startInHelper(program, programArgs, options, yielding);
       if (proc !== undefined) return proc;
       const redirected = shell === undefined ? undefined : redirectedByShell(args, options.outputFile);
       const fileHandle = await open(options.outputFile, 'w', 0o600);

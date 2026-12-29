@@ -2,10 +2,10 @@ import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 
 import { formatEntry } from '@moonshot-ai/agent-core-v2/_base/log/formatter';
+import { cgroupDirectories, readOptionalFile } from '@moonshot-ai/agent-core-v2/os/backends/node-local/cgroup';
 
 import { getDataDir } from '#/utils/paths';
 
-import { cgroupDirectories, readOptionalFile } from './cgroup';
 import { BYTES_PER_MB, SERVER_MAX_HEAP_ENV } from './heap-limit';
 
 const SWARM_CONCURRENCY_ENV = 'KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY';

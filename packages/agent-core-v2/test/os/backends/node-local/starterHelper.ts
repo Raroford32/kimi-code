@@ -18,7 +18,7 @@ export async function startStarter(options?: ProcessStarterOptions): Promise<Run
     serialization: 'advanced',
   });
   const starter = new ProcessStarter(() => helperFromChildProcess(helper), options);
-  starter.start({ command: 'true', args: [], options: { env: {}, detached: true }, agentCommand: false });
+  starter.prepare();
   await once(helper, 'message');
   return {
     starter,

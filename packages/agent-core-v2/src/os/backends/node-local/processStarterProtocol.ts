@@ -15,6 +15,8 @@ export interface StartInput {
   readonly outputFile?: string;
   /** Started by an agent's tool call: it ends with the process that asked for it. */
   readonly agentCommand: boolean;
+  /** Gives way to other processes for CPU time. */
+  readonly yielding: boolean;
 }
 
 export type StarterRequest =

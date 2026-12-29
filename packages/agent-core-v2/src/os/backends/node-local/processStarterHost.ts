@@ -9,6 +9,7 @@ import {
   type StarterRequest,
   type StartInput,
 } from './processStarterProtocol';
+import { sessionsShareCpuTime, SessionShares } from './sessionShare';
 
 const LEFTOVER_WATCH_INTERVAL_MS = 1_000;
 
@@ -29,7 +30,10 @@ export class ProcessStarterHost {
   private keepCommands = false;
 
   /** `reply` calls `onSent` once the message has left this process. */
-  constructor(private readonly reply: (message: StarterReply, onSent?: () => void) => void) {}
+  constructor(
+    private readonly reply: (message: StarterReply, onSent?: () => void) => void,
+    private readonly sessionShares: SessionShares | undefined = sessionsShareCpuTime() ? new SessionShares() : undefined,
+  ) {}
 
   handle(request: StarterRequest): void {
     switch (request.type) {
@@ -70,7 +74,7 @@ export class ProcessStarterHost {
     this.groups.clear();
   }
 
-  private async start(id: number, { command, args, options, outputFile, agentCommand }: StartInput): Promise<void> {
+  private async start(id: number, { command, args, options, outputFile, agentCommand, yielding }: StartInput): Promise<void> {
     let output: FileHandle | undefined;
     try {
       if (outputFile !== undefined) output = await open(outputFile, 'w', 0o600);
@@ -86,6 +90,7 @@ export class ProcessStarterHost {
       child.on('error', () => {});
       this.follow(id, child);
       if (agentCommand) this.watchGroup(child, child.pid);
+      if (yielding && options.detached) this.lowerShare(child, child.pid);
       this.reply({ type: 'started', id, pid: child.pid });
     } catch (error) {
       this.fail(id, error);
@@ -123,6 +128,11 @@ export class ProcessStarterHost {
     if (command === undefined) return;
     command.unconfirmed[stream] -= bytes;
     if (command.unconfirmed[stream] < OUTPUT_WINDOW_BYTES) command.child[stream]?.resume();
+  }
+
+  private lowerShare(child: ChildProcess, pid: number): void {
+    this.sessionShares?.lower(pid);
+    child.once('exit', () => this.sessionShares?.forget(pid));
   }
 
   private watchGroup(child: ChildProcess, pid: number): void {

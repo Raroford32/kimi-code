@@ -4,8 +4,9 @@ import { ForwardedProcess, type StartedProcess } from './forwardedProcess';
 import type { StarterReply, StarterRequest, StartInput } from './processStarterProtocol';
 
 const RELAUNCH_DELAY_MS = 30_000;
-const HEARTBEAT_INTERVAL_MS = 5_000;
-const HEARTBEATS_BEFORE_GIVING_UP = 3;
+// A machine that runs out of memory can keep the helper from answering for a while. Giving up on it costs running commands.
+const HEARTBEAT_INTERVAL_MS = 10_000;
+const HEARTBEATS_BEFORE_GIVING_UP = 6;
 
 /** The helper as this process sees it: something to send requests to that can end at any time. */
 export interface StarterHelper {
@@ -43,8 +44,14 @@ export class ProcessStarter {
     private readonly options: ProcessStarterOptions = {},
   ) {}
 
+  /** Launches the helper ahead of the first command, which does not wait for it. */
+  prepare(): void {
+    if (this.helper === undefined) this.launchHelper();
+  }
+
   start(input: StartInput): StartedProcess | undefined {
-    const helper = this.helper ?? this.launchHelper();
+    this.prepare();
+    const { helper } = this;
     if (helper === undefined || !this.ready) return undefined;
     const id = this.nextId++;
     const process = new ForwardedProcess(id, {
@@ -67,14 +74,14 @@ export class ProcessStarter {
     if (this.ready) this.helper?.send({ type: 'keepCommands', keep });
   }
 
-  private launchHelper(): StarterHelper | undefined {
-    if (Date.now() < this.relaunchAt) return undefined;
+  private launchHelper(): void {
+    if (Date.now() < this.relaunchAt) return;
     let helper: StarterHelper;
     try {
       helper = this.launch();
     } catch (error) {
       this.scheduleRelaunch(`it could not be launched: ${error instanceof Error ? error.message : String(error)}`);
-      return undefined;
+      return;
     }
     this.helper = helper;
     helper.hold(false);
@@ -82,7 +89,6 @@ export class ProcessStarter {
     helper.onReply((reply) => {
       if (this.helper === helper) this.handle(helper, reply);
     });
-    return helper;
   }
 
   private handle(helper: StarterHelper, reply: StarterReply): void {
