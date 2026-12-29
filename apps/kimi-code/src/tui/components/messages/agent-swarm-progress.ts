@@ -27,6 +27,7 @@ import {
   type AgentSwarmProgressEstimate,
   type AgentSwarmProgressEstimatorPhase,
 } from '#/tui/components/messages/agent-swarm-progress-estimator';
+import { formatGoalElapsed } from '#/tui/components/messages/goal-format';
 import {
   MAX_FINAL_OUTPUT_LABEL_CHARS,
   MAX_FINAL_OUTPUT_LABEL_CODE_UNITS,
@@ -74,6 +75,10 @@ const QUEUED_LABEL: LocalizedText = { en: 'Queued…', zh: '排队中…' };
 const SUSPENDED_LABEL: LocalizedText = { en: 'Rate limited…', zh: '限流中…' };
 const RESUMED_ITEM_LABEL: LocalizedText = { en: '(resumed)', zh: '（已恢复）' };
 const STATUS_DETAIL_SEPARATOR = ' · ';
+const WAIT_LABELS: Readonly<Record<string, LocalizedText>> = {
+  rate_limit: { en: 'rate limited', zh: '限流中' },
+  host_pressure: { en: 'machine busy', zh: '本机繁忙' },
+};
 const CANCELLED_LABEL_DARKEN_FACTOR = 0.72;
 const AGENT_SWARM_TITLE = 'Agent Swarm';
 const AGENT_SWARM_TITLE_ACCENT_BIAS = 1.3;
@@ -220,6 +225,11 @@ export interface AgentSwarmGridLayout {
   readonly glyphsOnly: boolean;
 }
 
+export interface AgentSwarmWait {
+  readonly reason: string;
+  readonly nextAttemptAtMs?: number;
+}
+
 type FrameHost = Pick<TUI, 'requestAnimationFrame' | 'cancelAnimationFrame'>;
 
 export interface AgentSwarmProgressOptions {
@@ -318,6 +328,7 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
   private itemsStarted = false;
   private toolCallActive = true;
   private promptTemplateText = '';
+  private wait: AgentSwarmWait | undefined;
   private activitySpinnerText: (() => string) | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
   private renderVersion = 0;
@@ -391,8 +402,15 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     this.markDirtyOnNextFrame();
   }
 
+  setWait(wait: AgentSwarmWait | undefined): void {
+    if (!this.toolCallActive) return;
+    this.wait = wait;
+    this.markDirtyOnNextFrame();
+  }
+
   markToolCallEnded(): void {
     this.toolCallActive = false;
+    this.wait = undefined;
     this.projectionVersion += 1;
     this.activitySpinnerText = undefined;
     this.markDirty();
@@ -757,7 +775,10 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     status: TotalStatus,
     layout: AgentSwarmGridLayout | undefined,
   ): string {
-    const details = layout?.glyphsOnly === true ? memberCountTexts(this.members) : [];
+    const details = [
+      ...(layout?.glyphsOnly === true ? memberCountTexts(this.members) : []),
+      ...waitTexts(this.wait, status, Date.now()),
+    ];
     let label = totalStatusLabel(status);
     let separator = ' ';
     for (const detail of details) {
@@ -1302,6 +1323,7 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
 
   private hasAnimatedMembers(): boolean {
     const now = Date.now();
+    if (this.wait?.nextAttemptAtMs !== undefined && this.wait.nextAttemptAtMs > now) return true;
     if (
       this.toolCallActive &&
       (this.progressEstimator.hasPendingCatchup() ||
@@ -2045,6 +2067,19 @@ function memberCountTexts(members: readonly AgentSwarmMember[]): string[] {
   const progress = `${String(completed)}/${String(members.length)}`;
   const texts = [t({ en: `${progress} completed`, zh: `${progress} 个已完成` })];
   if (failed > 0) texts.push(t({ en: `${String(failed)} failed`, zh: `${String(failed)} 个失败` }));
+  return texts;
+}
+
+function waitTexts(wait: AgentSwarmWait | undefined, status: TotalStatus, nowMs: number): string[] {
+  if (wait === undefined || (status !== 'working' && status !== 'suspended')) return [];
+  const reason = WAIT_LABELS[wait.reason];
+  if (reason === undefined) return [];
+  const texts = status === 'suspended' && wait.reason === 'rate_limit' ? [] : [t(reason)];
+  const secondsLeft = Math.ceil(((wait.nextAttemptAtMs ?? nowMs) - nowMs) / 1000);
+  if (secondsLeft > 0) {
+    const left = formatGoalElapsed(secondsLeft * 1000);
+    texts.push(t({ en: `next try in ${left}`, zh: `${left} 后重试` }));
+  }
   return texts;
 }
 

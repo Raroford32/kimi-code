@@ -522,13 +522,64 @@ describe('AgentSwarmProgressComponent', () => {
     expect(output).not.toContain('Rate limited…');
   });
 
+  it('counts down to the next try while the swarm waits for the provider', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const component = createComponent();
+    registerSubagents(component, 2);
+    startSubagents(component, 2);
+    component.setWait({ reason: 'rate_limit', nextAttemptAtMs: Date.now() + 72_000 });
+
+    expect(renderText(component)).toContain('Working… rate limited · next try in 1m 12s  ━');
+
+    component.markSuspended({ agentId: 'agent-1', reason: 'Provider rate limit' });
+    component.markSuspended({ agentId: 'agent-2', reason: 'Provider rate limit' });
+    vi.advanceTimersByTime(60_000);
+
+    expect(renderText(component)).toContain('Rate limited… next try in 12s  ━');
+
+    vi.advanceTimersByTime(12_000);
+
+    expect(renderText(component)).toContain('Rate limited…  ━');
+  });
+
+  it.each([
+    ['host_pressure', 'Working… machine busy  ━'],
+    ['concurrency_limit', 'Working…  ━'],
+    ['launch_pacing', 'Working…  ━'],
+    ['a_reason_of_a_newer_engine', 'Working…  ━'],
+  ])('mentions a wait for %s only when it holds the swarm up', (reason, shown) => {
+    const component = createComponent();
+    registerSubagents(component, 2);
+    startSubagents(component, 2);
+    component.setWait({ reason });
+
+    expect(renderText(component)).toContain(shown);
+
+    component.setWait(undefined);
+
+    expect(renderText(component)).toContain('Working…  ━');
+  });
+
   it('leaves out what does not fit in the status line', () => {
     const component = createComponent({ availableGridHeight: () => 5 });
     registerSubagents(component, 200);
     startSubagents(component, 200);
+    component.setWait({ reason: 'rate_limit', nextAttemptAtMs: Date.now() + 90_000 });
 
+    expect(renderText(component, 63)).toMatch(/Working… 0\/200 completed · rate limited · next try in 1m 30s$/m);
+    expect(renderText(component, 62)).toMatch(/Working… 0\/200 completed · rate limited {2}━+$/m);
     expect(renderText(component, 27)).toMatch(/Working… 0\/200 completed$/m);
     expect(renderText(component, 26)).toMatch(/Working… {2}━+$/m);
+  });
+
+  it('drops the wait once the swarm is stopped', () => {
+    const component = createComponent();
+    registerSubagents(component, 2);
+    startSubagents(component, 2);
+    component.setWait({ reason: 'rate_limit', nextAttemptAtMs: Date.now() + 60_000 });
+    component.markActiveCancelled();
+
+    expect(renderText(component)).toContain('Aborted.  ━');
   });
 
   it('renders rate-limited subagents as cancelled when cancelled', () => {

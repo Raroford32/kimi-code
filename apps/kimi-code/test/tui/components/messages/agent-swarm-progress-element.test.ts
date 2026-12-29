@@ -262,6 +262,7 @@ describe('AgentSwarmProgressComponent on TuiDomScreen', () => {
       ...LIVE,
       started: eachPanel((panel) => {
         for (const [index] of items.entries()) panel.markStarted(`agent-${String(index + 1)}`);
+        panel.setWait({ reason: 'rate_limit', nextAttemptAtMs: Date.now() + 90_000 });
       }),
     });
   });
