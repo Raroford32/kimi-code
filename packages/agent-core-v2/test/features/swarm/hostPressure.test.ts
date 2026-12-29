@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { IConfigService } from '#/app/config/config';
 import { HostPressureService } from '#/features/swarm/app/hostPressureService';
-import { cgroupMemory, openHostReader, type HostReading } from '#/features/swarm/app/hostReader';
+import { openHostReader, type HostReading } from '#/features/swarm/app/hostReader';
 import type { SwarmConfig } from '#/features/swarm/configSection';
 
 import { stubLog } from '../../_base/log/stubs';
@@ -174,54 +174,5 @@ describe('the readings of this machine', () => {
     } finally {
       reader.dispose();
     }
-  });
-});
-
-describe('the memory left under cgroup limits', () => {
-  const files = (contents: Record<string, string>) => (path: string) => contents[path];
-  const own = '/sys/fs/cgroup/system.slice/kimi.service';
-
-  it('counts cached files and directories as free, because the kernel gives them back when a process needs memory', () => {
-    expect(cgroupMemory(files({
-      '/proc/self/cgroup': '0::/system.slice/kimi.service\n',
-      [`${own}/memory.max`]: '8589934592\n',
-      [`${own}/memory.high`]: 'max\n',
-      [`${own}/memory.current`]: '8000000000\n',
-      [`${own}/memory.stat`]: 'anon 900000000\nfile 6000000000\nactive_file 2500000000\ninactive_file 3500000000\nslab_reclaimable 1000000000\nslab_unreclaimable 50000000\n',
-    }))).toEqual([{ availableBytes: 8589934592 - 8000000000 + 6000000000 + 1000000000, totalBytes: 8589934592 }]);
-  });
-
-  it('includes limits of the groups above, and the point where the kernel slows a group down', () => {
-    expect(cgroupMemory(files({
-      '/proc/self/cgroup': '0::/user.slice/user-1000.slice/session-3.scope\n',
-      '/sys/fs/cgroup/user.slice/user-1000.slice/session-3.scope/memory.max': 'max\n',
-      '/sys/fs/cgroup/user.slice/user-1000.slice/session-3.scope/memory.high': 'max\n',
-      '/sys/fs/cgroup/user.slice/user-1000.slice/session-3.scope/memory.current': '500\n',
-      '/sys/fs/cgroup/user.slice/user-1000.slice/memory.max': '4000\n',
-      '/sys/fs/cgroup/user.slice/user-1000.slice/memory.high': '3000\n',
-      '/sys/fs/cgroup/user.slice/user-1000.slice/memory.current': '3500\n',
-      '/sys/fs/cgroup/user.slice/user-1000.slice/memory.stat': 'active_file 100\ninactive_file 200\n',
-    }))).toEqual([{ availableBytes: 0, totalBytes: 3000 }]);
-  });
-
-  it('is read the old way where cgroup v1 is mounted, also inside a container that does not see its own path', () => {
-    expect(cgroupMemory(files({
-      '/proc/self/cgroup': '12:cpu,cpuacct:/docker/abc\n5:memory:/docker/abc\n0::/\n',
-      '/sys/fs/cgroup/memory/memory.limit_in_bytes': '1000\n',
-      '/sys/fs/cgroup/memory/memory.usage_in_bytes': '900\n',
-      '/sys/fs/cgroup/memory/memory.stat': 'cache 500\ntotal_active_file 100\ntotal_inactive_file 300\n',
-    }))).toEqual([{ availableBytes: 500, totalBytes: 1000 }]);
-  });
-
-  it.each([
-    ['there are no cgroups', {}],
-    ['no group has a limit', { '/proc/self/cgroup': '0::/\n' }],
-    ['the v1 limit is the largest number', {
-      '/proc/self/cgroup': '5:memory:/\n',
-      '/sys/fs/cgroup/memory/memory.limit_in_bytes': '9223372036854771712\n',
-      '/sys/fs/cgroup/memory/memory.usage_in_bytes': '900\n',
-    }],
-  ])('is not limited when %s', (_, contents) => {
-    expect(cgroupMemory(files(contents))).toEqual([]);
   });
 });

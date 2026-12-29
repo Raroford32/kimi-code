@@ -1,11 +1,12 @@
 import { toDisposable, type IDisposable } from '#/_base/di/lifecycle';
 import { ILogService } from '#/_base/log/log';
+import type { MemoryRoom } from '#/_base/utils/processMemory';
 import { IntervalTimer } from '#/_base/utils/timer';
 import { IConfigService } from '#/app/config/config';
 
 import { resolveSwarmHostLimits, type SwarmHostLimits } from '../configSection';
 import type { IHostPressureService } from './hostPressure';
-import { openHostReader, type HostReader, type HostReading, type MemoryRoom } from './hostReader';
+import { openHostReader, type HostReader, type HostReading } from './hostReader';
 
 const READ_INTERVAL_MS = 1000;
 const DEFAULT_RESERVE_SHARE = 0.1;
