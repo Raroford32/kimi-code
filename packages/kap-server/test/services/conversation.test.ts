@@ -1289,11 +1289,12 @@ const frameSummary = (events: readonly FeedEvent[]): unknown[] => {
 const updated = (
   fields: Readonly<Record<string, unknown>>,
   output?: { offset: number; text: string },
+  toolCallId = 'call-1',
 ): ToolUpdated => new ToolUpdated({
   agentId: 'main',
   origin: 'loop',
   turnId: 0,
-  toolCallId: 'call-1',
+  toolCallId,
   taskId: 'task-1',
   status: 'running',
   detached: false,
@@ -1876,6 +1877,37 @@ describe('conversation feed', () => {
       expect.objectContaining({ set: { fields: { task, progress: { percent: 1 } } } }),
     ]);
     expect(h.events.filter((event) => event.type === 'item.delta')).toHaveLength(512);
+    h.dispatcher.dispose();
+  });
+
+  it('streams every byte of a noisy call but keeps only the newest part for a page that loads late', async () => {
+    const h = feedHarness([]);
+    await runningTurn(h);
+    await runningCall(h);
+    await runningCall(h, { command: 'date' }, 'call-2');
+    await h.dispatcher.dispatch(updated({}, { offset: 0, text: 'Tuesday\n' }, 'call-2'));
+    const chunk = `漢字 🌏 ${'z'.repeat(4096)}\n`;
+    const size = Buffer.byteLength(chunk);
+    const chunks = 1000;
+    for (let index = 0; index < chunks; index += 1) await h.dispatcher.dispatch(updated({}, { offset: index * size, text: chunk }));
+
+    const page = await h.feed.page(undefined, 20);
+    const [, noisy, short] = page.turns[0]!.items;
+    expect(short).toMatchObject({ item_id: 'call-2', output: 'Tuesday\n' });
+    expect(short).not.toHaveProperty('output_omitted_bytes', expect.anything());
+    const { output, output_omitted_bytes: omitted } = noisy as { output: string; output_omitted_bytes: number };
+    expect(chunk.repeat(chunks).endsWith(output)).toBe(true);
+    expect(omitted + Buffer.byteLength(output)).toBe(size * chunks);
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(1.1 * 1024 * 1024);
+
+    const streamed = h.events.flatMap((event) => (event.type === 'item.delta' && event.item_id === 'call-1' ? [event.delta] : []));
+    expect(streamed.join('')).toBe(chunk.repeat(chunks));
+
+    await h.dispatcher.dispatch(loopEvent({ type: 'tool.result', toolCallId: 'call-1', result: { output: 'built' } }));
+    await flushed();
+    const ended = (await h.feed.page(undefined, 20)).turns[0]?.items[1];
+    expect(ended).toMatchObject({ status: 'ended', output: 'built' });
+    expect(ended).not.toHaveProperty('output_omitted_bytes', expect.anything());
     h.dispatcher.dispose();
   });
 
