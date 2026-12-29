@@ -1,5 +1,5 @@
 // Memory/file output store 的生命周期与持久化测试，不依赖 executor、loop 或模型投影。
-import { appendFile, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -197,6 +197,58 @@ describe('FileBody', () => {
     await restored.close();
   });
 
+  it('saves the chunks that arrive during a write together, in order and without waiting for more', async () => {
+    const path = join(await temporaryDirectory(), 'nested', 'batched.log');
+    const firstWrite = deferred();
+    const writes: string[][] = [];
+    class RecordingBody extends FileBody {
+      protected override async persist(chunks: readonly string[]): Promise<void> {
+        writes.push([chunks].flat());
+        if (writes.length === 1) await firstWrite.promise;
+        await super.persist(chunks);
+      }
+    }
+    const output = new RecordingBody(path).open();
+    output.append('first ');
+    await vi.waitFor(() => expect(writes).toEqual([['first ']]));
+
+    const later = Array.from({ length: 500 }, (_, index) => `${String(index)},`);
+    for (const chunk of later) output.append(chunk);
+    firstWrite.resolve();
+    await output.flush();
+
+    expect(writes).toEqual([['first '], later]);
+    expect(await readFile(path, 'utf8')).toBe(`first ${later.join('')}`);
+  });
+
+  it('keeps byte offsets in step with the file when a character is split across two chunks', async () => {
+    const path = join(await temporaryDirectory(), 'split.log');
+    const output = new FileBody(path).open();
+    const [high, low] = ['\ud83d', '\ude00'];
+    output.append(high!);
+    output.append(low!);
+    const end = output.append('end');
+    await output.flush();
+
+    expect((await stat(path)).size).toBe(end! + 3);
+    expect(await output.read(end!, 3)).toBe('end');
+  });
+
+  it('creates its folder again when it disappears between two writes', async () => {
+    const directory = join(await temporaryDirectory(), 'nested');
+    const output = new FileBody(join(directory, 'recreated.log'), 0o700).open();
+    output.append('one');
+    await output.flush();
+    await rm(directory, { recursive: true });
+
+    output.append('two');
+    await output.flush();
+
+    expect(output.error()).toBeUndefined();
+    expect(await readFile(join(directory, 'recreated.log'), 'utf8')).toBe('two');
+    if (process.platform !== 'win32') expect((await stat(directory)).mode & 0o777).toBe(0o700);
+  });
+
   it('surfaces persistence failures through flush and error state', async () => {
     const directory = await temporaryDirectory();
     const file = join(directory, 'not-a-directory');
@@ -301,6 +353,46 @@ describe('ExternalFileBody', () => {
     await output.close();
     unfollow();
     expect(chunks.map((chunk) => chunk.text).join('')).toBe('second\ntail');
+  });
+
+  it('asks a quiet file for output less often, and at the full rate again once output arrives', async () => {
+    const path = join(await temporaryDirectory(), 'quiet.log');
+    await writeFile(path, '');
+    const probe = await open(path, 'r');
+    const proto = Object.getPrototypeOf(probe) as {
+      stat: () => Promise<{ size: number }>;
+      read: (buffer: Buffer, offset: number, length: number, position: number) => Promise<{ bytesRead: number }>;
+    };
+    await probe.close();
+    let content = Buffer.from('first\n');
+    const looks = vi.spyOn(proto, 'stat').mockImplementation(async () => ({ size: content.length }));
+    const reads = vi.spyOn(proto, 'read').mockImplementation(async (buffer, offset, length, position) => ({
+      bytesRead: content.copy(buffer, offset, position, position + length),
+    }));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const output = new ExternalFileBody(path).open();
+    let heard = '';
+    const unfollow = output.follow!(0, (text) => { heard += text; });
+    const looksDuring = async (ms: number): Promise<number> => {
+      looks.mockClear();
+      await vi.advanceTimersByTimeAsync(ms);
+      return looks.mock.calls.length;
+    };
+    try {
+      await vi.waitFor(() => expect(heard).toBe('first\n'));
+      expect(await looksDuring(10_000)).toBeLessThanOrEqual(42);
+
+      content = Buffer.from('first\nsecond\n');
+      for (let waited = 0; waited < 250 && heard === 'first\n'; waited += 10) await vi.advanceTimersByTimeAsync(10);
+      expect(heard).toBe('first\nsecond\n');
+      expect(await looksDuring(50)).toBeGreaterThan(0);
+    } finally {
+      looks.mockRestore();
+      reads.mockRestore();
+      vi.useRealTimers();
+      unfollow();
+      await output.close();
+    }
   });
 
   it('waits for a deferred start offset before reading historical file bytes', async () => {

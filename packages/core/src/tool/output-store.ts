@@ -8,6 +8,7 @@ import type { ToolOutput, ToolOutputSnapshot, ToolOutputStore } from './types';
 const RETAIN_BYTES = 1024 * 1024;
 const DEFAULT_PREVIEW_BYTES = 32 * 1024;
 const FOLLOW_INTERVAL_MS = 50;
+const FOLLOW_QUIET_INTERVAL_MS = 250;
 const FOLLOW_CHUNK_BYTES = 256 * 1024;
 
 interface RestoredOutput {
@@ -33,6 +34,7 @@ class OutputBody {
   private chunks: string[];
   private failure: string | undefined;
   private writerHeld = false;
+  private unsaved: string[] = [];
   private queue: Promise<void> = Promise.resolve();
   private readonly appendListeners = new Set<(chunk: string, offset: number) => void>();
 
@@ -65,9 +67,11 @@ class OutputBody {
     const offset = this.totalBytes;
     if (text.length === 0) return offset;
     this.retain(text);
+    this.unsaved.push(text);
     this.queue = this.queue.then(async () => {
-      if (this.failure !== undefined) return;
-      await this.persist(text);
+      const batch = this.unsaved.splice(0);
+      if (batch.length === 0 || this.failure !== undefined) return;
+      await this.persist(batch);
     }).catch((error: unknown) => {
       this.failure ??= errorMessage(error);
     });
@@ -120,7 +124,7 @@ class OutputBody {
 
   follow?(_startOffset: number | (() => number | undefined), _listener: (chunk: string, offset: number) => void): () => void;
 
-  protected persist(_text: string): Promise<void> {
+  protected persist(_chunks: readonly string[]): Promise<void> {
     return Promise.resolve();
   }
 
@@ -153,20 +157,35 @@ class OutputBody {
 
 export class FileBody extends OutputBody {
   readonly path: string;
+  private directoryReady = false;
 
   constructor(path: string, private readonly directoryMode?: number) {
     super(restoreFile(path));
     this.path = path;
   }
 
-  protected override async persist(text: string): Promise<void> {
+  protected override async persist(chunks: readonly string[]): Promise<void> {
+    const data = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
+    if (this.directoryReady) {
+      try {
+        await appendFile(this.path, data);
+        return;
+      } catch (error) {
+        if (!isMissingFile(error)) throw error;
+      }
+    }
+    await this.prepareDirectory();
+    await appendFile(this.path, data);
+  }
+
+  private async prepareDirectory(): Promise<void> {
     const directory = dirname(this.path);
     await mkdir(directory, { recursive: true, mode: this.directoryMode });
     if (this.directoryMode !== undefined) {
       await chmod(directory, this.directoryMode);
       await chmod(dirname(directory), this.directoryMode);
     }
-    await appendFile(this.path, text);
+    this.directoryReady = true;
   }
 
   protected override async readPersisted(offset: number, maxBytes: number): Promise<string | undefined> {
@@ -195,7 +214,8 @@ interface FileFollower {
   readonly getStartOffset?: () => number | undefined;
   readonly decoder: StringDecoder;
   readonly listener: (chunk: string, offset: number) => void;
-  timer?: ReturnType<typeof setInterval>;
+  pollDelayMs: number;
+  timer?: ReturnType<typeof setTimeout>;
   file?: FileHandle;
   pumping?: Promise<void>;
   stopped: boolean;
@@ -221,21 +241,27 @@ export class ExternalFileBody extends FileBody {
       getStartOffset: typeof startOffset === 'function' ? startOffset : undefined,
       decoder: new StringDecoder('utf8'),
       listener,
+      pollDelayMs: FOLLOW_INTERVAL_MS,
       stopped: false,
     };
-    follower.timer = setInterval(() => {
-      if (this.followersClosed) {
-        if (!follower.pumping) void this.finishFollower(follower);
-      } else {
-        void this.pump(follower, false).catch(() => {});
-      }
-    }, FOLLOW_INTERVAL_MS);
-    follower.timer.unref?.();
     this.followers.add(follower);
-    void this.pump(follower, false).catch(() => {});
+    void this.pollFollower(follower);
     return () => {
       this.stopFollower(follower);
     };
+  }
+
+  private async pollFollower(follower: FileFollower): Promise<void> {
+    const { offset } = follower;
+    if (this.followersClosed) await this.finishFollower(follower);
+    else await this.pump(follower, false).catch(() => {});
+    if (follower.stopped) return;
+    const quiet = follower.offset !== undefined && follower.offset === offset;
+    follower.pollDelayMs = quiet ? Math.min(follower.pollDelayMs * 2, FOLLOW_QUIET_INTERVAL_MS) : FOLLOW_INTERVAL_MS;
+    follower.timer = setTimeout(() => {
+      void this.pollFollower(follower);
+    }, follower.pollDelayMs);
+    follower.timer.unref?.();
   }
 
   override async drain(): Promise<void> {
@@ -264,7 +290,7 @@ export class ExternalFileBody extends FileBody {
   private stopFollower(follower: FileFollower): void {
     if (follower.stopped) return;
     follower.stopped = true;
-    if (follower.timer !== undefined) clearInterval(follower.timer);
+    if (follower.timer !== undefined) clearTimeout(follower.timer);
     this.followers.delete(follower);
     const file = follower.file;
     follower.file = undefined;
