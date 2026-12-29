@@ -3,10 +3,12 @@ import { agent as subagent, bash, call, held, httpError, reply, say, type Script
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { IAgentLoopService } from '#/agent/loop/loop';
+import { IHostPressureService } from '#/features/swarm/app/hostPressure';
 import { InMemoryStorageService } from '#/persistence/backends/memory/inMemoryStorageService';
 import { IAgentLifecycleService } from '#/session/agentLifecycle/agentLifecycle';
 
 import {
+  appService,
   createCommandRunner,
   execEnvServices,
   externalHookServices,
@@ -26,6 +28,7 @@ const FAST = {
 };
 const HINT = '<resume_hint>Call AgentSwarm with resume_agent_ids using the agent_id values in this result to continue unfinished work.</resume_hint>';
 const STOPPED = 'The user stopped this subagent.';
+const EVERY_700_MS = { launchIntervalMs: 700 };
 const slowDown = httpError(429, { message: 'Slow down.' });
 
 let session: TestAgentContext;
@@ -41,7 +44,7 @@ afterEach(async () => {
 async function open(...inputs: TestAgentInput[]): Promise<void> {
   session = await openTestAgent(
     execEnvServices({ processRunner: createCommandRunner('the command ran') }),
-    { initialConfig: { loopControl: { maxAttemptsPerStep: 1 } } },
+    { initialConfig: { loopControl: { maxAttemptsPerStep: 1 }, swarm: EVERY_700_MS } },
     ...inputs,
     { model: model() },
   );
@@ -136,7 +139,7 @@ const report = (text = model().requests('main').at(-1)!.texts('tool').at(-1)!) =
 const fine = (name: number) => `<subagent item="${name}" outcome="completed">${name} is fine</subagent>`;
 const stopped = (name: number, state = 'started') => `<subagent item="${name}" state="${state}" outcome="aborted">${STOPPED}</subagent>`;
 
-it('a large swarm starts one subagent, the second on its first token and one more every 0.7 seconds', async () => {
+it('with a fixed interval of 700 ms a swarm starts one subagent, the second on its first token and one more every 0.7 seconds', async () => {
   vi.stubEnv(LIMIT, ' ');
   await open();
   heldParts(1, 2, 3, 4, 5, 6, 7, 8);
@@ -171,17 +174,17 @@ it('the user can limit how many subagents run at once, and a limit that is not a
   await pass(700, 1);
   await pass(700);
   await finish(1, 2);
-  await pass(700, 1);
+  await pass(0, 1);
   await pass(700, 1);
   await pass(700);
   await finish(3);
-  await pass(700, 1);
+  await pass(0, 1);
   await finish(4);
   await pass(700, 1);
   await finish(5, 6, 7);
   await ended;
 
-  expect(timeline()).toEqual([[0, 1], [0, 2], [700, 3], [2100, 4], [2800, 5], [4200, 6], [4900, 7]]);
+  expect(timeline()).toEqual([[0, 1], [0, 2], [700, 3], [1400, 4], [2100, 5], [2800, 6], [3500, 7]]);
   expect(report()).toEqual(['<summary>completed: 7</summary>', ...[1, 2, 3, 4, 5, 6, 7].map(fine)]);
 });
 
@@ -198,25 +201,21 @@ it('when the provider limits the rate, the swarm slows down and tries the reject
   await reject('reject 2');
   await pass(2999);
   await pass(1, 1);
-  await pass(4000);
-  await finish(1);
-  await pass(0, 1);
-  await finish(4);
-  await pass(3000, 1);
-  await finish(5);
+  await pass(1500, 1);
   await reject('reject 2 again');
-  await pass(3000, 1);
-  await finish(3);
-  await pass(3000, 1);
-  await finish(6);
-  await pass(3000, 1);
-  await finish(7, 8);
+  await pass(2999);
+  await pass(1, 1);
+  await pass(1500, 1);
+  await pass(750, 1);
+  await finish(1, 3, 4, 5, 6, 7, 8);
+  await pass(749);
+  await pass(1, 1);
   model().hold('reject 2 for good').release();
   await ended;
 
   expect(timeline()).toEqual([
     [0, 1], [0, 2], [700, 3], [1400, 4], [2100, 5],
-    [5100, 2], [9100, 3], [12_100, 6], [15_100, 7], [18_100, 2], [21_100, 8],
+    [5100, 3], [6600, 2], [9600, 6], [11_100, 7], [11_850, 8], [12_600, 2],
   ]);
   const [first, retried] = requests().filter(({ firstUserText }) => firstUserText === 'Check part 3.');
   expect(retried!.view.messages).toEqual(first!.view.messages);
@@ -249,11 +248,11 @@ it('when the provider limits the rate, the swarm slows down and tries the reject
     status: 'running', detached: false, model: 'mock-model', thinkingEffort: 'off', parentToolCallId: model().callId(0, 0), endedAt: null,
   });
   expect(over).toEqual({
-    ...begun, status: 'completed', endedAt: Number(begun!['startedAt']) + 14_400, resultSummary: '3 is fine', stateReason: undefined, stopReason: undefined,
+    ...begun, status: 'completed', endedAt: Number(begun!['startedAt']) + 11_150, resultSummary: '3 is fine', stateReason: undefined, stopReason: undefined,
   });
 });
 
-it('after a rate limit the free places are filled one every three seconds, even when a subagent is slow to start', async () => {
+it('after a rate limit one subagent starts every three seconds until one gets an answer, even when they are slow to start', async () => {
   await open();
   part(2, held('reject 2', slowDown), heldPart(2));
   heldParts(1, 3, 4, 5, 6, 7);
@@ -263,18 +262,18 @@ it('after a rate limit the free places are filled one every three seconds, even 
   for (let name = 3; name <= 5; name += 1) await pass(700, 1);
   await reject('reject 2');
   await finish(1, 3, 4);
-  vi.advanceTimersByTime(8000);
+  vi.advanceTimersByTime(6000);
   await pass(0, 2);
-  await pass(2999);
+  await pass(1499);
   await pass(1, 1);
   await finish(2, 5, 6, 7);
   await ended;
 
-  expect(timeline()).toEqual([[0, 1], [0, 2], [700, 3], [1400, 4], [2100, 5], [10_100, 2], [10_100, 6], [13_100, 7]]);
+  expect(timeline()).toEqual([[0, 1], [0, 2], [700, 3], [1400, 4], [2100, 5], [8100, 2], [8100, 6], [9600, 7]]);
   expect(report()).toEqual(['<summary>completed: 7</summary>', ...[1, 2, 3, 4, 5, 6, 7].map(fine)]);
 });
 
-it('when every subagent is rejected the swarm keeps trying one at a time, until the user stops it', async () => {
+it('when every subagent is rejected the swarm keeps trying one every three seconds, until the user stops it', async () => {
   await open();
   part(1, held('reject 1', slowDown), held('reject 1 again', slowDown));
   part(2, held('reject 2', slowDown), held('reject 2 again', slowDown));
@@ -284,24 +283,24 @@ it('when every subagent is rejected the swarm keeps trying one at a time, until 
   await pass(10_000, 1);
   await reject('reject 1');
   await reject('reject 2');
-  await pass(3000, 1);
-  await pass(2000);
-  await reject('reject 2 again');
   await pass(2999);
   await pass(1, 1);
   await reject('reject 1 again');
+  await pass(2999);
+  await pass(1, 1);
+  await reject('reject 2 again');
   await session.rpc.cancel({});
   await ended;
 
-  expect(timeline()).toEqual([[0, 1], [10_000, 2], [13_000, 2], [18_000, 1]]);
+  expect(timeline()).toEqual([[0, 1], [10_000, 2], [13_000, 1], [16_000, 2]]);
   expect(report(await ask(say('Stopped.')))).toEqual(['<summary>aborted: 2</summary>', HINT, stopped(1), stopped(2)]);
   expect([toldAbout('cancelled'), toldAbout('failed')]).toEqual([[1, 2], []]);
   expect(tasksEnded()).toEqual([[1, 'killed', STOPPED], [2, 'killed', STOPPED]]);
 });
 
-it('after a rate limit the swarm gets one place back every three quiet minutes, up to the limit set by the user', async () => {
+it('after a rate limit the swarm is soon back at the limit set by the user', async () => {
   vi.stubEnv(LIMIT, '3');
-  await open({ initialConfig: { swarm: { timeoutMs: 0 } } });
+  await open();
   heldParts(1, 4, 5, 6);
   part(2, held('reject 2', slowDown), heldPart(2));
   part(3, held('reject 3', slowDown), heldPart(3));
@@ -314,42 +313,40 @@ it('after a rate limit the swarm gets one place back every three quiet minutes, 
   await reject('reject 2');
   await pass(2000);
   await reject('reject 3');
-  await pass(3 * MINUTE - 1);
+  await pass(2999);
   await pass(1, 1);
-  await pass(3 * MINUTE - 1000);
+  await pass(1500, 1);
+  await pass(MINUTE);
   await finish(4);
   await pass(0, 1);
-  await pass(1000, 1);
-  await pass(3 * MINUTE);
   await finish(3);
-  await pass(0, 1);
+  await pass(700, 1);
   await finish(2, 5, 6);
   await ended;
 
-  expect(timeline()).toEqual([[0, 1], [0, 2], [700, 3], [1400, 4], [183_400, 3], [362_400, 2], [363_400, 5], [543_400, 6]]);
+  expect(timeline()).toEqual([[0, 1], [0, 2], [700, 3], [1400, 4], [6400, 2], [7900, 3], [67_900, 5], [68_600, 6]]);
   expect(report()).toEqual(['<summary>completed: 6</summary>', ...[1, 2, 3, 4, 5, 6].map(fine)]);
 });
 
 it('a subagent that the user stops or that runs out of time leaves the others working, and waiting does not use up its time', async () => {
   vi.stubEnv(LIMIT, '2');
-  await open({ initialConfig: { swarm: { timeoutMs: 5000 } } });
+  await open({ initialConfig: { swarm: { ...EVERY_700_MS, timeoutMs: 5000 } } });
   heldParts(1, 2, 3, 4);
   const ended = session.untilTurnEnd();
   await start(check(1, 4), say('Done.'));
   await pass(0, 2);
   await pass(4000);
   session.get(IAgentLifecycleService).handleOf(idOf(1))!.accessor.get(IAgentLoopService).cancel();
-  await pass(700, 1);
-  await pass(299);
-  await pass(1);
-  await pass(700, 1);
+  await pass(0, 1);
+  await pass(999);
+  await pass(1, 1);
   await pass(3999);
   await finish(3);
   await pass(1000);
   await finish(4);
   await ended;
 
-  expect(timeline()).toEqual([[0, 1], [0, 2], [4700, 3], [5700, 4]]);
+  expect(timeline()).toEqual([[0, 1], [0, 2], [4000, 3], [5000, 4]]);
   expect(report()).toEqual([
     '<summary>completed: 2, failed: 1, aborted: 1</summary>',
     HINT,
@@ -587,7 +584,7 @@ it('a swarm can continue a subagent whose previous run is still being saved and 
 });
 
 it('waiting for warmup does not count toward the subagent timeout', async () => {
-  await open({ initialConfig: { swarm: { timeoutMs: 3000 } } });
+  await open({ initialConfig: { swarm: { ...EVERY_700_MS, timeoutMs: 3000 } } });
   part(1, heldBeforeToken(1));
   heldParts(2, 3);
   const ended = session.untilTurnEnd();
@@ -668,7 +665,7 @@ it('first-token warmup starts the second subagent after ten seconds without a to
   expect(report()).toEqual(['<summary>completed: 3</summary>', fine(1), fine(2), fine(3)]);
 });
 
-it('a rate limit during first-token warmup keeps the retry schedule after the first token and timeout', async () => {
+it('a rate limit during first-token warmup ends the warmup, and each answer after it halves the wait for the next start', async () => {
   await open();
   part(1, held('reject 1', slowDown), heldPart(1));
   heldParts(2, 3, 4);
@@ -678,20 +675,15 @@ it('a rate limit during first-token warmup keeps the retry schedule after the fi
   await reject('reject 1');
   await pass(2999);
   await pass(1, 1);
-  await finish(1);
-  await pass(2999);
+  await pass(1499);
   expect(timeline()).toEqual([[0, 1], [3000, 1]]);
   await pass(1, 1);
-  await finish(2);
-  await pass(3000, 1);
-  await finish(3);
-  await pass(1000);
-  expect(timeline()).toEqual([[0, 1], [3000, 1], [6000, 2], [9000, 3]]);
-  await pass(2000, 1);
-  await finish(4);
+  await pass(750, 1);
+  await pass(700, 1);
+  await finish(1, 2, 3, 4);
   await ended;
 
-  expect(timeline()).toEqual([[0, 1], [3000, 1], [6000, 2], [9000, 3], [12_000, 4]]);
+  expect(timeline()).toEqual([[0, 1], [3000, 1], [4500, 2], [5250, 3], [5950, 4]]);
   expect(toldAbout('suspended')).toEqual([1]);
   expect(report()).toEqual(['<summary>completed: 4</summary>', ...[1, 2, 3, 4].map(fine)]);
 });
@@ -716,4 +708,88 @@ it('starts queued subagents without waiting for the timeout when the leader fail
     fine(2),
     fine(3),
   ]);
+});
+
+it('by default each answer halves the wait for the next start', async () => {
+  await open({ initialConfig: { swarm: {} } });
+  heldParts(1, 2, 3, 4, 5, 6);
+  const ended = session.untilTurnEnd();
+  await start(check(1, 6), say('Done.'));
+  await pass(0, 2);
+  await pass(349);
+  await pass(1, 1);
+  await pass(175, 1);
+  await pass(87, 1);
+  await pass(43, 1);
+  await finish(1, 2, 3, 4, 5, 6);
+  await ended;
+
+  expect(timeline()).toEqual([[0, 1], [0, 2], [350, 3], [525, 4], [612, 5], [655, 6]]);
+  expect(report()).toEqual(['<summary>completed: 6</summary>', ...[1, 2, 3, 4, 5, 6].map(fine)]);
+});
+
+it('a rejected subagent is tried again when the provider says so', async () => {
+  await open();
+  heldParts(1);
+  part(2, httpError(429, { message: 'Slow down.', retryAfterSeconds: 20 }), heldPart(2));
+  const ended = session.untilTurnEnd();
+  await start(check(1, 2), say('Done.'));
+  await pass(0, 2);
+  await until(() => told('subagent.suspended').length === 1);
+  await pass(19_999);
+  await pass(1, 1);
+  await finish(1, 2);
+  await ended;
+
+  expect(timeline()).toEqual([[0, 1], [0, 2], [20_000, 2]]);
+  expect(report()).toEqual(['<summary>completed: 2</summary>', fine(1), fine(2)]);
+});
+
+it('no subagent is started while the provider makes a running one wait and ask again', async () => {
+  await open({ initialConfig: { loopControl: { maxAttemptsPerStep: 2 } } });
+  heldParts(1, 3, 4);
+  part(2, httpError(429, { message: 'Slow down.', retryAfterSeconds: 5 }), heldPart(2));
+  const ended = session.untilTurnEnd();
+  await start(check(1, 4), say('Done.'));
+  await pass(0, 2);
+  await pass(4999);
+  await pass(1, 2);
+  await pass(1499);
+  await pass(1, 1);
+  await finish(1, 2, 3, 4);
+  await ended;
+
+  expect(timeline()).toEqual([[0, 1], [0, 2], [5000, 2], [5000, 3], [6500, 4]]);
+  expect(told('subagent.suspended')).toEqual([]);
+  expect(report()).toEqual(['<summary>completed: 4</summary>', ...[1, 2, 3, 4].map(fine)]);
+});
+
+it('subagents wait to start while the server is short of room, and one always runs so that the swarm finishes', async () => {
+  let tell = (_high: boolean): void => {};
+  await open(appService(IHostPressureService, {
+    _serviceBrand: undefined,
+    watch: (listener) => {
+      tell = listener;
+      return { dispose: () => { tell = () => {}; } };
+    },
+  }));
+  heldParts(1, 2, 3, 4, 5);
+  const ended = session.untilTurnEnd();
+  await start(check(1, 5), say('Done.'));
+  await pass(0, 2);
+  tell(true);
+  await pass(5 * MINUTE);
+  await finish(1);
+  await pass(MINUTE);
+  await finish(2);
+  await pass(0, 1);
+  await pass(MINUTE);
+  tell(false);
+  await pass(0, 1);
+  await pass(700, 1);
+  await finish(3, 4, 5);
+  await ended;
+
+  expect(timeline()).toEqual([[0, 1], [0, 2], [360_000, 3], [420_000, 4], [420_700, 5]]);
+  expect(report()).toEqual(['<summary>completed: 5</summary>', ...[1, 2, 3, 4, 5].map(fine)]);
 });

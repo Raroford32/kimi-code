@@ -2,7 +2,7 @@ import { TaskControl } from '@moonshot-ai/core/task/control';
 import type { AgentTaskLifecycleBridge } from '#/features/task/agent/taskLifecycle';
 import type { SubagentTaskInfo } from '#/features/task/agent/types';
 
-import type { AgentRunAttemptHandle } from './agentRunBatch';
+import type { AgentRunAttemptHandle, AgentRunSuspendedEvent } from './agentRunBatch';
 import type { SessionSwarmRunResult, SessionSwarmTask } from './sessionSwarm';
 
 type MemberProjection = {
@@ -62,10 +62,10 @@ export class SwarmMemberTasks {
     control.start();
   }
 
-  suspended(member: SessionSwarmTask, reason: string): void {
-    const entry = this.members.get(member);
+  suspended(event: AgentRunSuspendedEvent): void {
+    const entry = this.members.get(event.task);
     if (entry === undefined || entry.control?.settled === true) return;
-    entry.info = { ...entry.info, stateReason: reason };
+    entry.info = { ...entry.info, stateReason: event.reason };
   }
 
   settled(result: SessionSwarmRunResult): void {

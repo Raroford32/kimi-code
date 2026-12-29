@@ -1,8 +1,15 @@
-import { APIProviderRateLimitError, isProviderRateLimitError } from '#/features/providerCatalog/catalog/errors';
+import {
+  APIProviderQuotaExhaustedError,
+  APIProviderRateLimitError,
+  isLlmErrorMessage,
+  isProviderRateLimitError,
+} from '#/features/providerCatalog/catalog/errors';
 
 import { userCancellationReason } from '#/_base/utils/abort';
 import type { IDisposable } from '#/_base/di/lifecycle';
 import type { IAgentScopeHandle } from '#/_base/di/scope';
+import { readRetryAfterMs } from '@moonshot-ai/core/llm/policy/retry';
+import type { LlmRetry } from '@moonshot-ai/core/llm/response';
 import { codePointBoundaryStart } from '@moonshot-ai/core/utils/code-points';
 import { IEventBus } from '#/app/event/eventBus';
 import type { ContextMessage, PromptOrigin } from '#/agent/contextMemory/types';
@@ -18,7 +25,7 @@ import { CoreLoopEvent, onCoreLoopEvent } from '#/agent/loop/coreLoopEvent';
 import { agentContextOf } from '#/agent/scopeContext/scopeContext';
 import { ISessionUsageService } from '#/features/usage/session/sessionUsage';
 
-import type { AgentRunCompletion, AgentRunHandle, AgentRunRequest } from './subagent';
+import type { AgentRunCompletion, AgentRunHandle, AgentRunRequest, RunAgentOptions } from './subagent';
 
 export const AGENT_RUN_PROMPT_ORIGIN: PromptOrigin = {
   kind: 'system_trigger',
@@ -33,10 +40,9 @@ const PARTIAL_OUTPUT_TRUNCATED_MARKER = '[earlier text truncated]';
 
 type CompletedTurnResult = Extract<TurnResult, { readonly type: 'completed' }>;
 
-export interface RunAgentTurnOptions {
-  readonly signal: AbortSignal;
-  readonly onReady?: () => void;
-}
+export type RunAgentTurnOptions = RunAgentOptions;
+
+type ModelResponseListener = Pick<RunAgentOptions, 'onModelAnswered' | 'onModelRefused'>;
 
 export async function runAgentTurn(
   target: IAgentScopeHandle,
@@ -49,7 +55,7 @@ export async function runAgentTurn(
   if (request.kind === 'retry') {
     await loop.ready();
     options.signal.throwIfAborted();
-    const output = collectLoopOutput(bus, options.onReady);
+    const output = collectLoopOutput(bus, options, options.onReady);
     const completion = watchRunCompletion(target, options.signal, {
       retry: () => loop.retry(),
     }).finally(() => {
@@ -58,7 +64,7 @@ export async function runAgentTurn(
     return { agentId: target.id, completion, partialOutput: () => output.text() };
   }
 
-  const output = collectRunOutput(bus);
+  const output = collectRunOutput(bus, options);
   let promptId: string | undefined;
   let boundTurnId: number | undefined;
   let sawOutputStep = false;
@@ -309,6 +315,10 @@ function classifyTurnResult(result: TurnResult): CompletedTurnResult {
     case 'failed':
     case 'blocked': {
       const error = result.error;
+      if (isLlmErrorMessage(error) && error.kind === 'quota_exhausted') {
+        const { message } = toKimiErrorPayload(error);
+        throw new APIProviderQuotaExhaustedError(message, error.requestId, error.retryAfterMs, undefined, { statusCode: error.statusCode });
+      }
       if (isProviderRateLimitError(error)) throw toRunError(error);
       const payload = toKimiErrorPayload(error);
       if (payload.code === ErrorCodes.PROVIDER_RATE_LIMIT) {
@@ -343,7 +353,9 @@ function toRunError(error: unknown): Error {
   if (error instanceof Error) return error;
   if (error === undefined || error === null) return new Error('Agent turn failed');
   if (typeof error === 'string') return new Error(error);
-  return fromErrorPayload(toKimiErrorPayload(error));
+  const runError = fromErrorPayload(toKimiErrorPayload(error));
+  const retryAfterMs = isLlmErrorMessage(error) ? readRetryAfterMs(error) : undefined;
+  return retryAfterMs === undefined ? runError : Object.assign(runError, { retryAfterMs });
 }
 
 function providerRateLimitErrorFromPayload(error: KimiErrorPayload): APIProviderRateLimitError {
@@ -381,21 +393,47 @@ interface LoopOutputCollector extends IDisposable {
   text(): string;
 }
 
-function collectLoopOutput(bus: IEventBus, onReady?: () => void): LoopOutputCollector {
+class ModelResponseWatch {
+  private awaiting = true;
+
+  constructor(private readonly listener: ModelResponseListener) {}
+
+  requested(): void {
+    this.awaiting = true;
+  }
+
+  answered(): void {
+    if (!this.awaiting) return;
+    this.awaiting = false;
+    this.listener.onModelAnswered?.();
+  }
+
+  retrying(event: LlmRetry): void {
+    this.awaiting = true;
+    if (event.error.kind !== 'overloaded' && !isProviderRateLimitError(event.error)) return;
+    this.listener.onModelRefused?.(readRetryAfterMs(event.error));
+  }
+}
+
+function collectLoopOutput(bus: IEventBus, listener: ModelResponseListener, onReady?: () => void): LoopOutputCollector {
   const text = new RunText();
+  const responses = new ModelResponseWatch(listener);
   let ready = false;
   const subscriptions = [
     onCoreLoopEvent(bus, 'step.started', () => {
       text.startStep();
+      responses.requested();
       if (ready) return;
       ready = true;
       onReady?.();
     }),
     onCoreLoopEvent(bus, 'llm.delta.part', (event) => {
+      responses.answered();
       if (event.part.type !== 'text') return;
       text.append(event.part.text);
     }),
     onCoreLoopEvent(bus, 'llm.retry', (event) => {
+      responses.retrying(event);
       if (event.reason === 'recovery') return;
       text.discardStep();
     }),
@@ -408,8 +446,9 @@ function collectLoopOutput(bus: IEventBus, onReady?: () => void): LoopOutputColl
   };
 }
 
-function collectRunOutput(bus: IEventBus): RunOutputCollector {
+function collectRunOutput(bus: IEventBus, listener: ModelResponseListener): RunOutputCollector {
   const turns = new Map<number, RunText>();
+  const responses = new ModelResponseWatch(listener);
   let bound = false;
   let boundTurnId: number | undefined;
   const textOf = (turnId: number): RunText | undefined => {
@@ -423,13 +462,16 @@ function collectRunOutput(bus: IEventBus): RunOutputCollector {
   };
   const subscriptions = [
     onCoreLoopEvent(bus, 'step.started', (event) => {
+      responses.requested();
       textOf(event.turnId)?.startStep();
     }),
     onCoreLoopEvent(bus, 'llm.delta.part', (event) => {
+      responses.answered();
       if (event.part.type !== 'text') return;
       textOf(event.turnId)?.append(event.part.text);
     }),
     onCoreLoopEvent(bus, 'llm.retry', (event) => {
+      responses.retrying(event);
       if (event.reason === 'recovery') return;
       textOf(event.turnId)?.discardStep();
     }),

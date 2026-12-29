@@ -1,13 +1,19 @@
 import { isProviderRateLimitError } from '#/features/providerCatalog/catalog/errors';
 import { type TokenUsage } from '@moonshot-ai/core/llm/usage';
+import { DEFAULT_TASK_STOP_GRACE_MS } from '@moonshot-ai/core/task/control';
 import * as retry from 'retry';
 
+import type { IDisposable } from '#/_base/di/lifecycle';
 import { isUserCancellation } from '#/_base/utils/abort';
-import { setClampedTimeout } from '#/_base/utils/timer';
+import { readRetryAfterMs } from '#/_base/utils/retry';
+import { MAX_TIMER_DELAY_MS, setClampedTimeout } from '#/_base/utils/timer';
 import { BugIndicatingError, Error2, ErrorCodes } from '#/errors';
 import type { SubagentSpawnPlan } from '#/features/subagent/session/spawn';
+import type { IHostPressureService } from '#/features/swarm/app/hostPressure';
+import { DEFAULT_SWARM_RETRY_MAX_DELAY_MS, DEFAULT_SWARM_STOP_GRACE_MS } from '#/features/swarm/configSection';
+import { LaunchPacer } from './launchPacer';
 import type { SessionSwarmRunResult, SessionSwarmTask } from './sessionSwarm';
-import type { SwarmProgress } from './swarmProgress';
+import type { SwarmProgress, SwarmWaitReason } from './swarmProgress';
 
 export interface AgentRunAttemptOptions {
   readonly parentToolCallId: string;
@@ -18,6 +24,8 @@ export interface AgentRunAttemptOptions {
   readonly runInBackground: boolean;
   readonly signal: AbortSignal;
   readonly onReady?: () => void;
+  readonly onModelAnswered?: () => void;
+  readonly onModelRefused?: (retryAfterMs: number | undefined) => void;
   readonly suppressRateLimitFailureEvent?: boolean;
 }
 
@@ -32,7 +40,6 @@ export type AgentRunAttemptHandle = {
   readonly profileName: string;
   readonly model?: string;
   readonly thinkingEffort?: string;
-  readonly firstToken?: Promise<void>;
   readonly completion: Promise<{
     readonly result: string;
     readonly usage?: TokenUsage;
@@ -40,13 +47,12 @@ export type AgentRunAttemptHandle = {
   }>;
 };
 
-const INITIAL_LAUNCH_INTERVAL_MS = 700;
 const RATE_LIMIT_RETRY_BASE_MS = 3000;
 const RATE_LIMIT_RETRY_FACTOR = 2;
-const RATE_LIMIT_CAPACITY_SHRINK_INTERVAL_MS = 2000;
-const RATE_LIMIT_CAPACITY_RECOVERY_INTERVAL_MS = 3 * 60 * 1000;
 const RATE_LIMIT_SUSPENDED_REASON = 'Provider rate limit; subagent requeued for retry.';
 const MEMBER_STOPPED_MESSAGE = 'The user stopped this subagent.';
+// The tool executor drops the result of a stopped AgentSwarm call after DEFAULT_TASK_STOP_GRACE_MS, and the parent would lose every member's report.
+const USER_STOP_GRACE_MS = DEFAULT_TASK_STOP_GRACE_MS / 2;
 
 const AGENT_SWARM_MAX_CONCURRENCY_ENV = 'KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY';
 const WARMUP_SIGNAL_TIMEOUT_MS = 10_000;
@@ -84,6 +90,7 @@ type RateLimitedOutcome = {
   readonly type: 'rate_limited';
   readonly agentId: string;
   readonly error: string;
+  readonly retryAfterMs: number | undefined;
 };
 
 type AttemptOutcome<T> = AgentRunResult<T> | RateLimitedOutcome;
@@ -93,21 +100,39 @@ type TaskState<T> = {
   readonly task: QueuedAgentRunTask<T>;
   agentId?: string;
   retryAgentId?: string;
-  retryCount: number;
-  retryReadyAt: number;
+  attempts: number;
+  refusals: number;
+  refusedSince: number;
+  retryAt: number;
   started: boolean;
+  abandoned: boolean;
 };
 
 type ActiveAttempt<T> = {
   readonly state: TaskState<T>;
   readonly controller: AbortController;
   cleanup: () => void;
+  stopTimer: ReturnType<typeof setTimeout> | undefined;
+  readonly pace: number;
+  readonly launchedAt: number;
   ready: boolean;
+  answered: boolean;
+  outvoted: boolean;
   timedOut: boolean;
+};
+
+type LaunchWait = {
+  readonly reason: SwarmWaitReason;
+  readonly at?: number;
 };
 
 export type AgentRunBatchOptions<T = unknown> = {
   readonly maxConcurrency?: number;
+  readonly launchIntervalMs?: number;
+  readonly retryMaxDelayMs?: number;
+  readonly retryBudgetMs?: number;
+  readonly stopGraceMs?: number;
+  readonly hostPressure?: Pick<IHostPressureService, 'watch'>;
   readonly signal?: AbortSignal;
   readonly onStarted?: (task: QueuedAgentRunTask<T>, handle: AgentRunAttemptHandle) => void;
   readonly onSettled?: (result: AgentRunResult<T>) => void;
@@ -116,30 +141,39 @@ export type AgentRunBatchOptions<T = unknown> = {
 
 export class AgentRunBatch<T> {
   private readonly states: Array<TaskState<T>>;
-  private readonly pending: Array<TaskState<T>>;
-  private readonly results: Array<AgentRunResult<T> | undefined>;
+  private readonly queued: Set<TaskState<T>>;
+  private readonly suspended = new Set<TaskState<T>>();
   private readonly active = new Set<ActiveAttempt<T>>();
+  private readonly refused = new Set<ActiveAttempt<T>>();
+  private readonly results: Array<AgentRunResult<T> | undefined>;
+  private readonly settled = { completed: 0, failed: 0, aborted: 0 };
   private readonly controller = new AbortController();
   private readonly batchSignal: AbortSignal | undefined;
   private readonly batchAbortListener: () => void;
   private readonly pendingStopUnlinks: Array<() => void> = [];
   private readonly maxConcurrency: number | undefined;
-  private warmupGateOpen = false;
-  private normalLaunchCount = 0;
-  private normalLaunchTimer: ReturnType<typeof setTimeout> | undefined;
-  private rateLimitLaunchTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly retryMaxDelayMs: number;
+  private readonly refusalHoldMs: number;
+  private readonly retryBudgetMs: number;
+  private readonly stopGraceMs: number;
+  private readonly pacer: LaunchPacer;
+  private startingUp = 0;
+  private launched = false;
+  private warmupEndsAt = Number.NEGATIVE_INFINITY;
+  private refusalHoldSince = Number.NEGATIVE_INFINITY;
+  private hostPressureWatch: IDisposable | undefined;
+  private activeUnderPressure = Number.POSITIVE_INFINITY;
+  private epochOffset = Date.now() - performance.now();
+  private wakeupTimer: ReturnType<typeof setTimeout> | undefined;
+  private wait: LaunchWait | undefined;
+  private lastError: string | undefined;
+  private reported: SwarmProgress | undefined;
+  private launching = false;
+  private rescheduling = false;
   private resolve: ((results: Array<AgentRunResult<T>>) => void) | undefined;
   private reject: ((error: unknown) => void) | undefined;
   private finished = false;
   private started = false;
-  private rateLimitMode = false;
-  private startedSuccessCount = 0;
-  private rateLimitCapacity = 1;
-  private lastRateLimitAt: number | undefined;
-  private lastCapacityShrinkAt: number | undefined;
-  private lastCapacityRecoveryAt: number | undefined;
-  private globalRetryIntervalMs = RATE_LIMIT_RETRY_BASE_MS;
-  private nextRateLimitLaunchAt = 0;
 
   constructor(
     private readonly launcher: AgentRunBatchLauncher,
@@ -147,14 +181,22 @@ export class AgentRunBatch<T> {
     private readonly options: AgentRunBatchOptions<T> = {},
   ) {
     this.maxConcurrency = options.maxConcurrency;
+    this.retryMaxDelayMs = unlimitedWhenZero(options.retryMaxDelayMs ?? DEFAULT_SWARM_RETRY_MAX_DELAY_MS);
+    this.refusalHoldMs = Math.min(this.retryMaxDelayMs, DEFAULT_SWARM_RETRY_MAX_DELAY_MS);
+    this.retryBudgetMs = unlimitedWhenZero(options.retryBudgetMs ?? 0);
+    this.stopGraceMs = options.stopGraceMs ?? DEFAULT_SWARM_STOP_GRACE_MS;
+    this.pacer = new LaunchPacer(options.launchIntervalMs);
     this.states = tasks.map((task, index) => ({
       index,
       task,
-      retryCount: 0,
-      retryReadyAt: 0,
+      attempts: 0,
+      refusals: 0,
+      refusedSince: 0,
+      retryAt: 0,
       started: false,
+      abandoned: false,
     }));
-    this.pending = [...this.states];
+    this.queued = new Set(this.states);
     this.results = Array.from({ length: tasks.length });
     this.batchSignal = options.signal;
     this.batchAbortListener = () => {
@@ -178,7 +220,7 @@ export class AgentRunBatch<T> {
       this.reject = reject;
 
       if (this.states.length === 0) {
-        this.finish([]);
+        resolve([]);
         return;
       }
 
@@ -189,112 +231,189 @@ export class AgentRunBatch<T> {
 
       this.batchSignal?.addEventListener('abort', this.batchAbortListener, { once: true });
       for (const state of this.states) this.watchPendingStop(state);
+      this.hostPressureWatch = this.options.hostPressure?.watch((high) => this.hostPressureChanged(high));
       this.schedule();
     });
   }
 
   private schedule(): void {
+    if (this.finished || this.launching) return;
+    this.clearWakeup();
+    this.launching = true;
+    this.wait = this.launchUntilHeld();
+    this.launching = false;
     if (this.finished) return;
-    if (this.finishIfComplete()) return;
-    if (this.controller.signal.aborted) return;
-
-    if (this.rateLimitMode) {
-      this.scheduleRateLimitLaunch();
-    } else {
-      this.scheduleNormalLaunch();
-    }
-  }
-
-  private scheduleNormalLaunch(): void {
-    if (this.finished || this.rateLimitMode || this.controller.signal.aborted) return;
-
-    if (
-      this.pending.length > 0 &&
-      !this.isAtConcurrencyLimit() &&
-      (this.normalLaunchCount === 0 || (this.warmupGateOpen && this.normalLaunchCount === 1))
-    ) {
-      this.startAttempt(this.pending.shift()!);
-      this.normalLaunchCount += 1;
-    }
-
-    if (this.pending.length === 0 || this.normalLaunchTimer !== undefined || this.isAtConcurrencyLimit()) return;
-
-    if (!this.warmupGateOpen) {
-      this.normalLaunchTimer = setTimeout(() => {
-        this.normalLaunchTimer = undefined;
-        this.openWarmupGate();
-      }, WARMUP_SIGNAL_TIMEOUT_MS);
+    if (this.unfinished === 0) {
+      this.end('failed', this.results as Array<AgentRunResult<T>>);
       return;
     }
+    if (this.wait?.at !== undefined) this.wakeUpAt(this.wait.at);
+    this.reportProgress();
+  }
 
-    this.normalLaunchTimer = setTimeout(() => {
-      this.normalLaunchTimer = undefined;
-      if (this.finished || this.rateLimitMode || this.pending.length === 0 || this.isAtConcurrencyLimit()) return;
-      this.startAttempt(this.pending.shift()!);
-      this.normalLaunchCount += 1;
+  private launchUntilHeld(): LaunchWait | undefined {
+    while (!this.controller.signal.aborted && this.queued.size + this.suspended.size > 0) {
+      const now = performance.now();
+      const wait = this.waitBeforeLaunch(now);
+      if (wait !== undefined) return wait;
+      this.startAttempt(this.takeNext(now), now);
+    }
+    return undefined;
+  }
+
+  private rescheduleSoon(): void {
+    if (this.rescheduling) return;
+    this.rescheduling = true;
+    queueMicrotask(() => {
+      this.rescheduling = false;
       this.schedule();
-    }, INITIAL_LAUNCH_INTERVAL_MS);
+    });
   }
 
-  private openWarmupGate(): void {
-    if (this.warmupGateOpen || this.finished || this.rateLimitMode || this.controller.signal.aborted) return;
-    this.warmupGateOpen = true;
-    if (this.normalLaunchTimer !== undefined) this.clearNormalTimer();
-    this.schedule();
-  }
-
-  private isAtConcurrencyLimit(): boolean {
-    return this.maxConcurrency !== undefined && this.active.size >= this.maxConcurrency;
-  }
-
-  private scheduleRateLimitLaunch(): void {
-    this.clearRateLimitTimer();
-    if (this.pending.length === 0) return;
-
-    const now = Date.now();
-    this.recoverRateLimitCapacity(now);
-    if (this.isAtConcurrencyLimit() || this.active.size >= this.rateLimitCapacity) {
-      this.scheduleRateLimitWakeup(this.nextRateLimitCapacityRecoveryAt(), now);
-      return;
+  private waitBeforeLaunch(now: number): LaunchWait | undefined {
+    if (this.maxConcurrency !== undefined && this.active.size >= this.maxConcurrency) {
+      return { reason: 'concurrency_limit' };
     }
-
-    const nextAllowedAt = Math.max(this.nextRateLimitLaunchAt, this.nextPendingReadyAt());
-    const nextWakeupAt = Math.min(nextAllowedAt, this.nextRateLimitCapacityRecoveryAt());
-    if (nextWakeupAt > now) {
-      this.scheduleRateLimitWakeup(nextWakeupAt, now);
-      return;
-    }
-
-    const pendingIndex = this.pending.findIndex((state) => state.retryReadyAt <= now);
-    if (pendingIndex === -1) return;
-
-    const [state] = this.pending.splice(pendingIndex, 1);
-    this.startAttempt(state!);
-    this.nextRateLimitLaunchAt = now + this.globalRetryIntervalMs;
-    this.scheduleNextRateLimitWakeup(now);
+    if (this.active.size >= this.activeUnderPressure) return { reason: 'host_pressure' };
+    const pacedAt = this.warmupEndsAt > now ? this.warmupEndsAt : this.pacer.nextLaunchAt(this.startingUp > 0);
+    // While the provider refuses a running member, more members would only be refused too. One is still launched now and then to find out.
+    const heldUntil = this.refused.size > 0 ? this.refusalHoldSince + this.refusalHoldMs : now;
+    const retryAt = this.queued.size > 0 ? now : this.earliestRetryAt();
+    const at = Math.max(pacedAt, heldUntil, retryAt);
+    if (at <= now) return undefined;
+    const limited = this.pacer.slowedDown || heldUntil > now || retryAt > now;
+    return { at, reason: limited ? 'rate_limit' : 'launch_pacing' };
   }
 
-  private startAttempt(state: TaskState<T>): void {
-    if (this.finished || this.controller.signal.aborted) return;
+  // Members that end free memory only when V8 collects it, so a member may take the place of one that ended. Each reading that still finds pressure takes away one more place, but never the last.
+  private hostPressureChanged(high: boolean): void {
+    this.activeUnderPressure = high ? Math.max(1, this.active.size - 1) : Number.POSITIVE_INFINITY;
+    if (high) this.pacer.startOver();
+    this.rescheduleSoon();
+  }
+
+  private takeNext(now: number): TaskState<T> {
+    for (const state of this.suspended) {
+      if (state.retryAt > now) continue;
+      this.suspended.delete(state);
+      return state;
+    }
+    const [state] = this.queued;
+    this.queued.delete(state!);
+    return state!;
+  }
+
+  private earliestRetryAt(): number {
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const { retryAt } of this.suspended) earliest = Math.min(earliest, retryAt);
+    return earliest;
+  }
+
+  private wakeUpAt(at: number): void {
+    this.wakeupTimer = setClampedTimeout(() => {
+      this.wakeupTimer = undefined;
+      this.schedule();
+    }, Math.ceil(at - performance.now()));
+  }
+
+  private endWarmup(): boolean {
+    if (this.warmupEndsAt <= performance.now()) return false;
+    this.warmupEndsAt = Number.NEGATIVE_INFINITY;
+    this.pacer.skipInterval();
+    return true;
+  }
+
+  private epochOf(at: number): number {
+    const offset = Date.now() - performance.now();
+    if (Math.abs(offset - this.epochOffset) > 1000) this.epochOffset = offset;
+    return Math.round(at + this.epochOffset);
+  }
+
+  private get unfinished(): number {
+    const { completed, failed, aborted } = this.settled;
+    return this.states.length - completed - failed - aborted;
+  }
+
+  private reportProgress(): void {
+    const { onProgress } = this.options;
+    if (onProgress === undefined) return;
+    const progress: SwarmProgress = {
+      total: this.states.length,
+      queued: this.queued.size,
+      running: this.active.size,
+      suspended: this.suspended.size,
+      ...this.settled,
+      nextAttemptAt: this.wait?.at === undefined ? undefined : this.epochOf(this.wait.at),
+      waitReason: this.wait?.reason,
+      lastError: this.lastError,
+    };
+    const { reported } = this;
+    if (reported !== undefined && Object.entries(progress).every(([key, value]) => reported[key as keyof SwarmProgress] === value)) return;
+    this.reported = progress;
+    onProgress(progress);
+  }
+
+  private startAttempt(state: TaskState<T>, now: number): void {
+    state.attempts += 1;
+    this.startingUp += 1;
+    this.refusalHoldSince = now;
+    if (!this.launched) {
+      this.launched = true;
+      this.warmupEndsAt = now + WARMUP_SIGNAL_TIMEOUT_MS;
+    }
 
     const attempt: ActiveAttempt<T> = {
       state,
       controller: new AbortController(),
       cleanup: () => {},
+      stopTimer: undefined,
+      pace: this.pacer.launched(now),
+      launchedAt: now,
       ready: false,
+      answered: false,
+      outvoted: false,
       timedOut: false,
     };
+    attempt.controller.signal.addEventListener('abort', () => this.expectStop(attempt), { once: true });
     attempt.cleanup = this.linkAttemptSignals(attempt, state.task);
     this.active.add(attempt);
 
     this.runAttempt(attempt).then(
       (outcome) => {
+        clearTimeout(attempt.stopTimer);
         this.handleAttemptOutcome(attempt, outcome);
       },
       (error) => {
+        clearTimeout(attempt.stopTimer);
         this.handleAttemptError(attempt, error);
       },
     );
+  }
+
+  private expectStop(attempt: ActiveAttempt<T>): void {
+    const graceMs = isUserCancellation(attempt.controller.signal.reason) ? USER_STOP_GRACE_MS : this.stopGraceMs;
+    if (graceMs <= 0) return;
+    attempt.stopTimer = setClampedTimeout(() => this.giveUpOn(attempt, graceMs), graceMs);
+  }
+
+  private giveUpOn(attempt: ActiveAttempt<T>, graceMs: number): void {
+    const { state } = attempt;
+    const outcome = this.failedAttemptOutcome(attempt, attempt.controller.signal.reason);
+    if (outcome.status === 'aborted') {
+      this.abandon(state, 'cancelled');
+    } else {
+      outcome.error += ` It did not stop within ${graceMs / 1000} s and may still be running.`;
+      this.abandon(state, 'failed', outcome.error);
+    }
+    if (!this.releaseAttempt(attempt)) return;
+    this.record(state.index, outcome);
+    this.schedule();
+  }
+
+  private abandon(state: TaskState<T>, outcome: AgentRunAbandonedEvent['outcome'], error?: string): void {
+    if (state.agentId === undefined || state.abandoned) return;
+    state.abandoned = true;
+    this.launcher.abandoned?.({ task: state.task, agentId: state.agentId, outcome, error });
   }
 
   private async runAttempt(attempt: ActiveAttempt<T>): Promise<AttemptOutcome<T>> {
@@ -309,6 +428,12 @@ export class AgentRunBatch<T> {
       signal: attempt.controller.signal,
       onReady: () => {
         this.markAttemptReady(attempt);
+      },
+      onModelAnswered: () => {
+        this.markAttemptAnswered(attempt);
+      },
+      onModelRefused: (retryAfterMs) => {
+        this.markAttemptRefused(attempt, retryAfterMs);
       },
       suppressRateLimitFailureEvent: true,
     };
@@ -333,11 +458,12 @@ export class AgentRunBatch<T> {
       return this.failedAttemptOutcome(attempt, error);
     }
 
+    if (!this.active.has(attempt)) {
+      void handle.completion.catch(() => {});
+      return this.failedAttemptOutcome(attempt, attempt.controller.signal.reason);
+    }
     attempt.state.agentId = handle.agentId;
     this.options.onStarted?.(task, handle);
-    if (!this.warmupGateOpen && handle.firstToken !== undefined) {
-      void handle.firstToken.then(() => this.openWarmupGate());
-    }
     try {
       const completion = await handle.completion;
       return {
@@ -354,6 +480,7 @@ export class AgentRunBatch<T> {
           type: 'rate_limited',
           agentId: handle.agentId,
           error: this.attemptErrorMessage(attempt, error, 'failed'),
+          retryAfterMs: readRetryAfterMs(error) ?? undefined,
         };
       }
 
@@ -361,7 +488,7 @@ export class AgentRunBatch<T> {
     }
   }
 
-  private failedAttemptOutcome(attempt: ActiveAttempt<T>, error: unknown): AgentRunResult<T> {
+  private failedAttemptOutcome(attempt: ActiveAttempt<T>, error: unknown): AgentRunResult<T> & { error: string } {
     const status = isUserCancellation(error) ||
       (attempt.controller.signal.aborted && isUserCancellation(attempt.controller.signal.reason))
       ? 'aborted'
@@ -377,18 +504,45 @@ export class AgentRunBatch<T> {
 
   private markAttemptReady(attempt: ActiveAttempt<T>): void {
     if (this.finished || attempt.ready || !this.active.has(attempt)) return;
-
     attempt.ready = true;
     attempt.state.started = true;
-    if (!this.rateLimitMode) {
-      this.startedSuccessCount += 1;
-    }
+    this.startingUp -= 1;
+    this.schedule();
+  }
 
-    if (this.rateLimitMode) {
-      this.globalRetryIntervalMs = RATE_LIMIT_RETRY_BASE_MS;
-      this.nextRateLimitLaunchAt = Date.now() + this.globalRetryIntervalMs;
-      this.schedule();
+  private markAttemptAnswered(attempt: ActiveAttempt<T>): void {
+    if (this.finished || !this.active.has(attempt)) return;
+    attempt.outvoted = false;
+    const recovered = this.refused.delete(attempt);
+    if (attempt.answered && !recovered) return;
+    if (!attempt.answered) {
+      attempt.answered = true;
+      if (!this.endWarmup()) this.pacer.answered(attempt.pace);
+      this.outvoteOlderRefusals(attempt);
     }
+    this.schedule();
+  }
+
+  // The provider still takes new members, so one that it keeps refusing must not hold back the others.
+  private outvoteOlderRefusals(answered: ActiveAttempt<T>): void {
+    for (const attempt of this.refused) {
+      if (attempt.launchedAt >= answered.launchedAt) continue;
+      attempt.outvoted = true;
+      this.refused.delete(attempt);
+    }
+  }
+
+  private markAttemptRefused(attempt: ActiveAttempt<T>, retryAfterMs: number | undefined): void {
+    if (this.finished || attempt.outvoted || !this.active.has(attempt)) return;
+    if (this.refused.size === 0) this.refusalHoldSince = performance.now();
+    this.refused.add(attempt);
+    this.slowDown(retryAfterMs);
+    this.schedule();
+  }
+
+  private slowDown(retryAfterMs: number | undefined): void {
+    this.endWarmup();
+    this.pacer.refused(performance.now(), retryAfterMs === undefined ? undefined : Math.min(retryAfterMs, this.refusalHoldMs));
   }
 
   private handleAttemptOutcome(attempt: ActiveAttempt<T>, outcome: AttemptOutcome<T>): void {
@@ -397,24 +551,9 @@ export class AgentRunBatch<T> {
 
     if ('status' in outcome) {
       this.record(attempt.state.index, outcome);
-    } else if (this.isOnlyUnfinishedTask(attempt.state)) {
-      this.launcher.abandoned?.({
-        task: attempt.state.task,
-        agentId: outcome.agentId,
-        outcome: 'failed',
-        error: outcome.error,
-      });
-      this.record(attempt.state.index, {
-        task: attempt.state.task,
-        agentId: outcome.agentId,
-        status: 'failed',
-        state: 'started',
-        error: outcome.error,
-      });
     } else {
-      this.requeueRateLimited(attempt, outcome.agentId);
+      this.requeueRateLimited(attempt, outcome);
     }
-    this.openWarmupGate();
     this.schedule();
   }
 
@@ -427,12 +566,12 @@ export class AgentRunBatch<T> {
       status: 'failed',
       error: error instanceof Error ? error.message : String(error),
     });
-    this.openWarmupGate();
     this.schedule();
   }
 
   private record(index: number, result: AgentRunResult<T>): void {
     this.results[index] = result;
+    this.settled[result.status] += 1;
     this.options.onSettled?.(result);
   }
 
@@ -454,12 +593,8 @@ export class AgentRunBatch<T> {
 
   private stopPending(state: TaskState<T>): void {
     if (this.finished || this.batchSignal?.aborted === true) return;
-    const index = this.pending.indexOf(state);
-    if (index === -1) return;
-    this.pending.splice(index, 1);
-    if (state.agentId !== undefined) {
-      this.launcher.abandoned?.({ task: state.task, agentId: state.agentId, outcome: 'cancelled' });
-    }
+    if (!this.queued.delete(state) && !this.suspended.delete(state)) return;
+    this.abandon(state, 'cancelled');
     const reason = state.task.signal?.reason;
     const stoppedByUser = isUserCancellation(reason);
     this.record(state.index, {
@@ -469,155 +604,64 @@ export class AgentRunBatch<T> {
       state: state.started || state.agentId !== undefined ? 'started' : 'not_started',
       error: stoppedByUser ? MEMBER_STOPPED_MESSAGE : reason instanceof Error ? reason.message : String(reason),
     });
-    this.schedule();
+    // The signal that stopped this member may be about to stop the rest, so launch nothing before it has reached them.
+    this.rescheduleSoon();
   }
 
   private releaseAttempt(attempt: ActiveAttempt<T>): boolean {
     if (!this.active.delete(attempt)) return false;
     attempt.cleanup();
+    this.refused.delete(attempt);
+    if (!attempt.ready) this.startingUp -= 1;
+    this.endWarmup();
     return true;
   }
 
-  private requeueRateLimited(attempt: ActiveAttempt<T>, agentId: string): void {
-    const state = attempt.state;
-    state.agentId = agentId;
+  private requeueRateLimited(attempt: ActiveAttempt<T>, { agentId, error, retryAfterMs }: RateLimitedOutcome): void {
+    const { state } = attempt;
+    const now = performance.now();
+    this.lastError = error;
+    this.slowDown(retryAfterMs);
+    if (attempt.answered || state.refusals === 0) {
+      state.refusals = 0;
+      state.refusedSince = now;
+    }
+    state.refusals += 1;
+    state.retryAt = now + Math.min(retryAfterMs ?? this.retryDelayMs(state.refusals), MAX_TIMER_DELAY_MS);
+
+    const outOfBudget = state.retryAt - state.refusedSince > this.retryBudgetMs;
+    if (outOfBudget || this.unfinished === 1) {
+      const message = outOfBudget ? `${error} (gave up: the retry budget of ${this.retryBudgetMs / 1000} s is used up)` : error;
+      this.abandon(state, 'failed', message);
+      this.record(state.index, { task: state.task, agentId, status: 'failed', state: 'started', error: message });
+      return;
+    }
+
     state.retryAgentId = agentId;
+    this.suspended.add(state);
     this.launcher.suspended?.({
       task: state.task,
       agentId,
       reason: RATE_LIMIT_SUSPENDED_REASON,
+      attempt: state.attempts + 1,
+      retryAt: this.epochOf(Math.max(state.retryAt, this.pacer.nextLaunchAt(false))),
     });
+  }
 
-    const now = Date.now();
-    this.lastRateLimitAt = now;
-    state.retryCount += 1;
-    const retryDelay = retry.createTimeout(Math.max(0, state.retryCount - 1), {
+  private retryDelayMs(refusals: number): number {
+    return retry.createTimeout(refusals - 1, {
       minTimeout: RATE_LIMIT_RETRY_BASE_MS,
-      maxTimeout: Number.POSITIVE_INFINITY,
+      maxTimeout: this.retryMaxDelayMs,
       factor: RATE_LIMIT_RETRY_FACTOR,
       randomize: false,
     });
-    state.retryReadyAt = now + retryDelay;
-    this.pending.unshift(state);
-    this.enterRateLimitMode(now);
-
-    if (!attempt.ready) {
-      this.globalRetryIntervalMs = Math.max(this.globalRetryIntervalMs * 2, retryDelay);
-      this.nextRateLimitLaunchAt = Math.max(
-        this.nextRateLimitLaunchAt,
-        now + this.globalRetryIntervalMs,
-      );
-    } else {
-      this.nextRateLimitLaunchAt = Math.max(
-        this.nextRateLimitLaunchAt,
-        now + RATE_LIMIT_RETRY_BASE_MS,
-      );
-    }
-  }
-
-  private enterRateLimitMode(now: number): void {
-    if (!this.rateLimitMode) {
-      this.rateLimitMode = true;
-      this.clearNormalTimer();
-      this.rateLimitCapacity = this.clampRateLimitCapacity(Math.max(1, this.startedSuccessCount));
-      this.nextRateLimitLaunchAt = Math.max(
-        this.nextRateLimitLaunchAt,
-        now + RATE_LIMIT_RETRY_BASE_MS,
-      );
-      this.shrinkRateLimitCapacity(now, true);
-      return;
-    }
-
-    this.shrinkRateLimitCapacity(now, false);
-  }
-
-  private clampRateLimitCapacity(capacity: number): number {
-    return this.maxConcurrency === undefined ? capacity : Math.min(this.maxConcurrency, capacity);
-  }
-
-  private shrinkRateLimitCapacity(now: number, force: boolean): void {
-    if (
-      !force &&
-      this.lastCapacityShrinkAt !== undefined &&
-      now - this.lastCapacityShrinkAt < RATE_LIMIT_CAPACITY_SHRINK_INTERVAL_MS
-    ) {
-      return;
-    }
-
-    this.rateLimitCapacity = Math.max(1, this.rateLimitCapacity - 1);
-    this.lastCapacityShrinkAt = now;
-  }
-
-  private recoverRateLimitCapacity(now: number): void {
-    const nextRecoveryAt = this.nextRateLimitCapacityRecoveryAt();
-    if (nextRecoveryAt > now) return;
-
-    this.rateLimitCapacity = this.clampRateLimitCapacity(this.rateLimitCapacity + 1);
-    this.lastCapacityRecoveryAt = now;
-    this.nextRateLimitLaunchAt = Math.min(this.nextRateLimitLaunchAt, now);
-  }
-
-  private nextRateLimitCapacityRecoveryAt(): number {
-    if (
-      this.pending.length === 0 ||
-      this.lastRateLimitAt === undefined ||
-      (this.maxConcurrency !== undefined && this.rateLimitCapacity >= this.maxConcurrency)
-    ) {
-      return Number.POSITIVE_INFINITY;
-    }
-
-    const latestCapacityChangeAt = Math.max(
-      this.lastRateLimitAt,
-      this.lastCapacityRecoveryAt ?? 0,
-    );
-    return latestCapacityChangeAt + RATE_LIMIT_CAPACITY_RECOVERY_INTERVAL_MS;
-  }
-
-  private scheduleRateLimitWakeup(wakeupAt: number, now: number): void {
-    if (!Number.isFinite(wakeupAt) || wakeupAt <= now) return;
-    this.rateLimitLaunchTimer = setTimeout(() => {
-      this.rateLimitLaunchTimer = undefined;
-      this.schedule();
-    }, wakeupAt - now);
-  }
-
-  private scheduleNextRateLimitWakeup(now: number): void {
-    if (this.pending.length === 0) return;
-
-    const nextWakeupAt =
-      this.isAtConcurrencyLimit() || this.active.size >= this.rateLimitCapacity
-        ? this.nextRateLimitCapacityRecoveryAt()
-        : Math.min(
-            Math.max(this.nextRateLimitLaunchAt, this.nextPendingReadyAt()),
-            this.nextRateLimitCapacityRecoveryAt(),
-          );
-
-    this.scheduleRateLimitWakeup(nextWakeupAt, now);
-  }
-
-  private nextPendingReadyAt(): number {
-    return this.pending.reduce((nextAt, state) => {
-      return Math.min(nextAt, state.retryReadyAt);
-    }, Number.POSITIVE_INFINITY);
-  }
-
-  private finishIfComplete(): boolean {
-    if (this.results.every((result) => result !== undefined)) {
-      this.finish(this.results);
-      return true;
-    }
-    return false;
-  }
-
-  private isOnlyUnfinishedTask(state: TaskState<T>): boolean {
-    return this.results.every((result, index) => index === state.index || result !== undefined);
   }
 
   private finishWithUserCancellation(): void {
     if (this.finished) return;
     this.abandonSuspended();
-
-    this.finish(
+    this.end(
+      'aborted',
       this.states.map((state) => {
         const result = this.results[state.index];
         if (result !== undefined) return result;
@@ -644,31 +688,30 @@ export class AgentRunBatch<T> {
     );
   }
 
-  private finish(results: Array<AgentRunResult<T>>): void {
-    if (this.finished) return;
+  private end(unfinished: 'failed' | 'aborted', results?: Array<AgentRunResult<T>>): void {
     this.finished = true;
     this.cleanup();
-    this.resolve?.(results);
+    this.settled[unfinished] += this.unfinished;
+    this.queued.clear();
+    this.suspended.clear();
+    this.wait = undefined;
+    this.reportProgress();
+    if (results !== undefined) this.resolve?.(results);
   }
 
   private fail(error: unknown): void {
     if (this.finished) return;
     this.abandonSuspended();
     this.finished = true;
-    this.cleanup();
+    this.controller.abort(error);
+    this.end('failed');
     this.reject?.(error);
   }
 
   private abandonSuspended(): void {
-    for (const state of this.pending) {
-      if (state.agentId === undefined) continue;
-      this.launcher.abandoned?.({ task: state.task, agentId: state.agentId, outcome: 'cancelled' });
-    }
+    for (const state of this.suspended) this.abandon(state, 'cancelled');
     for (const attempt of this.active) {
-      if (attempt.ready) continue;
-      const agentId = attempt.state.agentId;
-      if (agentId === undefined) continue;
-      this.launcher.abandoned?.({ task: attempt.state.task, agentId, outcome: 'cancelled' });
+      if (!attempt.ready) this.abandon(attempt.state, 'cancelled');
     }
   }
 
@@ -676,22 +719,17 @@ export class AgentRunBatch<T> {
     this.batchSignal?.removeEventListener('abort', this.batchAbortListener);
     for (const unlink of this.pendingStopUnlinks) unlink();
     this.pendingStopUnlinks.length = 0;
-    this.clearNormalTimer();
-    this.clearRateLimitTimer();
+    this.hostPressureWatch?.dispose();
+    this.clearWakeup();
     for (const attempt of this.active.values()) {
       attempt.cleanup();
     }
     this.active.clear();
   }
 
-  private clearNormalTimer(): void {
-    if (this.normalLaunchTimer !== undefined) clearTimeout(this.normalLaunchTimer);
-    this.normalLaunchTimer = undefined;
-  }
-
-  private clearRateLimitTimer(): void {
-    if (this.rateLimitLaunchTimer !== undefined) clearTimeout(this.rateLimitLaunchTimer);
-    this.rateLimitLaunchTimer = undefined;
+  private clearWakeup(): void {
+    clearTimeout(this.wakeupTimer);
+    this.wakeupTimer = undefined;
   }
 
   private linkAttemptSignals(attempt: ActiveAttempt<T>, task: QueuedAgentRunTask<T>): () => void {
@@ -739,6 +777,10 @@ export class AgentRunBatch<T> {
     }
     return error instanceof Error ? error.message : String(error);
   }
+}
+
+function unlimitedWhenZero(value: number): number {
+  return value === 0 ? Number.POSITIVE_INFINITY : value;
 }
 
 export function resolveSwarmMaxConcurrency(
