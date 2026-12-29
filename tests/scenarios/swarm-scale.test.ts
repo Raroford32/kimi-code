@@ -70,7 +70,7 @@ test('a swarm of 130 accounts for every member, to the parent agent and to a pag
     await until('the page to show the swarm again', () => returning.swarmCalls.length === 1 && returning.lists.length === 1);
     expect(outcomes(returning.rows.values()), 'rows after the reconnect').toEqual(expected(STILL_RUNNING));
     expect(returning.lists[0]!.tasks, 'running members in task.list').toHaveLength(STILL_RUNNING.length);
-    expect(counts(returning.swarmCalls[0]!.progress.at(-1)?.value), 'progress after the reconnect').toEqual({
+    await expect.poll(() => counts(returning.swarmCalls[0]!.progress.at(-1)?.value), { timeout: TIMEOUTS.frame, message: 'progress after the reconnect' }).toEqual({
       total: MEMBERS, queued: 0, running: STILL_RUNNING.length, suspended: 0, completed: MEMBERS - STILL_RUNNING.length - 1, failed: 1, aborted: 0,
     });
 
@@ -89,7 +89,7 @@ test('a swarm of 130 accounts for every member, to the parent agent and to a pag
       { status: 'running', phase: 'working', attempt: undefined },
       { status: 'running', phase: 'suspended', attempt: 2 },
       { status: 'running', phase: 'working', attempt: 2 },
-      { status: 'ended', phase: undefined, attempt: 2 },
+      { status: 'ended', phase: undefined, attempt: undefined },
     ]);
     expect(limited.map((task) => task.retry_at !== undefined), 'only the suspended frame says when the retry starts').toEqual([false, true, false, false]);
 

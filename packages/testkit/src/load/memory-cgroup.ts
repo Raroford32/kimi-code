@@ -24,16 +24,16 @@ export const CGROUP_ENTRY_ENV = 'TESTKIT_CGROUP_ENTRY';
 const CGROUP_ROOT = '/sys/fs/cgroup';
 const ENTRY = join(import.meta.dirname, 'memory-cgroup-exec.ts');
 const MIB = 1024 * 1024;
-const KILLED = /Memory cgroup out of memory: Killed process \d+ \((.*?)\).*?anon-rss:(\d+)kB/g;
+const KILLED = /^\[ *([\d.]+)\] Memory cgroup out of memory: Killed process \d+ \((.*?)\).*?anon-rss:(\d+)kB/gm;
 
 export function memoryCgroup(name: string, limitMiB: number): MemoryCgroup {
   if (!existsSync(join(CGROUP_ROOT, 'cgroup.controllers'))) throw new TestkitError(`A memory limit needs cgroup v2 mounted at ${CGROUP_ROOT}`);
   const dir = join(CGROUP_ROOT, name);
-  const before = kernelKills().length;
+  const since = Number(readFileSync('/proc/uptime', 'utf8').split(' ')[0]);
   asRoot(`mkdir -p ${dir} && echo +memory > ${CGROUP_ROOT}/cgroup.subtree_control && echo ${limitMiB * MIB} > ${dir}/memory.max && (echo 0 > ${dir}/memory.swap.max || true)`);
   return {
     dir,
-    kills: () => kernelKills().slice(before),
+    kills: () => kernelKills(since),
     events: () => Object.fromEntries(readFileSync(join(dir, 'memory.events'), 'utf8').trim().split('\n').map((line) => [line.split(' ')[0]!, Number(line.split(' ')[1])])),
     peakMiB: () => Number(readFileSync(join(dir, 'memory.peak'), 'utf8')) / MIB,
     remove: () => {
@@ -46,8 +46,8 @@ export function cgroupCommand(cgroup: MemoryCgroup, command: NodeCommand): NodeC
   return { ...command, entry: ENTRY, env: { ...command.env, [CGROUP_ENV]: cgroup.dir, [CGROUP_ENTRY_ENV]: command.entry } };
 }
 
-function kernelKills(): readonly KernelKill[] {
-  return [...asRoot('dmesg').matchAll(KILLED)].map(([, command, rssKiB]) => ({ command: command!, rssMiB: Number(rssKiB) / 1024 }));
+function kernelKills(since: number): readonly KernelKill[] {
+  return [...asRoot('dmesg').matchAll(KILLED)].filter(([, at]) => Number(at) >= since).map(([, , command, rssKiB]) => ({ command: command!, rssMiB: Number(rssKiB) / 1024 }));
 }
 
 export function asRoot(script: string): string {

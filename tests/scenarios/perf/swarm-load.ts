@@ -143,9 +143,10 @@ const METRICS: readonly (readonly [string, (result: SwarmLoadResult) => Shown])[
 ];
 
 function killed(result: SwarmLoadResult): string {
-  const kills = result.memory.cgroup?.kills ?? [];
+  const { events = {}, kills = [] } = result.memory.cgroup ?? {};
   const server = result.ending === 'server-exited' && kills.some(({ command }) => command === result.serverName);
-  return kills.length === 0 ? 'nothing' : `${server ? 'the server and ' : ''}${kills.length - (server ? 1 : 0)} commands`;
+  const commands = (events['oom_kill'] ?? 0) - (server ? 1 : 0);
+  return (events['oom_kill'] ?? 0) === 0 ? 'nothing' : `${server ? 'the server and ' : ''}${commands} commands`;
 }
 
 function counted(result: SwarmLoadResult, read: (account: NonNullable<ReturnType<typeof last>>['account']) => number): string {
