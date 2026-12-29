@@ -1,4 +1,9 @@
-import { APIProviderRateLimitError, isProviderRateLimitError } from '#/features/providerCatalog/catalog/errors';
+import {
+  APIProviderQuotaExhaustedError,
+  APIProviderRateLimitError,
+  isLlmErrorMessage,
+  isProviderRateLimitError,
+} from '#/features/providerCatalog/catalog/errors';
 
 import { userCancellationReason } from '#/_base/utils/abort';
 import type { IDisposable } from '#/_base/di/lifecycle';
@@ -309,6 +314,10 @@ function classifyTurnResult(result: TurnResult): CompletedTurnResult {
     case 'failed':
     case 'blocked': {
       const error = result.error;
+      if (isLlmErrorMessage(error) && error.kind === 'quota_exhausted') {
+        const { message } = toKimiErrorPayload(error);
+        throw new APIProviderQuotaExhaustedError(message, error.requestId, error.retryAfterMs, undefined, { statusCode: error.statusCode });
+      }
       if (isProviderRateLimitError(error)) throw toRunError(error);
       const payload = toKimiErrorPayload(error);
       if (payload.code === ErrorCodes.PROVIDER_RATE_LIMIT) {
