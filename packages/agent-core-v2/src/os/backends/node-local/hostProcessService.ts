@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { spawn as nodeSpawn, type SpawnOptions } from 'node:child_process';
 import { mkdir, open, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { Readable, type Writable } from 'node:stream';
@@ -14,6 +14,8 @@ import {
   signalLeftoverGroup,
 } from '#/os/backends/node-local/processTree';
 import type { ProcessTree, WindowsShell } from '#/os/interface/processTree';
+import { NotStartedError, type StartedProcess } from '#/os/backends/node-local/forwardedProcess';
+import type { ProcessStarter } from '#/os/backends/node-local/processStarter';
 
 import {
   HostProcessError,
@@ -36,7 +38,7 @@ function buildSpawnOptions(options: HostProcessOptions, outputFd?: number): Spaw
   const detached = options.detached ?? !isWindows;
   const spawnOptions: SpawnOptions = {
     cwd: options.cwd,
-    env: buildEnv(options.env),
+    env: options.env === undefined ? undefined : buildEnv(options.env),
     stdio: outputFd !== undefined ? ['pipe', outputFd, outputFd] : ['pipe', 'pipe', 'pipe'],
     detached,
     windowsHide: options.windowsHide ?? true,
@@ -50,15 +52,12 @@ function buildSpawnOptions(options: HostProcessOptions, outputFd?: number): Spaw
   return spawnOptions;
 }
 
-function buildEnv(overrides: Record<string, string> | undefined): Record<string, string> | undefined {
-  if (overrides === undefined) {
-    return undefined;
-  }
+function buildEnv(overrides: Record<string, string>): Record<string, string> {
   return { ...(process.env as Record<string, string>), ...overrides };
 }
 
 function waitForSpawn(
-  child: ChildProcess,
+  child: StartedProcess,
   mergeStderr: boolean,
   shell: WindowsShell | undefined,
   outputFile?: string,
@@ -150,13 +149,13 @@ class HostProcess implements IHostProcess {
   readonly outputFile: string | undefined;
   readonly processTree: ProcessTree | undefined;
 
-  private readonly _child: ChildProcess;
+  private readonly _child: StartedProcess;
   private _exitCode: number | null = null;
   private readonly _exitPromise: Promise<number>;
   private _disposed = false;
 
   constructor(
-    child: ChildProcess,
+    child: StartedProcess,
     mergeStderr: boolean,
     outputFile?: string,
     shell?: WindowsShell,
@@ -276,8 +275,47 @@ class HostProcess implements IHostProcess {
   }
 }
 
+export interface HostProcessServiceOptions {
+  /** Starts commands without blocking this process. */
+  readonly starter?: Pick<ProcessStarter, 'start'>;
+  /** Whether agent commands give way to this process for CPU time and memory. */
+  readonly yieldingAgentCommands?: boolean;
+}
+
+// Applied before the command runs, so that everything it starts inherits both.
+const YIELD_TO_HOST = '{ echo 1000 >/proc/self/oom_score_adj; } 2>/dev/null; command -v nice >/dev/null 2>&1 && exec nice -n 19 "$@"; exec "$@"';
+
 export class HostProcessService implements IHostProcessService {
   declare readonly _serviceBrand: undefined;
+
+  constructor(private readonly hostOptions: HostProcessServiceOptions = {}) {}
+
+  /** Undefined when this process has to start the command itself, right away or because the helper is gone. */
+  private startInHelper(
+    command: string,
+    args: readonly string[],
+    options: HostProcessOptions,
+  ): Promise<IHostProcess | undefined> | undefined {
+    if (options.longLived === true) return undefined;
+    const child = this.hostOptions.starter?.start({
+      command,
+      args,
+      options: {
+        cwd: options.cwd,
+        env: buildEnv(options.env ?? {}),
+        shell: options.shell,
+        detached: options.detached ?? true,
+        timeout: options.timeout,
+      },
+      outputFile: options.outputFile,
+      agentCommand: options.agentCommand ?? false,
+    });
+    if (child === undefined) return undefined;
+    return waitForSpawn(child, options.mergeStderr ?? false, undefined, options.outputFile).catch((error: unknown) => {
+      if (error instanceof NotStartedError) return undefined;
+      throw error;
+    });
+  }
 
   async spawn(
     command: string,
@@ -299,14 +337,21 @@ export class HostProcessService implements IHostProcessService {
     const spawnImpl = usesCrossSpawn(command, options) ? spawn : nodeSpawn;
     const shell = isWindows && WINDOWS_POSIX_SHELL.test(command) ? { path: command, id: randomUUID() } : undefined;
     const spawnOptions = shell === undefined ? options : { ...options, env: { ...options.env, [SHELL_ID_ENV]: shell.id } };
-    let child: ChildProcess;
+    const yielding = !isWindows && this.hostOptions.yieldingAgentCommands === true && options.agentCommand === true;
+    const [program, programArgs] = yielding ? ['/bin/sh', ['-c', YIELD_TO_HOST, 'sh', command, ...args]] : [command, args];
+    let child: StartedProcess;
     try {
       if (options.outputFile === undefined) {
-        child = spawnImpl(command, [...args], buildSpawnOptions(spawnOptions));
+        const helped = this.startInHelper(program, programArgs, options);
+        const proc = helped === undefined ? undefined : await helped;
+        if (proc !== undefined) return proc;
+        child = spawnImpl(program, [...programArgs], buildSpawnOptions(spawnOptions));
         return await waitForSpawn(child, options.mergeStderr ?? false, shell);
       }
       const directory = dirname(options.outputFile);
       await mkdir(directory, { recursive: true, mode: 0o700 });
+      const proc = await this.startInHelper(program, programArgs, options);
+      if (proc !== undefined) return proc;
       const redirected = shell === undefined ? undefined : redirectedByShell(args, options.outputFile);
       const fileHandle = await open(options.outputFile, 'w', 0o600);
       if (redirected !== undefined) {
@@ -316,7 +361,7 @@ export class HostProcessService implements IHostProcessService {
       }
       let spawned: Promise<IHostProcess>;
       try {
-        child = spawnImpl(command, [...args], buildSpawnOptions(spawnOptions, fileHandle.fd));
+        child = spawnImpl(program, [...programArgs], buildSpawnOptions(spawnOptions, fileHandle.fd));
         spawned = waitForSpawn(child, options.mergeStderr ?? false, shell, options.outputFile);
         void spawned.catch(() => {});
       } finally {

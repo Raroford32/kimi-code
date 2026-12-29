@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { parseSync } from 'oxc-parser';
 
 import { run } from './exec.mjs';
-import { nativeEarlyBundlePath, nativeIntermediatesDir, nativeJsBundlePath } from './paths.mjs';
+import { nativeEarlyBundlePath, nativeIntermediatesDir, nativeJsBundlePath, nativeSupervisorBundlePath } from './paths.mjs';
 import { SEA_EXEC_ARGV } from './sea-options.mjs';
 
 const MODEL = 'startup-cache-model';
@@ -26,12 +26,17 @@ export function wrapStartupSource(bundle) {
   return `(function (exports, require, module, __filename, __dirname, __importModule) {${body}${source.slice(end)}\n})`;
 }
 
-async function recordStartup(name, bundlePath, readyText) {
+async function writeStartupSource(name, bundlePath) {
   const outDir = resolve(nativeIntermediatesDir(), 'startup');
   const sourcePath = resolve(outDir, `${name}.cjs`);
-  const cachePath = resolve(outDir, `${name}.cache`);
   await mkdir(outDir, { recursive: true });
   await writeFile(sourcePath, wrapStartupSource(await readFile(bundlePath, 'utf8')));
+  return sourcePath;
+}
+
+async function recordStartup(name, bundlePath, readyText) {
+  const sourcePath = await writeStartupSource(name, bundlePath);
+  const cachePath = resolve(nativeIntermediatesDir(), 'startup', `${name}.cache`);
 
   const home = await mkdtemp(join(tmpdir(), 'kimi-code-cache-'));
   try {
@@ -81,6 +86,7 @@ async function recordStartup(name, bundlePath, readyText) {
 
 export async function buildStartupAssets() {
   return {
+    'startup/supervisor.cjs': await writeStartupSource('supervisor', nativeSupervisorBundlePath()),
     ...(await recordStartup('early', nativeEarlyBundlePath(), '╰')),
     ...(await recordStartup('main', nativeJsBundlePath(), MODEL)),
   };

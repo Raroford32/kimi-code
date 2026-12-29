@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -17,6 +17,8 @@ import {
 } from '#/os/interface/hostProcess';
 import { HostProcessService } from '#/os/backends/node-local/hostProcessService';
 
+import { startStarter, type RunningStarter } from './starterHelper';
+
 async function collect(stream: Readable): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of stream) {
@@ -27,15 +29,27 @@ async function collect(stream: Readable): Promise<string> {
 
 const TASKKILL = 'C:\\Windows\\System32\\taskkill.exe';
 
-describe('HostProcessService', () => {
+describe.each([
+  { how: 'by itself', throughHelper: false },
+  ...(process.platform === 'win32' ? [] : [{ how: 'through a helper process', throughHelper: true }]),
+])('HostProcessService starting processes $how', ({ throughHelper }) => {
   let disposables: DisposableStore;
   let ix: TestInstantiationService;
+  let running: RunningStarter | undefined;
+
+  beforeAll(async () => {
+    if (throughHelper) running = await startStarter();
+  });
+
+  afterAll(async () => {
+    await running?.stop();
+  });
 
   beforeEach(() => {
     disposables = new DisposableStore();
     ix = createServices(disposables, {
       additionalServices: (reg) => {
-        reg.define(IHostProcessService, HostProcessService);
+        reg.defineInstance(IHostProcessService, new HostProcessService({ starter: running?.starter }));
       },
     });
   });

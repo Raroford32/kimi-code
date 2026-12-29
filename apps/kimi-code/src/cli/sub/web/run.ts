@@ -2,6 +2,9 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { IConfigService } from '@moonshot-ai/agent-core-v2/app/config/config';
+import { resolveAgentTaskConfig } from '@moonshot-ai/agent-core-v2/features/task/agent/configSection';
+import { IHostProcessService } from '@moonshot-ai/agent-core-v2/os/interface/hostProcess';
 import type { IAuthTokenService, ServerLogger } from '@moonshot-ai/kap-server';
 import { KIMI_AGENT_PROTOCOL_VERSION } from '@moonshot-ai/kap-server/protocol-version';
 import { shutdownTelemetry, track } from '@moonshot-ai/kimi-telemetry';
@@ -29,6 +32,7 @@ import {
   splitTokenFragment,
   withDebugModeLock,
 } from './access-urls';
+import { createServerProcesses } from './command-starter';
 import { type NetworkAddress } from './networks';
 import {
   formatRemoteControlOutput,
@@ -49,6 +53,7 @@ import {
   type ParsedServerOptions,
   type ServerCliOptions,
 } from './shared';
+import { followSupervisor, STOP_SIGNALS, type StopSignal } from './supervisor';
 
 const WEB_ASSETS_DIR = 'web-dist';
 
@@ -398,6 +403,7 @@ async function runServerInProcess(
       'dev mode: web assets not built; starting the API server without the web UI',
     );
   }
+  const processes = createServerProcesses();
   const v2 = await startServer({
     host: options.host,
     port: options.port,
@@ -420,7 +426,12 @@ async function runServerInProcess(
     managedBy: options.managedBy,
     telemetry: true,
     webAssetsDir,
+    seeds: [[IHostProcessService, processes.service]],
   });
+  const config = v2.core.accessor.get(IConfigService);
+  const applyKeepCommands = (): void => processes.setKeepCommands(resolveAgentTaskConfig(config)?.keepAliveOnExit === true);
+  applyKeepCommands();
+  config.onDidSectionChange(applyKeepCommands);
   logger.info('serving the REST/WS API and the bundled web UI');
   running = {
     address:
@@ -431,14 +442,21 @@ async function runServerInProcess(
 
   track('server_started', { daemon: false });
 
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
-    process.on(signal, () => {
-      if (stopping) {
-        process.exit(signalExitCode(signal));
-      }
-      void shutdown(signal);
-    });
+  const received = { terminal: 0, supervisor: 0 };
+  function stopOn(signal: StopSignal, source: keyof typeof received): void {
+    const seen = Math.max(received.terminal, received.supervisor);
+    received[source] += 1;
+    if (received[source] <= seen) return;
+    if (stopping) process.exit(signalExitCode(signal));
+    void shutdown(signal);
   }
+  for (const signal of STOP_SIGNALS) {
+    process.on(signal, () => stopOn(signal, 'terminal'));
+  }
+  followSupervisor({
+    onSignal: (signal) => stopOn(signal, 'supervisor'),
+    onSupervisorGone: () => void shutdown('supervisor_gone'),
+  });
 
   running.logger.info({ address: running.address }, 'server ready');
 

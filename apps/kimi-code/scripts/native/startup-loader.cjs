@@ -35,8 +35,16 @@ async function runAfterEarlyInput() {
   run(main, module);
 }
 
+function runMain() {
+  run(compile('main', read('main')), module);
+}
+
 if (process.argv.length === 2 && process.stdin.isTTY && process.stdout.isTTY) {
   void runAfterEarlyInput();
+} else if (['web', 'server', 'rc', 'remote', '__start_commands'].includes(process.argv[2])) {
+  const supervisor = { exports: {} };
+  run(new Script(read('supervisor'), { filename: 'supervisor.cjs' }).runInThisContext(), supervisor);
+  supervisor.exports.startSupervised(runMain);
 } else {
-  run(compile('main', read('main')), module);
+  runMain();
 }

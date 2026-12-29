@@ -208,6 +208,7 @@ export class BashTool implements IBashTool {
       cwd: effectiveCwd,
       env: noninteractiveEnv,
       outputFile,
+      agentCommand: true,
     });
   }
 
