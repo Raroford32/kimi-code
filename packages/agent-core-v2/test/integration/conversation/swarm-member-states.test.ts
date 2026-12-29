@@ -33,13 +33,17 @@ const statesOf = (member: number) => told().filter(({ info }) => info.swarmIndex
   ...(info.attempt === undefined ? [] : [info.attempt]),
 ]);
 
-async function until(done: () => boolean, stepMs = 0): Promise<void> {
+/** Moves the clock by `atMost`, then only waits: the network runs in real time, and a clock far ahead of it makes requests time out. */
+async function until(done: () => boolean, stepMs = 0, atMost = 4 * MINUTE): Promise<void> {
   const deadline = process.hrtime.bigint() + 10_000_000_000n;
+  const lastStep = Date.now() + atMost;
   while (!done()) {
     if (process.hrtime.bigint() > deadline) throw new Error(`Waited too long: ${JSON.stringify(told())}`);
-    await vi.advanceTimersByTimeAsync(stepMs);
+    await vi.advanceTimersByTimeAsync(Date.now() < lastStep ? stepMs : 0);
   }
 }
+
+const asked = (part: number) => model().requests().some(({ firstUserText }) => firstUserText === `Check part ${part}.`);
 
 /** Runs a swarm of two: the provider rejects the first subagent, and the second one stays at work. */
 async function suspendFirst(retries: readonly ScriptedStep[], ...inputs: TestAgentInput[]): Promise<{ readonly ended: Promise<unknown> }> {
@@ -51,7 +55,8 @@ async function suspendFirst(retries: readonly ScriptedStep[], ...inputs: TestAge
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'], now: Date.now() });
   const ended = session.untilTurnEnd();
   await session.rpc.prompt({ input: [{ type: 'text', text: 'Check the parts.' }] });
-  await until(() => ['1', '2'].every((part) => model().requests().some(({ firstUserText }) => firstUserText === `Check part ${part}.`)), 1000);
+  await until(() => asked(1));
+  await until(() => asked(2), 1000, MINUTE);
   model().hold('reject 1').release();
   await until(() => statesOf(1).length === 2);
   return { ended };
@@ -112,18 +117,16 @@ it.each<{ readonly name: string; readonly retries: readonly ScriptedStep[]; read
   {
     name: 'its retry runs out of time',
     retries: [held('retry 1', say('too late'))],
-    inputs: [{ initialConfig: { loopControl: { maxAttemptsPerStep: 1 }, swarm: { timeoutMs: 30 * MINUTE } } }],
-    end: () => until(() => statesOf(1).some(([event]) => event === 'terminated'), MINUTE),
+    inputs: [{ initialConfig: { loopControl: { maxAttemptsPerStep: 1 }, swarm: { timeoutMs: 5 * MINUTE } } }],
+    end: () => until(() => statesOf(1).some(([event]) => event === 'terminated'), 1000, 9 * MINUTE),
     turnGoesOn: true,
     states: [...RETRYING, ['terminated', 'failed']],
   },
 ])('a suspended subagent ends exactly once when $name', async ({ retries, inputs = [], end, turnGoesOn, states }) => {
   const { ended } = await suspendFirst(retries, ...inputs);
+  if (turnGoesOn) model().script(say('Done.'));
   await end();
-  if (turnGoesOn) {
-    model().script(say('Done.'));
-    model().hold('part 2').release();
-  }
+  if (turnGoesOn) model().hold('part 2').release();
   await until(() => statesOf(2).some(([event]) => event === 'terminated'));
   await ended;
   await vi.advanceTimersByTimeAsync(10 * MINUTE);
