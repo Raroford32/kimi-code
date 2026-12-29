@@ -4,7 +4,7 @@ import { onUnexpectedError } from '#/_base/errors/unexpectedError';
 import { ISessionAdmission } from '#/app/sessionAdmission/sessionAdmission';
 import { IAppendLogStore } from '#/persistence/interface/appendLogStore';
 import { ISessionLockService, type SessionLockLease } from '#/persistence/interface/sessionLock';
-import { IAgentLifecycleService } from '#/session/agentLifecycle/agentLifecycle';
+import { IAgentLifecycleService, MAIN_AGENT_ID } from '#/session/agentLifecycle/agentLifecycle';
 import { SessionErrors } from '#/session/errors';
 import { ISessionContext } from '#/session/sessionContext/sessionContext';
 import { IWireService } from '#/wire/wire';
@@ -45,33 +45,23 @@ export class SessionRunGateService extends Disposable implements ISessionRunGate
     );
   }
 
-  begin(): void {
+  begin(agentId?: string): void {
     this.admission.assertAdmits(this.ctx.sessionId);
-    this.hold();
+    this.hold(agentId);
   }
 
-  private hold(): void {
+  private hold(agentId: string | undefined): void {
     this.sessionLocks.hold(this.ctx.sessionId);
-    this.checkWritable();
+    this.checkWritable(agentId);
   }
 
-  private isReadOnly(): boolean {
-    return this.openedReadOnly || this.agents.list().some((agent) =>
-      this.agents.handleOf(agent.agentId)?.accessor.get(IWireService).readOnly === true,
-    );
+  private isReadOnly(agentId: string | undefined): boolean {
+    return this.openedReadOnly || this.liveWires(agentId).some((wire) => wire.readOnly === true);
   }
 
-  private checkWritable(): void {
+  private checkWritable(agentId: string | undefined): void {
     const sessionId = this.ctx.sessionId;
-    const stale =
-      this.isReadOnly() ||
-      this.agents
-        .list()
-        .some(
-          (agent) =>
-            this.agents.handleOf(agent.agentId)?.accessor.get(IWireService).externallyModified() ??
-            false,
-        );
+    const stale = this.isReadOnly(agentId) || this.liveWires(agentId).some((wire) => wire.externallyModified());
     if (!stale) return;
     this.sessionLocks.release(sessionId);
     throw new Error2(
@@ -81,19 +71,19 @@ export class SessionRunGateService extends Disposable implements ISessionRunGate
     );
   }
 
-  acquire(): SessionLockLease {
+  acquire(agentId?: string): SessionLockLease {
     this.admission.assertLockLeaseAdmitted(this.ctx.sessionId);
-    this.hold();
+    this.hold(agentId);
     return this.trackLease(this.sessionLocks.lease(this.ctx.sessionId));
   }
 
-  tryAcquire(): SessionLockLease | undefined {
+  tryAcquire(agentId?: string): SessionLockLease | undefined {
     if (this.admission.isLockLeaseSuspended(this.ctx.sessionId)) return undefined;
-    if (this.isReadOnly() || !this.sessionLocks.tryHold(this.ctx.sessionId)) {
+    if (this.isReadOnly(agentId) || !this.sessionLocks.tryHold(this.ctx.sessionId)) {
       this.openedReadOnly = true;
       return undefined;
     }
-    this.checkWritable();
+    this.checkWritable(agentId);
     return this.trackLease(this.sessionLocks.lease(this.ctx.sessionId));
   }
 
@@ -146,13 +136,15 @@ export class SessionRunGateService extends Disposable implements ISessionRunGate
     }
   }
 
-  private liveWires(): IWireService[] {
-    const wires: IWireService[] = [];
-    for (const agent of this.agents.list()) {
-      const wire = this.agents.handleOf(agent.agentId)?.accessor.get(IWireService);
-      if (wire !== undefined) wires.push(wire);
-    }
-    return wires;
+  // Reading the state of every journal on disk for each subagent that starts would block the server in proportion to all loaded agents.
+  private liveWires(agentId?: string): IWireService[] {
+    const agentIds = agentId === undefined || agentId === MAIN_AGENT_ID
+      ? this.agents.list().map((agent) => agent.agentId)
+      : [MAIN_AGENT_ID, agentId];
+    return agentIds.flatMap((id) => {
+      const wire = this.agents.handleOf(id)?.accessor.get(IWireService);
+      return wire === undefined ? [] : [wire];
+    });
   }
 
   private cancelTimer(): void {

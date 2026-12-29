@@ -61,6 +61,10 @@ export class ScopedAppendLogStore implements IAppendLogStore {
     return false;
   }
 
+  pendingCount(): number {
+    return 0;
+  }
+
   unflushedCount(): number {
     return 0;
   }

@@ -39,6 +39,7 @@ export interface IWireService extends IAgentJournal {
   lastContextClearLine(): number | undefined;
   journalPath(): string | undefined;
   journalBytes?(): number | undefined;
+  unsavedRecords?(): number;
   externallyModified(): boolean;
 }
 

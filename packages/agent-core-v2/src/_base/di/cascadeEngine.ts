@@ -91,6 +91,7 @@ export interface CascadeScopeHandle {
   readonly cascade: CascadeEngine;
   readonly cascadeDisposed: boolean;
   readonly cascadeDepth: number;
+  readonly cascadeChildren: Iterable<CascadeScopeHandle>;
 }
 
 interface UnitRecord {
@@ -119,6 +120,7 @@ export class CascadeTree {
   orchestrator: object | undefined;
   private readonly _inFlight = new PairIndex<true>();
   private _settleWaiters: Array<() => void> = [];
+  private readonly _staleEngines = new Set<CascadeEngine>();
   private readonly _scopeSeq = new Map<object, number>();
   private _nextScopeSeq = 0;
   private readonly _droppedScopes = new WeakSet<object>();
@@ -140,6 +142,16 @@ export class CascadeTree {
     if (this.engines.delete(engine)) {
       this._onDidRemoveEngine.fire(engine);
     }
+  }
+
+  markStale(engine: CascadeEngine): void {
+    this._staleEngines.add(engine);
+  }
+
+  takeStale(): CascadeEngine[] {
+    const stale = [...this._staleEngines];
+    this._staleEngines.clear();
+    return stale;
   }
 
   inFlightSet(ref: ScopedToken, on: boolean): void {
@@ -326,13 +338,19 @@ export class CascadeEngine {
     if (this._activationSuspended > 0 || this._disposed) {
       return;
     }
-    const rebuilt: string[] = [];
-    const failed: string[] = [];
-    this._recheckTreeFixpoint(rebuilt, failed);
+    this._recheckFixpoint([this], [], []);
   }
 
-  private _recheckTreeFixpoint(rebuilt: string[], failed: string[]): void {
-    const enginesInOrder = [...this._tree.engines]
+  // A change is visible only to its own scope and the scopes below it. Rechecking the whole tree would make every provide cost as much as all live agents together.
+  private _recheckFixpoint(changed: readonly CascadeEngine[], rebuilt: string[], failed: string[]): void {
+    const reached = new Set<CascadeEngine>();
+    const reach = (engine: CascadeEngine): void => {
+      if (reached.has(engine)) return;
+      reached.add(engine);
+      for (const child of engine._scope.cascadeChildren) reach(child.cascade);
+    };
+    for (const engine of [...changed, ...this._tree.takeStale()]) reach(engine);
+    const enginesInOrder = [...reached]
       .filter((engine) => !engine._disposed)
       .toSorted((a, b) => a._scope.cascadeDepth - b._scope.cascadeDepth);
     for (;;) {
@@ -384,6 +402,7 @@ export class CascadeEngine {
   observedMaterialization(token: ServiceIdentifier<any>): void {
     const unit = this._units.get(token);
     if (unit !== undefined && unit.state === 'Pending') {
+      if (unit.activation === 'eager') this._tree.markStale(this);
       unit.everActive = true;
       this._setUnitState(token, unit, 'Active', undefined);
     }
@@ -395,6 +414,7 @@ export class CascadeEngine {
     this._tree.dropScope(this._scope);
     this._units.clear();
     this._pendingIndex.clear();
+    this._history.length = 0;
     const remaining: QueuedRequest[] = [];
     for (const request of this._tree.queue) {
       if (request.engine === this) {
@@ -605,7 +625,7 @@ export class CascadeEngine {
       for (const { engine, change } of changes) {
         engine._applyChangeForCascade(change);
       }
-      this._recheckTreeFixpoint(rebuilt, failed);
+      this._recheckFixpoint(changes.map(({ engine }) => engine), rebuilt, failed);
       this._pushHistory({
         seq: ++this._historySeq,
         reason,

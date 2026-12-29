@@ -163,8 +163,8 @@ kimi
 | `KIMI_IMAGE_READ_BYTE_BUDGET` | 图片以内嵌方式发送时的单图字节预算，优先级高于 `config.toml` 的 `[image] read_byte_budget`（默认 `512000`） | 正整数；非法值被忽略 |
 | `KIMI_CODE_PLUGIN_MARKETPLACE_URL` | 覆盖 `/plugins` 加载的 marketplace JSON；默认根据 managed provider 配置或 `KIMI_CODE_BASE_URL` 派生 `${baseURL}/plugins/marketplace` | 也接受 `http://`、`file://` URL 和本地路径 |
 | `KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY` | 限制 AgentSwarm 可同时运行的 subagent 数量；不设置表示不限制 | 正整数；非法值会立即失败 |
-| `KIMI_CODE_SUBAGENT_SCOPE_CACHE_SIZE` | 保留在内存中的已完成 subagent scope 数量，超出后最旧的会被驱逐，恢复时从持久化状态按需重建（默认 `32`；`0` 或负数 = 不驱逐） | 整数；非法值会立即失败 |
-| `KIMI_CODE_SUBAGENT_SCOPE_EVICT_TIMEOUT_MS` | 单个 subagent scope 驱逐允许的最长时间（毫秒），超时后驱逐队列跳过它继续后续驱逐（默认 `15000`） | 正整数；非法值会立即失败 |
+| `KIMI_CODE_SUBAGENT_SCOPE_CACHE_SIZE` | 每个会话在内存中保留多少个空闲 subagent，便于快速恢复。超出后先释放最久未使用的，需要时再从磁盘加载。不设置时没有固定数量：只要本进程的存活数据低于 400 MB（可用堆的一半更小时，以一半为准），空闲 subagent 就会保留，所有会话合并计算。存活数据再多，垃圾回收就会让服务端明显停顿（`0` 或负数 = 不释放）。正在运行、已挂起或在客户端中打开的 subagent 不会被释放 | 整数；非法值会立即失败 |
+| `KIMI_CODE_SUBAGENT_SCOPE_EVICT_TIMEOUT_MS` | 释放单个空闲 subagent（包括保存其日志）允许的最长时间（毫秒），超时后改为释放另一个。超时的那个会继续保存，不会丢失数据（默认 `15000`） | 正整数；非法值会立即失败 |
 | `KIMI_SUBAGENT_TIMEOUT_MS` | 单个 `Agent` subagent 可运行的最长时间（毫秒），优先级高于 `config.toml` 的 `[subagent] timeout_ms` | 正整数；非法值回退到配置或默认值 |
 | `KIMI_CODE_SWARM` | 新建会话默认进入 swarm mode（含 `kimi -p`）；仍可在会话内通过 `/swarm off` 关闭 | 真值：`1`/`true`/`yes`/`on`；假值：`0`/`false`/`no`/`off`；未设置或其他值保持关闭 |
 | `KIMI_CODE_SWARM_TIMEOUT_MS` | `AgentSwarm` subagent 可运行的最长时间（毫秒），优先级高于 `config.toml` 的 `[swarm] timeout_ms` | 正整数；非法值回退到配置或默认值 |

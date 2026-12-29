@@ -157,7 +157,7 @@ export class AgentPermissionModeService
   }
 
   setMode(mode: PermissionMode): void {
-    this.runGate.current?.begin();
+    this.runGate.current?.begin(this.scopeContext.agentId);
     this.applyMode(mode);
   }
 

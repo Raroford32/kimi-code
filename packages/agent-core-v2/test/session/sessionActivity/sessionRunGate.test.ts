@@ -190,6 +190,42 @@ describe('SessionRunGateService', () => {
     expect(serviceA.held(SID)).toBe(false);
   });
 
+  it('a subagent that starts checks its own journal and the main one, not those of all loaded agents', () => {
+    const others = Array.from({ length: 200 }, (_, index) => `agent-${String(index)}`);
+    const checked: string[] = [];
+    const changed = new Set<string>();
+    const agents = {
+      list: () => ['main', ...others].map((agentId) => ({ agentId })),
+      handleOf: (agentId: string) => ({
+        accessor: {
+          get: () => ({
+            readOnly: false,
+            externallyModified: () => {
+              checked.push(agentId);
+              return changed.has(agentId);
+            },
+          }),
+        },
+      }),
+    } as unknown as IAgentLifecycleService;
+    const runGate = gate(agents);
+    const stale = expect.objectContaining({ code: 'session.stale' });
+
+    runGate.begin('agent-7');
+    runGate.tryAcquire('agent-7')?.release();
+    runGate.acquire('agent-7').release();
+    expect(checked).toEqual(['main', 'agent-7', 'main', 'agent-7', 'main', 'agent-7']);
+
+    changed.add('agent-3');
+    expect(() => runGate.begin('agent-7')).not.toThrow();
+    expect(() => runGate.begin('agent-3')).toThrow(stale);
+    expect(() => runGate.begin('main')).toThrow(stale);
+
+    changed.clear();
+    changed.add('main');
+    expect(() => runGate.begin('agent-7')).toThrow(stale);
+  });
+
   it('checks staleness even when the lock was already acquired by another path', async () => {
     await readAll();
     serviceA.hold(SID);

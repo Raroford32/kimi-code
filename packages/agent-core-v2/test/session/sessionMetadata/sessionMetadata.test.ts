@@ -914,6 +914,80 @@ describe('SessionMetadata', () => {
     ]);
   });
 
+  it('registrations that arrive while a write is running share the next one, and each resolves once its own entry is saved', async () => {
+    const meta = ix.get(ISessionMetadata);
+    const store = ix.get(IAtomicDocumentStore);
+    await meta.ready;
+    const saved = async (): Promise<string[]> =>
+      Object.keys((await store.get<SessionMeta>(META_SCOPE, 'state.json'))?.agents ?? {});
+    const paused = pauseMetadataStep('save');
+    const savedOnResolve = new Map<string, boolean>();
+    const register = async (agentId: string): Promise<void> => {
+      await meta.registerAgent(agentId, { type: 'sub', labels: { swarmItem: agentId } });
+      savedOnResolve.set(agentId, (await saved()).includes(agentId));
+    };
+
+    const first = register('agent-0');
+    await paused.started;
+    const later = Array.from({ length: 126 }, (_, index) => register(`agent-${String(index + 1)}`));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(savedOnResolve.size).toBe(0);
+    paused.resume();
+    await Promise.all([first, ...later]);
+
+    expect(store.set).toHaveBeenCalledTimes(2);
+    expect(savedOnResolve.size).toBe(127);
+    expect([...savedOnResolve.values()].every(Boolean)).toBe(true);
+    expect(await saved()).toHaveLength(127);
+  });
+
+  it('keeps the order of registering, unregistering and registering an agent again', async () => {
+    const meta = ix.get(ISessionMetadata);
+    await meta.ready;
+    const paused = pauseMetadataStep('save');
+    const first = meta.registerAgent('agent-0', { type: 'sub' });
+    await paused.started;
+
+    const others = [
+      meta.registerAgent('agent-1', { type: 'sub' }),
+      meta.registerAgent('agent-2', { type: 'sub' }),
+      meta.unregisterAgent('agent-1'),
+      meta.registerAgent('agent-1', { type: 'sub', labels: { swarmItem: 'again' } }),
+      meta.unregisterAgent('agent-2'),
+    ];
+    paused.resume();
+    await Promise.all([first, ...others]);
+
+    expect((await createFreshMetadata(ix).read()).agents).toEqual({
+      'agent-0': { type: 'sub' },
+      'agent-1': { type: 'sub', labels: { swarmItem: 'again' } },
+    });
+  });
+
+  it('saves a registration that is repeated after its write failed', async () => {
+    const meta = ix.get(ISessionMetadata);
+    await meta.ready;
+    vi.spyOn(ix.get(IAtomicDocumentStore), 'set').mockRejectedValueOnce(new Error('ENOSPC: no space left on device'));
+    await expect(meta.registerAgent('agent-0', { type: 'sub' })).rejects.toThrow('ENOSPC');
+
+    await meta.registerAgent('agent-0', { type: 'sub' });
+
+    expect((await createFreshMetadata(ix).read()).agents).toEqual({ 'agent-0': { type: 'sub' } });
+  });
+
+  it('leaves the session index alone when only agents are registered', async () => {
+    const meta = ix.get(ISessionMetadata);
+    await meta.ready;
+    const recorded = mirror.recorded.length;
+
+    await meta.registerAgent('agent-0', { type: 'sub' });
+    await meta.unregisterAgent('agent-0');
+    expect(mirror.recorded).toHaveLength(recorded);
+
+    await meta.setTitle('Renamed');
+    expect(mirror.recorded).toHaveLength(recorded + 1);
+  });
+
   it('treats re-registering an unchanged agent as a no-op', async () => {
     const meta = ix.get(ISessionMetadata);
     await meta.registerAgent('main', {

@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { appendContext } from '../../agent/contextMemory/stubs';
 
 import { IAgentToolPolicyService } from '#/agent/toolPolicy/toolPolicy';
@@ -8,6 +10,7 @@ import { IInstantiationService } from '#/_base/di/instantiation';
 import { InstantiationService } from '#/_base/di/instantiationService';
 import { DisposableStore, toDisposable } from '#/_base/di/lifecycle';
 import { ScopeActivation, type ISessionScopeHandle, type ScopedServiceAdder } from '#/_base/di/scope';
+import { ServiceCollection } from '#/_base/di/serviceCollection';
 import { TestInstantiationService } from '#/_base/di/test';
 import { Event } from '#/_base/event';
 import { IAgentAgentsMdReminderService } from '#/agent/agentsMdReminder/agentsMdReminder';
@@ -121,6 +124,7 @@ import { IProjectTrust } from '#/project/projectTrust/projectTrust';
 import { IAgentLifecycleService } from '#/session/agentLifecycle/agentLifecycle';
 import { AgentLifecycleService } from '#/session/agentLifecycle/agentLifecycleService';
 import { getOrRestoreAgent } from '#/session/agentLifecycle/getOrRestoreAgent';
+import { ISessionSubagentScopeCacheService } from '#/features/subagent/session/subagentScopeCache';
 import { ensureMainAgent } from '#/session/agentLifecycle/mainAgent';
 import { ISessionMcpHandle } from '#/features/mcp/session/sessionMcpHandle';
 import { ISessionProjectInfo } from '#/session/projectInfo/projectInfo';
@@ -640,6 +644,12 @@ describe('AgentLifecycleService', () => {
     ix.set(IKosongConfigService, { _serviceBrand: undefined, ready: Promise.resolve() });
     ix.stub(ISessionLockService, new InMemorySessionLockService());
     ix.set(IAgentLifecycleService, new SyncDescriptor(AgentLifecycleService));
+    ix.stub(ISessionSubagentScopeCacheService, {
+      _serviceBrand: undefined,
+      hold: () => ({ dispose: () => {} }),
+      lookedUp: () => {},
+      restored: () => {},
+    });
   });
   afterEach(() => {
     disposables.dispose();
@@ -1099,6 +1109,100 @@ describe('AgentLifecycleService', () => {
 
     const second = await svc.create({});
     expect(second.agentId).toBe('agent-3');
+  });
+
+  describe('automatic agent IDs', () => {
+    const agentsScope = 'sessions/ws_test/sess_test/agents';
+    const numberOf = (agentId: string): number => Number(agentId.slice('agent-'.length));
+
+    function agentFolders(): { readonly list: Mock<InMemoryStorageService['list']>; readonly names: string[] } {
+      const names: string[] = [];
+      const storage = new InMemoryStorageService();
+      const listStored = storage.list.bind(storage);
+      const list = vi.fn<InMemoryStorageService['list']>(async (scope, prefix) =>
+        scope === agentsScope ? [...names] : listStored(scope, prefix));
+      storage.list = list;
+      ix.stub(IFileSystemStorageService, storage);
+      return { list, names };
+    }
+
+    it('reads the saved agents once, however many agents are created', async () => {
+      const folders = agentFolders();
+      const svc = ix.get(IAgentLifecycleService);
+
+      const created = await Promise.all(Array.from({ length: 30 }, () => svc.create({})));
+      for (let i = 0; i < 10; i += 1) created.push(await svc.create({}));
+
+      expect(new Set(created.map(({ agentId }) => agentId)).size).toBe(40);
+      expect(folders.list.mock.calls.filter(([scope]) => scope === agentsScope)).toHaveLength(1);
+    });
+
+    it('continues after the agents another process created while it had the session', async () => {
+      const folders = agentFolders();
+      const svc = ix.get(IAgentLifecycleService);
+      const mine = numberOf((await svc.create({})).agentId);
+
+      ix.get(ISessionLockService).release('sess_test');
+      folders.names.push(`agent-${String(mine + 50)}`);
+      const [first, second] = await Promise.all([svc.create({}), svc.create({})]);
+
+      expect([first, second].map(({ agentId }) => numberOf(agentId)).toSorted((a, b) => a - b)).toEqual([mine + 51, mine + 52]);
+    });
+
+    it('reads the saved agents again when the session changes hands during the read', async () => {
+      const folders = agentFolders();
+      const svc = ix.get(IAgentLifecycleService);
+      const mine = numberOf((await svc.create({})).agentId);
+      const locks = ix.get(ISessionLockService);
+      locks.release('sess_test');
+      folders.list.mockImplementationOnce(async () => {
+        const before = [...folders.names];
+        locks.release('sess_test');
+        folders.names.push(`agent-${String(mine + 1)}`);
+        locks.hold('sess_test');
+        return before;
+      });
+
+      const next = await svc.create({});
+
+      expect(numberOf(next.agentId)).toBeGreaterThan(mine + 1);
+    });
+
+    it('skips an ID that is in use already', async () => {
+      const svc = ix.get(IAgentLifecycleService);
+      const first = numberOf((await svc.create({})).agentId);
+      await svc.create({ agentId: `agent-${String(first + 1)}` });
+
+      expect(numberOf((await svc.create({})).agentId)).toBe(first + 2);
+    });
+  });
+
+  it('agents that start together are built one per turn of the event loop', async () => {
+    const svc = ix.get(IAgentLifecycleService);
+    const started = Promise.all(Array.from({ length: 20 }, () => svc.create({})));
+
+    const builtPerTurn: number[] = [];
+    while (svc.list().length < 20) {
+      const before = svc.list().length;
+      await yieldToEventLoop();
+      builtPerTurn.push(svc.list().length - before);
+    }
+    await started;
+
+    expect(Math.max(...builtPerTurn)).toBe(1);
+  });
+
+  it('agents still waiting to be built when the session closes are rejected and leave nothing behind', async () => {
+    const child = disposables.add(ix.createChild(new ServiceCollection()));
+    const svc = child.createInstance(AgentLifecycleService);
+    const started = Array.from({ length: 5 }, () => svc.create({}));
+    while (svc.list().length < 2) await yieldToEventLoop();
+
+    child.dispose();
+    const outcomes = await Promise.allSettled(started);
+
+    expect(outcomes.filter(({ status }) => status === 'rejected').length).toBeGreaterThanOrEqual(3);
+    expect(svc.list().length).toBeLessThanOrEqual(2);
   });
 
   it('seeds each agent scope with a telemetry view bound to its own agent id', async () => {

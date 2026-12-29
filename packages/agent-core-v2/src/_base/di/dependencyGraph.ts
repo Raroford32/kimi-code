@@ -45,6 +45,10 @@ export class PairIndex<V> {
     this._map.delete(scope);
   }
 
+  valuesOf(scope: object): Iterable<V> {
+    return this._map.get(scope)?.values() ?? [];
+  }
+
   get size(): number {
     return this._map.size;
   }
@@ -66,6 +70,7 @@ export class PairIndex<V> {
 
 export class DependencyGraph {
   private readonly _refByInstance = new Map<object, ScopedToken>();
+  private readonly _instancesByScope = new Map<object, Set<object>>();
   private readonly _instanceByRef = new PairIndex<object>();
   private readonly _out = new Map<object, PairIndex<DependencyEdgeKind>>();
   private readonly _in = new PairIndex<Map<object, DependencyEdgeKind>>();
@@ -76,13 +81,21 @@ export class DependencyGraph {
     token: ServiceIdentifier<any>,
   ): void {
     const ref: ScopedToken = { scope, token };
+    this._forgetScopeOf(instance);
     this._refByInstance.set(instance, ref);
     this._instanceByRef.set(scope, token, instance);
+    let instances = this._instancesByScope.get(scope);
+    if (instances === undefined) {
+      instances = new Set();
+      this._instancesByScope.set(scope, instances);
+    }
+    instances.add(instance);
   }
 
   removeInstance(instance: object): void {
     const ref = this._refByInstance.get(instance);
     if (ref !== undefined) {
+      this._forgetScopeOf(instance);
       this._refByInstance.delete(instance);
       if (this._instanceByRef.get(ref.scope, ref.token) === instance) {
         this._instanceByRef.delete(ref.scope, ref.token);
@@ -104,18 +117,29 @@ export class DependencyGraph {
   }
 
   removeScope(scope: object): void {
-    for (const [instance, ref] of this._refByInstance) {
-      if (ref.scope === scope) {
-        this.removeInstance(instance);
-      }
+    for (const instance of this._instancesByScope.get(scope) ?? []) {
+      this.removeInstance(instance);
     }
     this._instanceByRef.deleteScope(scope);
-    this._in.deleteScope(scope);
-    for (const [instance, out] of this._out) {
-      out.deleteScope(scope);
-      if (out.size === 0) {
-        this._out.delete(instance);
+    for (const consumers of this._in.valuesOf(scope)) {
+      for (const consumer of consumers.keys()) {
+        const out = this._out.get(consumer);
+        out?.deleteScope(scope);
+        if (out?.size === 0) {
+          this._out.delete(consumer);
+        }
       }
+    }
+    this._in.deleteScope(scope);
+  }
+
+  private _forgetScopeOf(instance: object): void {
+    const scope = this._refByInstance.get(instance)?.scope;
+    if (scope === undefined) return;
+    const instances = this._instancesByScope.get(scope);
+    instances?.delete(instance);
+    if (instances?.size === 0) {
+      this._instancesByScope.delete(scope);
     }
   }
 
@@ -236,6 +260,7 @@ export class DependencyGraph {
 
   clear(): void {
     this._refByInstance.clear();
+    this._instancesByScope.clear();
     this._instanceByRef.clear();
     this._out.clear();
     this._in.clear();

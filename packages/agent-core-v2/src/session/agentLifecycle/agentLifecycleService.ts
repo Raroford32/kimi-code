@@ -1,3 +1,5 @@
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+
 import { join } from 'pathe';
 
 import { IInstantiationService } from '#/_base/di/instantiation';
@@ -103,6 +105,9 @@ export class AgentLifecycleService extends Disposable implements IAgentLifecycle
   private readonly removing = new Map<ManagedAgent, Promise<void>>();
   private readonly cancelledAgentIds = new Set<string>();
   private nextLifecycleGeneration = 0;
+  private ownership = 0;
+  private highestSavedNumber: Promise<number> | undefined;
+  private buildTurn: Promise<void> = Promise.resolve();
   private readonly onDidCreateEmitter = this._register(new Emitter<AgentContext>());
   private readonly onDidCreateScopeEmitter = this._register(new Emitter<AgentScopeCreatedEvent>());
   private readonly onWillCloseEmitter = this._register(new Emitter<AgentContext>());
@@ -150,6 +155,13 @@ export class AgentLifecycleService extends Disposable implements IAgentLifecycle
         detachInteractionAgent(context.agentId, this.ctx.sessionId);
       }),
     );
+    this._register(
+      this.sessionLocks.onDidHold(({ sessionId }) => {
+        if (sessionId !== this.ctx.sessionId) return;
+        this.ownership += 1;
+        this.highestSavedNumber = undefined;
+      }),
+    );
     this._register({
       dispose: () => {
         interactions.purgeSession(this.ctx.sessionId);
@@ -183,20 +195,41 @@ export class AgentLifecycleService extends Disposable implements IAgentLifecycle
     return Promise.allSettled(this.creating.values()).then(() => undefined);
   }
 
+  // Only the process that holds the session creates agents in it. So the saved numbers are read once, and again after another process may have had the session.
   private async nextAvailableAgentId(): Promise<string> {
-    let maxSuffix = -1;
-    const consider = (id: string): void => {
-      const match = /^agent-(\d+)$/.exec(id);
-      if (match !== null) maxSuffix = Math.max(maxSuffix, Number(match[1]));
+    for (;;) {
+      const owned = this.sessionLocks.tryHold(this.ctx.sessionId);
+      const ownership = this.ownership;
+      const highest = await (owned ? this.highestSavedAgentNumber() : this.scanAgentNumbers());
+      const saved = (await this.sessionMetadata.read()).agents ?? {};
+      if (ownership !== this.ownership) continue;
+      const number = Math.max(highest + 1, nextAgentId);
+      nextAgentId = number + 1;
+      const agentId = `agent-${String(number)}`;
+      if (!this.roster.has(agentId) && !this.creating.has(agentId) && saved[agentId] === undefined) return agentId;
+    }
+  }
+
+  private highestSavedAgentNumber(): Promise<number> {
+    if (this.highestSavedNumber !== undefined) return this.highestSavedNumber;
+    const scan = this.scanAgentNumbers();
+    this.highestSavedNumber = scan;
+    scan.catch(() => {
+      if (this.highestSavedNumber === scan) this.highestSavedNumber = undefined;
+    });
+    return scan;
+  }
+
+  private async scanAgentNumbers(): Promise<number> {
+    let highest = -1;
+    const consider = (agentId: string): void => {
+      const match = /^agent-(\d+)$/.exec(agentId);
+      if (match !== null) highest = Math.max(highest, Number(match[1]));
     };
-    for (const id of this.roster.keys()) consider(id);
-    const persisted = (await this.sessionMetadata.read()).agents ?? {};
-    for (const id of Object.keys(persisted)) consider(id);
-    const onDisk = await this.storage.list(this.ctx.scope('agents'));
-    for (const id of onDisk) consider(id);
-    const candidate = Math.max(maxSuffix + 1, nextAgentId);
-    nextAgentId = candidate + 1;
-    return `agent-${String(candidate)}`;
+    for (const agentId of this.roster.keys()) consider(agentId);
+    for (const agentId of Object.keys((await this.sessionMetadata.read()).agents ?? {})) consider(agentId);
+    for (const agentId of await this.storage.list(this.ctx.scope('agents'))) consider(agentId);
+    return highest;
   }
 
   private async doCreate(agentId: string, opts: CreateAgentOptions): Promise<AgentContext> {
@@ -210,6 +243,13 @@ export class AgentLifecycleService extends Disposable implements IAgentLifecycle
       throw abortError(`Agent "${agentId}" linking was cancelled`);
     }
     return agent;
+  }
+
+  // Building a scope takes milliseconds without a pause. Agents that start together build one per turn of the event loop, so requests are served in between.
+  private takeBuildTurn(): Promise<void> {
+    const turn = this.buildTurn;
+    this.buildTurn = turn.then(() => yieldToEventLoop());
+    return turn;
   }
 
   private async buildAgentScope(
@@ -277,6 +317,7 @@ export class AgentLifecycleService extends Disposable implements IAgentLifecycle
         await wire.open();
       }
       stage = 'scope';
+      await this.takeBuildTurn();
       const handle = createScopedChildHandle(
         this.instantiation,
         LifecycleScope.Agent,

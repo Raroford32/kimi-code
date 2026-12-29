@@ -28,7 +28,9 @@ import {
   ISessionManager,
   ISessionMetadata,
   ISessionStateService,
+  ISessionSubagentScopeCacheService,
   IProjectService,
+  combinedDisposable,
   followSessionLifecycles,
   isVisibleToClient,
   visibilityClientKind,
@@ -371,7 +373,10 @@ export class SessionEventBroadcaster {
     const attachment: ConversationAttachment = {
       feed,
       debugContext: subscription.debugContext,
-      listener: subscription.debugContext ? feed.subscribeWithModelContext(forward) : feed.subscribe(forward),
+      listener: combinedDisposable(
+        subscription.debugContext ? feed.subscribeWithModelContext(forward) : feed.subscribe(forward),
+        this.keepLoaded(state.sessionId, agentId),
+      ),
     };
     subscription.conversation = attachment;
     await this.sendPage(state, target, agentId, attachment);
@@ -388,6 +393,12 @@ export class SessionEventBroadcaster {
         code: 'model.not_configured',
       });
     }
+  }
+
+  private keepLoaded(sessionId: string, agentId: string): IDisposable {
+    const session = getLiveSessionById(this.opts.core.accessor, sessionId);
+    const subagents: ISessionSubagentScopeCacheService | undefined = session?.accessor.get(ISessionSubagentScopeCacheService);
+    return subagents?.hold(agentId) ?? toDisposable(() => {});
   }
 
   private onFeedCreated({ sessionId, agentId }: ConversationFeedCreated): void {

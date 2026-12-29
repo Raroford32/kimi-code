@@ -694,7 +694,7 @@ export class AgentFullCompactionService extends Service implements IAgentFullCom
     if (this._compacting) return undefined;
     const data: CompactionBeginData = { source: input.source, instruction: input.instruction };
     if (data.source === 'manual') {
-      this.runGate.begin();
+      this.runGate.begin(this.agent.agentId);
     }
     if (!this.reserveCompactionSlot(data.source)) return undefined;
 
