@@ -242,9 +242,6 @@ export class BashTool implements IBashTool {
         ? this.detachTimeoutMs()
         : normalizeTimeoutMs(args.timeout, true)
       : foregroundTimeoutMs;
-    const candidateOutputFile = this.taskOutputs.openExternalFile === undefined
-      ? undefined
-      : this.taskOutputs.taskOutputPhysicalPath(taskId);
     let waitedMs = 0;
     const timedReturn = (result: ToolReturn): ToolReturn => {
       const timed = timedToolReturn(ctx, result);
@@ -278,6 +275,9 @@ export class BashTool implements IBashTool {
         ctx.set({ status: `Waited ${String(Math.max(1, Math.round(waitedMs / MS_PER_SECOND)))} s for memory.`, statusReplace: true, [MEMORY_WAIT_FIELD]: Math.ceil(waitedMs) });
       }
     }
+    const candidateOutputFile = this.taskOutputs.openExternalFile === undefined
+      ? undefined
+      : this.taskOutputs.taskOutputPhysicalPath(taskId);
     const builder = new ToolOutputAccumulator();
     let stopWhileStarting: BashStopContext | undefined;
     prepared.stop = (context) => {
@@ -518,9 +518,9 @@ export class BashTool implements IBashTool {
         await directOutput?.drain();
         unfollow?.();
         lease.dispose();
+        const kill = admitted?.ended(signal.aborted || stopReason !== undefined ? null : proc.exitCode);
+        if (kill !== undefined) stopReason = outOfMemoryReason(kill);
       }
-      const kill = admitted?.ended(signal.aborted || stopReason !== undefined ? null : proc.exitCode);
-      if (kill !== undefined) stopReason = outOfMemoryReason(kill);
       const resultBuilder = detached && outputFile !== undefined
         ? new ToolOutputAccumulator()
         : builder;
@@ -728,6 +728,14 @@ function closeProcessStdin(proc: IHostProcess): void {
   }
 }
 
+function outOfMemoryReason({ usedBytes, alone }: OutOfMemoryKill): string {
+  const used = usedBytes === undefined ? '' : ` when it was using about ${String(Math.round(usedBytes / BYTES_PER_MB))} MB`;
+  const advice = alone
+    ? 'No other command was running, so run it with less memory, for example with fewer parallel jobs or on a smaller part.'
+    : 'Other commands were running at the same time, so running it again can work.';
+  return `The system killed this command${used}, because memory ran out. ${advice}`;
+}
+
 function outputLimitReason(): string {
   return (
     'Output limit exceeded: the command produced more than 16 MiB and was ' +
@@ -738,14 +746,6 @@ function outputLimitReason(): string {
 
 function outputFileLimitReason(): string {
   return 'Output limit exceeded: the command produced more than 5 GiB of output and was terminated.';
-}
-
-function outOfMemoryReason({ usedBytes, alone }: OutOfMemoryKill): string {
-  const used = usedBytes === undefined ? '' : ` when it was using about ${String(Math.round(usedBytes / BYTES_PER_MB))} MB`;
-  const advice = alone
-    ? 'No other command was running, so run it with less memory, for example with fewer parallel jobs or on a smaller part.'
-    : 'Other commands were running at the same time, so running it again can work.';
-  return `The system killed this command${used}, because memory ran out. ${advice}`;
 }
 
 async function hydrateBuilderFromFile(path: string, builder: ToolOutputAccumulator): Promise<number> {

@@ -139,14 +139,6 @@ describe('chat MCP authorization', () => {
   });
 });
 
-it('marks a command as waiting for memory only until it starts', () => {
-  const waits = (waitedMs: number) => {
-    const call = tool('bash-1', { ...running, output: undefined, fields: { 'bash.memory_wait_ms': waitedMs } });
-    return toolsOf(project([turn(0, [opener('p0', 'build'), call], running)]))[0]?.waitsForMemory;
-  };
-  expect([waits(0), waits(90_000)]).toEqual([true, undefined]);
-});
-
 describe('conversation reducer', () => {
   it('applies turn and item frames while keeping untouched turns by identity', () => {
     const first = turn(0, [opener('p0', 'hello'), answer('s0:0', 'hi')]);
@@ -1692,4 +1684,12 @@ describe('tool and compaction cards', () => {
     expect(user?.contextBefore).toBeUndefined();
     expect(plain?.contextAfter).toBeUndefined();
   });
+});
+
+it('marks a command as waiting for memory only until it starts', () => {
+  const waits = (waitedMs: number) => {
+    const call = tool('bash-1', { ...running, output: undefined, fields: { 'bash.memory_wait_ms': waitedMs } });
+    return toolsOf(project([turn(0, [opener('p0', 'build'), call], running)]))[0]?.waitsForMemory;
+  };
+  expect([waits(0), waits(90_000)]).toEqual([true, undefined]);
 });
