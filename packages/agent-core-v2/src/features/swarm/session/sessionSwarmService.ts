@@ -6,6 +6,7 @@ import type { IAgentScopeHandle } from '#/_base/di/scope';
 import { onCoreLoopEvent } from '#/agent/loop/coreLoopEvent';
 import { IAgentLoopService } from '#/agent/loop/loop';
 import { IAgentPermissionModeService } from '#/agent/permissionMode/permissionMode';
+import { IConfigService } from '#/app/config/config';
 import { Event2 } from '#/app/event/event2';
 import { IEventBus } from '#/app/event/eventBus';
 import { agentContextOf } from '#/agent/scopeContext/scopeContext';
@@ -31,6 +32,7 @@ import { ISessionMetadata, type AgentMeta } from '#/session/sessionMetadata/sess
 import { IEventDispatcher } from '#/state/eventDispatcher';
 import { IAgentTaskLifecycleBridge } from '#/features/task/agent/taskLifecycle';
 
+import { resolveSwarmStopGraceMs } from '../configSection';
 import {
   ISessionSwarmService,
   type SessionSwarmRunArgs,
@@ -75,6 +77,7 @@ export class SessionSwarmService implements ISessionSwarmService {
     @IAgentLifecycleService private readonly agentLifecycle: IAgentLifecycleService,
     @ISessionSubagentService private readonly subagents: ISessionSubagentService,
     @ISessionMetadata private readonly metadata: ISessionMetadata,
+    @IConfigService private readonly config: IConfigService,
   ) {}
 
   async getSwarmItem(args: {
@@ -141,6 +144,7 @@ export class SessionSwarmService implements ISessionSwarmService {
     };
     const promise = new AgentRunBatch(launcher, linkedTasks, {
       maxConcurrency,
+      stopGraceMs: resolveSwarmStopGraceMs(this.config),
       signal: controller.signal,
       onStarted: (task, handle) => members.started(task, handle),
       onSettled: (result) => members.settled(result),

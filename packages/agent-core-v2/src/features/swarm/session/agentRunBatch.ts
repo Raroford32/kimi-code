@@ -1,11 +1,13 @@
 import { isProviderRateLimitError } from '#/features/providerCatalog/catalog/errors';
 import { type TokenUsage } from '@moonshot-ai/core/llm/usage';
+import { DEFAULT_TASK_STOP_GRACE_MS } from '@moonshot-ai/core/task/control';
 import * as retry from 'retry';
 
 import { isUserCancellation } from '#/_base/utils/abort';
 import { setClampedTimeout } from '#/_base/utils/timer';
 import { BugIndicatingError, Error2, ErrorCodes } from '#/errors';
 import type { SubagentSpawnPlan } from '#/features/subagent/session/spawn';
+import { DEFAULT_SWARM_STOP_GRACE_MS } from '#/features/swarm/configSection';
 import type { SessionSwarmRunResult, SessionSwarmTask } from './sessionSwarm';
 import type { SwarmProgress } from './swarmProgress';
 
@@ -47,6 +49,8 @@ const RATE_LIMIT_CAPACITY_SHRINK_INTERVAL_MS = 2000;
 const RATE_LIMIT_CAPACITY_RECOVERY_INTERVAL_MS = 3 * 60 * 1000;
 const RATE_LIMIT_SUSPENDED_REASON = 'Provider rate limit; subagent requeued for retry.';
 const MEMBER_STOPPED_MESSAGE = 'The user stopped this subagent.';
+// The tool executor drops the result of a stopped AgentSwarm call after DEFAULT_TASK_STOP_GRACE_MS, and the parent would lose every member's report.
+const USER_STOP_GRACE_MS = DEFAULT_TASK_STOP_GRACE_MS / 2;
 
 const AGENT_SWARM_MAX_CONCURRENCY_ENV = 'KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY';
 const WARMUP_SIGNAL_TIMEOUT_MS = 10_000;
@@ -96,18 +100,21 @@ type TaskState<T> = {
   retryCount: number;
   retryReadyAt: number;
   started: boolean;
+  abandoned: boolean;
 };
 
 type ActiveAttempt<T> = {
   readonly state: TaskState<T>;
   readonly controller: AbortController;
   cleanup: () => void;
+  stopTimer: ReturnType<typeof setTimeout> | undefined;
   ready: boolean;
   timedOut: boolean;
 };
 
 export type AgentRunBatchOptions<T = unknown> = {
   readonly maxConcurrency?: number;
+  readonly stopGraceMs?: number;
   readonly signal?: AbortSignal;
   readonly onStarted?: (task: QueuedAgentRunTask<T>, handle: AgentRunAttemptHandle) => void;
   readonly onSettled?: (result: AgentRunResult<T>) => void;
@@ -124,6 +131,7 @@ export class AgentRunBatch<T> {
   private readonly batchAbortListener: () => void;
   private readonly pendingStopUnlinks: Array<() => void> = [];
   private readonly maxConcurrency: number | undefined;
+  private readonly stopGraceMs: number;
   private warmupGateOpen = false;
   private normalLaunchCount = 0;
   private normalLaunchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -147,12 +155,14 @@ export class AgentRunBatch<T> {
     private readonly options: AgentRunBatchOptions<T> = {},
   ) {
     this.maxConcurrency = options.maxConcurrency;
+    this.stopGraceMs = options.stopGraceMs ?? DEFAULT_SWARM_STOP_GRACE_MS;
     this.states = tasks.map((task, index) => ({
       index,
       task,
       retryCount: 0,
       retryReadyAt: 0,
       started: false,
+      abandoned: false,
     }));
     this.pending = [...this.states];
     this.results = Array.from({ length: tasks.length });
@@ -281,20 +291,51 @@ export class AgentRunBatch<T> {
       state,
       controller: new AbortController(),
       cleanup: () => {},
+      stopTimer: undefined,
       ready: false,
       timedOut: false,
     };
+    attempt.controller.signal.addEventListener('abort', () => this.expectStop(attempt), { once: true });
     attempt.cleanup = this.linkAttemptSignals(attempt, state.task);
     this.active.add(attempt);
 
     this.runAttempt(attempt).then(
       (outcome) => {
+        clearTimeout(attempt.stopTimer);
         this.handleAttemptOutcome(attempt, outcome);
       },
       (error) => {
+        clearTimeout(attempt.stopTimer);
         this.handleAttemptError(attempt, error);
       },
     );
+  }
+
+  private expectStop(attempt: ActiveAttempt<T>): void {
+    const graceMs = isUserCancellation(attempt.controller.signal.reason) ? USER_STOP_GRACE_MS : this.stopGraceMs;
+    if (graceMs <= 0) return;
+    attempt.stopTimer = setClampedTimeout(() => this.giveUpOn(attempt, graceMs), graceMs);
+  }
+
+  private giveUpOn(attempt: ActiveAttempt<T>, graceMs: number): void {
+    const { state } = attempt;
+    const outcome = this.failedAttemptOutcome(attempt, attempt.controller.signal.reason);
+    if (outcome.status === 'aborted') {
+      this.abandon(state, 'cancelled');
+    } else {
+      outcome.error += ` It did not stop within ${graceMs / 1000} s and may still be running.`;
+      this.abandon(state, 'failed', outcome.error);
+    }
+    if (!this.releaseAttempt(attempt)) return;
+    this.record(state.index, outcome);
+    this.openWarmupGate();
+    this.schedule();
+  }
+
+  private abandon(state: TaskState<T>, outcome: AgentRunAbandonedEvent['outcome'], error?: string): void {
+    if (state.agentId === undefined || state.abandoned) return;
+    state.abandoned = true;
+    this.launcher.abandoned?.({ task: state.task, agentId: state.agentId, outcome, error });
   }
 
   private async runAttempt(attempt: ActiveAttempt<T>): Promise<AttemptOutcome<T>> {
@@ -333,6 +374,10 @@ export class AgentRunBatch<T> {
       return this.failedAttemptOutcome(attempt, error);
     }
 
+    if (!this.active.has(attempt)) {
+      void handle.completion.catch(() => {});
+      return this.failedAttemptOutcome(attempt, attempt.controller.signal.reason);
+    }
     attempt.state.agentId = handle.agentId;
     this.options.onStarted?.(task, handle);
     if (!this.warmupGateOpen && handle.firstToken !== undefined) {
@@ -361,7 +406,7 @@ export class AgentRunBatch<T> {
     }
   }
 
-  private failedAttemptOutcome(attempt: ActiveAttempt<T>, error: unknown): AgentRunResult<T> {
+  private failedAttemptOutcome(attempt: ActiveAttempt<T>, error: unknown): AgentRunResult<T> & { error: string } {
     const status = isUserCancellation(error) ||
       (attempt.controller.signal.aborted && isUserCancellation(attempt.controller.signal.reason))
       ? 'aborted'
@@ -398,12 +443,7 @@ export class AgentRunBatch<T> {
     if ('status' in outcome) {
       this.record(attempt.state.index, outcome);
     } else if (this.isOnlyUnfinishedTask(attempt.state)) {
-      this.launcher.abandoned?.({
-        task: attempt.state.task,
-        agentId: outcome.agentId,
-        outcome: 'failed',
-        error: outcome.error,
-      });
+      this.abandon(attempt.state, 'failed', outcome.error);
       this.record(attempt.state.index, {
         task: attempt.state.task,
         agentId: outcome.agentId,
@@ -457,9 +497,7 @@ export class AgentRunBatch<T> {
     const index = this.pending.indexOf(state);
     if (index === -1) return;
     this.pending.splice(index, 1);
-    if (state.agentId !== undefined) {
-      this.launcher.abandoned?.({ task: state.task, agentId: state.agentId, outcome: 'cancelled' });
-    }
+    this.abandon(state, 'cancelled');
     const reason = state.task.signal?.reason;
     const stoppedByUser = isUserCancellation(reason);
     this.record(state.index, {
@@ -661,15 +699,9 @@ export class AgentRunBatch<T> {
   }
 
   private abandonSuspended(): void {
-    for (const state of this.pending) {
-      if (state.agentId === undefined) continue;
-      this.launcher.abandoned?.({ task: state.task, agentId: state.agentId, outcome: 'cancelled' });
-    }
+    for (const state of this.pending) this.abandon(state, 'cancelled');
     for (const attempt of this.active) {
-      if (attempt.ready) continue;
-      const agentId = attempt.state.agentId;
-      if (agentId === undefined) continue;
-      this.launcher.abandoned?.({ task: attempt.state.task, agentId, outcome: 'cancelled' });
+      if (!attempt.ready) this.abandon(attempt.state, 'cancelled');
     }
   }
 

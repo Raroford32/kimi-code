@@ -20,7 +20,7 @@ beforeEach(async () => {
   session = await openTestAgent(
     permissionModeServices('yolo'),
     await realHostServices(),
-    { cwd: workDir, model: model(), initialConfig: { loopControl: { maxAttemptsPerStep: 1 } } },
+    { cwd: workDir, model: model(), initialConfig: { loopControl: { maxAttemptsPerStep: 1 }, task: { killGracePeriodMs: 2500 } } },
   );
   await session.rpc.enterSwarm({ trigger: 'manual' });
 });
@@ -45,7 +45,8 @@ function isRunning(pid: number): boolean {
 
 const part = (name: string, ...steps: ScriptedStep[]) => model().scriptFor(`Do ${name}.`, ...steps);
 
-const command = (name: string) => bash(nodeShellCommand(`
+const command = (name: string, setup = '') => bash(nodeShellCommand(`
+  ${setup}
   require('node:fs').writeFileSync(${JSON.stringify(`${name}.pid`)}, String(process.pid));
   setInterval(() => {}, 1000);
 `));
@@ -115,4 +116,26 @@ it('cancelling the goal that started a swarm ends every subagent once, with its 
   ]);
   expect(told('task.started')).toHaveLength(4);
   expect(told('task.terminated')).toHaveLength(4);
+});
+
+it('stopping the turn hands every report to the next one, even when a command does not exit in time', async () => {
+  part('quick', say('The quick part is fine.'));
+  part('stubborn', command('stubborn', "process.on('SIGTERM', () => {});"));
+  model().script(call('AgentSwarm', { description: 'Do parts', prompt_template: 'Do {{item}}.', items: ['quick', 'stubborn'] }));
+  let ended = session.untilTurnEnd();
+  await session.rpc.prompt({ input: [{ type: 'text', text: 'Start.' }] });
+  const pid = await pidOf('stubborn');
+  await session.rpc.cancel({});
+  await ended;
+
+  model().script(say('Two subagents, one done.'));
+  ended = session.untilTurnEnd();
+  await session.rpc.prompt({ input: [{ type: 'text', text: 'How far did it get?' }] });
+  await ended;
+  const report = model().requests('main').at(-1)!.texts('tool').at(-1);
+  expect(report).toContain('<summary>completed: 1, aborted: 1</summary>');
+  expect(report).toMatch(/<subagent agent_id="[^"]+" item="quick" outcome="completed">The quick part is fine\.<\/subagent>/);
+  expect(report).toMatch(/<subagent agent_id="[^"]+" item="stubborn" state="started" outcome="aborted">The user stopped this subagent\.<\/subagent>/);
+  await vi.waitFor(() => expect(isRunning(pid)).toBe(false), { timeout: TIMEOUTS.wait });
+  expect(ends()).toEqual([1, 2]);
 });

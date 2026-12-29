@@ -514,11 +514,13 @@ timeout_ms = 7200000
 #   env:
 #     timeout_ms <- KIMI_CODE_SWARM_TIMEOUT_MS (custom parse)
 #     max_subagents <- KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS (custom parse)
+#     stop_grace_ms <- KIMI_CODE_SWARM_STOP_GRACE_MS (custom parse)
 # ##########################################################################
 
 [swarm]
 timeout_ms = 7200000
 max_subagents = 1000
+stop_grace_ms = 15000
 
 # ##########################################################################
 # task

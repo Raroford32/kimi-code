@@ -106,11 +106,14 @@ import {
 } from '#/features/subagent/session/configSection';
 import {
   DEFAULT_SWARM_MAX_SUBAGENTS,
+  DEFAULT_SWARM_STOP_GRACE_MS,
   DEFAULT_SWARM_TIMEOUT_MS,
   resolveSwarmMaxSubagents,
+  resolveSwarmStopGraceMs,
   resolveSwarmTimeoutMs,
   SWARM_MAX_SUBAGENTS_ENV,
   SWARM_SECTION,
+  SWARM_STOP_GRACE_ENV,
   SWARM_TIMEOUT_ENV,
   type SwarmConfig,
 } from '#/features/swarm/configSection';
@@ -2593,6 +2596,42 @@ describe('swarm config section', () => {
     disposables.dispose();
   });
 
+  describe.each([
+    { key: 'stop_grace_ms', env: SWARM_STOP_GRACE_ENV, read: resolveSwarmStopGraceMs, byDefault: DEFAULT_SWARM_STOP_GRACE_MS },
+  ])('$key', ({ key, env: name, read, byDefault }) => {
+    it('has a default, takes 0 and other whole numbers from config.toml, and lets the env var win', async () => {
+      const unset = await createConfig({});
+      expect(read(unset.config)).toBe(byDefault);
+      unset.disposables.dispose();
+
+      const env: Record<string, string> = {};
+      const { config, disposables } = await createConfig(env, `[swarm]\n${key} = 0\n`);
+      expect(read(config)).toBe(0);
+      env[name] = '2500';
+      expect(read(config)).toBe(2500);
+      env[name] = '0';
+      expect(read(config)).toBe(0);
+      expect(config.diagnostics()).toEqual([]);
+      disposables.dispose();
+    });
+
+    it.each(['-1', '2.5', 'soon'])('ignores %s in the environment and says so', async (value) => {
+      const { config, disposables } = await createConfig({ [name]: value }, `[swarm]\n${key} = 300\n`);
+      expect(read(config)).toBe(300);
+      expect(config.diagnostics()).toEqual([
+        expect.objectContaining({ severity: 'warning', message: expect.stringContaining(`${name} must be a non-negative integer, got "${value}"`) }),
+      ]);
+      disposables.dispose();
+    });
+
+    it('reports a negative number in config.toml and uses the default', async () => {
+      const { config, disposables } = await createConfig({}, `[swarm]\n${key} = -1\n`);
+      expect(read(config)).toBe(byDefault);
+      expect(config.diagnostics()).toEqual([expect.objectContaining({ domain: SWARM_SECTION, message: expect.stringContaining(key) })]);
+      disposables.dispose();
+    });
+  });
+
   it('restores the env-owned timeout to the raw value on set() while the env var is set', async () => {
     const env: Record<string, string> = { [SWARM_TIMEOUT_ENV]: '7000' };
     const { config, disposables } = await createConfig(env, '[swarm]\ntimeout_ms = 5000\n');
@@ -2620,6 +2659,7 @@ describe('swarm config section', () => {
     expect(config.get<SwarmConfig>(SWARM_SECTION)).toEqual({
       timeoutMs: DEFAULT_SWARM_TIMEOUT_MS,
       maxSubagents: DEFAULT_SWARM_MAX_SUBAGENTS,
+      stopGraceMs: DEFAULT_SWARM_STOP_GRACE_MS,
     });
 
     disposables.dispose();
