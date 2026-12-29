@@ -64,7 +64,7 @@ describe('frames that wait for a client', () => {
 
   it('joins the changes of one item without clearing what a later change leaves out', () => {
     const { send, read } = open();
-    send(changed({ name: 'Bash', stage: 'input' }), changed({ stage: 'running', output: undefined }), changed({ stage: 'done' }, 'b'));
+    send(changed({ name: 'Bash', stage: 'input' }), changed({ name: undefined, stage: 'running' }), changed({ stage: 'done' }, 'b'));
     expect(read()).toEqual([changed({ name: 'Bash', stage: 'running' }), changed({ stage: 'done' }, 'b')]);
   });
 
@@ -155,12 +155,12 @@ describe('frames that no longer fit', () => {
     send(output('t2', 0, 'short'));
     queue.fit();
 
-    const [kept, other] = read() as { readonly offset: number; readonly text: string }[];
-    const whole = Buffer.from(line.repeat(lines));
-    expect(kept!.text).toBe(whole.toString('utf8', kept!.offset));
-    expect(kept!.text).not.toContain('\uFFFD');
-    expect(Buffer.byteLength(kept!.text)).toBeGreaterThan(TASK_OUTPUT_DEFAULT_TAIL_BYTES - 4);
-    expect(Buffer.byteLength(kept!.text)).toBeLessThanOrEqual(TASK_OUTPUT_DEFAULT_TAIL_BYTES);
+    const [kept, other] = read();
+    const text = String(kept!['text']);
+    expect(text).toBe(Buffer.from(line.repeat(lines)).toString('utf8', Number(kept!['offset'])));
+    expect(text).not.toContain('\uFFFD');
+    expect(Buffer.byteLength(text)).toBeGreaterThan(TASK_OUTPUT_DEFAULT_TAIL_BYTES - 4);
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(TASK_OUTPUT_DEFAULT_TAIL_BYTES);
     expect(other).toEqual(output('t2', 0, 'short'));
   });
 

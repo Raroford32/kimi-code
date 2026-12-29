@@ -56,18 +56,15 @@ export class PendingEvents {
   }
 
   push(event: FeedEvent): void {
-    if (this.dropped) return;
+    if (this.dropped && isRestoredByPage(event)) return;
     const last = this.events.at(-1);
     const merged = last === undefined ? undefined : mergeFrames(last, event);
+    if (merged === undefined) this.events.push(event);
+    else this.events[this.events.length - 1] = merged;
     this.bytes += (deltaBytes(event) ?? Buffer.byteLength(JSON.stringify(event))) - (merged === undefined ? 0 : FRAME_ENVELOPE_BYTES);
-    if (this.bytes > this.limitBytes) {
-      this.dropped = true;
-      this.events = [];
-    } else if (merged === undefined) {
-      this.events.push(event);
-    } else {
-      this.events[this.events.length - 1] = merged;
-    }
+    if (this.dropped || this.bytes <= this.limitBytes) return;
+    this.dropped = true;
+    this.events = this.events.filter((candidate) => !isRestoredByPage(candidate));
   }
 
   take(): readonly FeedEvent[] {

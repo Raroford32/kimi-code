@@ -8,10 +8,12 @@ import {
   IAgentToolExecutorService,
   IEventBus,
   IEventDispatcher,
+  IEventService,
   ILogService,
   InteractionRequestEvent,
   InteractionResolvedEvent,
   ISessionManager,
+  ISessionMetadata,
   ISessionStateService,
   makeAgentScopeContext,
   type AgentContext,
@@ -34,8 +36,9 @@ import type { LoopEmitted } from '@moonshot-ai/core/loop/index';
 import { EventDispatcherService } from '@moonshot-ai/agent-core-v2/state/eventDispatcherService';
 import type { WireRecord } from '@moonshot-ai/agent-core-v2/wire/record';
 import type { IWireService } from '@moonshot-ai/agent-core-v2/wire/wire';
-import { turnsFromFrames, type KapFrame, type KapTurn } from '@moonshot-ai/testkit/kap';
+import { isConversationFrame, turnsFromFrames, type KapFrame, type KapTurn } from '@moonshot-ai/testkit/kap';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WebSocket } from 'ws';
 
 import type { ConversationItem, ConversationTurn } from '../../src/protocol/conversation';
 import {
@@ -50,6 +53,9 @@ import { ConversationFeed, type ConversationEvent, type FeedEvent } from '../../
 import { ConversationService } from '../../src/services/conversation/conversationService';
 import { LiveStep } from '../../src/services/conversation/liveStep';
 import { withModelContext } from '../../src/services/conversation/modelContext';
+import { ConnectionRegistry } from '../../src/transport/ws/connectionRegistry';
+import { SessionEventBroadcaster } from '../../src/transport/ws/v1/sessionEventBroadcaster';
+import { WsConnectionV1 } from '../../src/transport/ws/v1/wsConnectionV1';
 
 let clock = 1_000;
 
@@ -1232,7 +1238,7 @@ function agentHarness(records: readonly WireRecord[], blobs: IAgentBlobService =
   const bus = new EventBusService();
   bus.activateAgent(scope.agentContext);
   const dispatcher = new EventDispatcherService(wire, bus, scope, new AgentStateService(), logger, emptyView(), emptyView());
-  const loopService: AgentHarness['loop'] = { snapshot: () => ({ state: 'idle' }) };
+  const loopService = { snapshot: () => ({ state: 'idle' as const }), getModel: () => '', getEffectiveThinkingLevel: () => 'off' };
   const calls: AgentHarness['calls'] = new Map();
   const services = new Map<unknown, unknown>([
     [IAgentScopeContext, scope],
@@ -2686,6 +2692,92 @@ describe('a conversation opened while its agent works', () => {
     }));
   }
 
+  class ReadBySteps {
+    readonly OPEN = 1;
+    readonly readyState = 1;
+    readonly frames: KapFrame[] = [];
+    bufferedAmount = 0;
+
+    on(): void {}
+
+    close(): void {}
+
+    send(text: string): void {
+      this.frames.push(JSON.parse(text) as KapFrame);
+      this.bufferedAmount += Buffer.byteLength(text);
+    }
+
+    read(bytes = this.bufferedAmount): void {
+      this.bufferedAmount -= Math.min(bytes, this.bufferedAmount);
+    }
+  }
+
+  async function connect(h: AgentHarness, feed: ConversationFeed, socket: ReadBySteps): Promise<SessionEventBroadcaster> {
+    const never = () => ({ dispose: () => {} });
+    const agents = { list: () => [h.agentContext], handleOf: () => h.handle, create: async () => h.agentContext, onDidCreate: never, onWillClose: never, onDidClose: never };
+    const session = { id: 's1', accessor: { get: (id: unknown) => (id === IAgentLifecycleService ? agents : undefined) } };
+    const services = new Map<unknown, unknown>([
+      [ISessionManager, { list: () => [], get: () => session, resume: async () => session }],
+      [IEventService, { subscribe: never }],
+    ]);
+    const broadcaster = new SessionEventBroadcaster({
+      core: { accessor: { get: (id: unknown) => services.get(id) } } as unknown as Scope,
+      conversations: { feed: async () => feed, onDidCreateFeed: never } as unknown as ConversationService,
+    });
+    const connection = new WsConnectionV1({
+      socket: socket as unknown as WebSocket,
+      broadcaster,
+      taskSource: async () => ({ kind: 'session_not_found' }),
+      connectionRegistry: new ConnectionRegistry(),
+      remoteAddress: null,
+      userAgent: null,
+      highWaterMarkBytes: 200,
+      queueLimitBytes: 800,
+    });
+    await broadcaster.subscribe('s1', connection, ['main']);
+    return broadcaster;
+  }
+
+  it.each([1, 2, 3, 4, 5, 6])('ends up the same for a client that reads slowly, whenever it falls behind (run %i)', async (seed) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: 1_700_000_000_000 });
+    const below = seeded(seed + 100);
+    const h = agentHarness([]);
+    await h.dispatcher.restore();
+    const feed = await new ConversationFeed(h.handle).ready;
+    const socket = new ReadBySteps();
+    const broadcaster = await connect(h, feed, socket);
+    const received = (type: string): KapFrame[] => socket.frames.filter((frame) => frame.type === type);
+    const readEverything = async (): Promise<void> => {
+      for (let round = 0; round < 10; round += 1) {
+        socket.read();
+        await vi.advanceTimersByTimeAsync(20);
+        await settled();
+      }
+      const shown = turnsFromFrames(socket.frames.filter(isConversationFrame));
+      const now = turnsFromFrames([{ type: 'turns', ...(await feed.page(undefined, 20)) }]);
+      expect(shown.map(withoutStreamedInput)).toEqual(now.map(withoutStreamedInput));
+    };
+
+    const warnings: string[] = [];
+    for (const [index, act] of randomRun(seeded(seed)).entries()) {
+      act(h);
+      if (below(6) === 0) {
+        warnings.push(`warning ${index}`);
+        void h.dispatcher.dispatch(new WarningIssued({ agentId: 'main', message: `warning ${index}` }));
+      }
+      await settled();
+      if (below(3) === 0) socket.read(below(1_000));
+      await vi.advanceTimersByTimeAsync(20);
+      if (below(12) === 0) await readEverything();
+    }
+    await readEverything();
+    expect(received('notice').map((frame) => frame['title'])).toEqual(warnings);
+    expect(received('turns').length).toBeGreaterThan(1);
+    await broadcaster.close();
+    feed.dispose();
+    h.dispatcher.dispose();
+  });
+
   it('keeps no conversation and no output of an agent nobody opened, and finds both when someone does', async () => {
     const h = agentHarness([]);
     await h.dispatcher.restore();
@@ -2798,8 +2890,17 @@ describe('conversations of a session', () => {
         closed.add(listener);
         return { dispose: () => { closed.delete(listener); } };
       },
+      create: ({ agentId }: { agentId: string }) => create(agentId),
     };
-    const services = new Map<unknown, unknown>([[IAgentLifecycleService, lifecycle], [ISessionStateService, { has: () => false }]]);
+    const create = async (id: string): Promise<SessionAgent> => {
+      const agent = sessionAgent(id);
+      agents.set(id, agent);
+      for (const listener of [...created]) listener({ handle: agent.handle });
+      await agent.dispatcher.restore();
+      return agent;
+    };
+    const metadata = { read: async () => ({ agents: Object.fromEntries(ids.map((id) => [id, {}])) }) };
+    const services = new Map<unknown, unknown>([[IAgentLifecycleService, lifecycle], [ISessionMetadata, metadata], [ISessionStateService, { has: () => false }]]);
     const session = { id: 's1', accessor: { get: (id: unknown) => services.get(id) } };
     const manager = { list: () => [session], get: () => session, resume: async () => session };
     const core = { accessor: { get: (id: unknown) => (id === ISessionManager ? manager : undefined) } } as unknown as Scope;
@@ -2812,13 +2913,7 @@ describe('conversations of a session', () => {
         agents.delete(id);
         for (const listener of [...closed]) listener(agent.agentContext);
       },
-      async create(id: string): Promise<SessionAgent> {
-        const agent = sessionAgent(id);
-        agents.set(id, agent);
-        for (const listener of [...created]) listener({ handle: agent.handle });
-        await agent.dispatcher.restore();
-        return agent;
-      },
+      create,
     };
   }
 
@@ -2867,6 +2962,36 @@ describe('conversations of a session', () => {
     expect(announced).toEqual(['agent-1']);
     await service.feed('s1', 'agent-1');
     expect([first.attached(), second.attached()]).toEqual([0, 1]);
+    service.dispose();
+  });
+
+  it('opens the conversation of an agent that is unloaded while it opens', async () => {
+    const { agents, service, close } = await openSession('main', 'agent-1');
+    const unloaded = agents.get('agent-1')!;
+    vi.spyOn(unloaded.dispatcher, 'attach').mockImplementation(() => {
+      queueMicrotask(() => { close('agent-1'); });
+      return { dispose: () => {} };
+    });
+
+    const feed = await service.feed('s1', 'agent-1');
+    expect(agents.get('agent-1')).not.toBe(unloaded);
+    expect(agents.get('agent-1')!.attached()).toBe(1);
+    expect(feed.turns()).toEqual([]);
+    service.dispose();
+  });
+
+  it.each([
+    ['stays', [], 'journal is broken'],
+    ['closes with its session', ['main', 'agent-1'], 'agent agent-1 closed before its conversation was restored'],
+  ])('reports a conversation that cannot be restored when its agent %s', async (_what, closing, message) => {
+    const { agents, service, close } = await openSession('main', 'agent-1');
+    vi.spyOn(agents.get('agent-1')!.dispatcher, 'attach').mockImplementation(() => {
+      if (closing.length === 0) throw new Error('journal is broken');
+      queueMicrotask(() => { for (const id of closing) close(id); });
+      return { dispose: () => {} };
+    });
+    await expect(service.feed('s1', 'agent-1')).rejects.toThrow(message);
+    expect([...agents.keys()]).toEqual(closing.length === 0 ? ['main', 'agent-1'] : []);
     service.dispose();
   });
 });

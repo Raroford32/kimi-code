@@ -73,7 +73,7 @@ import { toConfigResponse } from '../../../routes/config';
 import { CLOSED_SESSION_FACTS, resolveSessionFacts, toWireSession, type SessionFacts, type SessionWireFields } from '../../../routes/sessions';
 import type { SessionWorktreeService } from '../../../services/worktrees/sessionWorktreeService';
 import { toWireWorkspace } from '../../../routes/workspaces';
-import type { ConversationFeed, FeedEvent } from '../../../services/conversation/conversationFeed';
+import { PAGE_BYTES, type ConversationFeed, type FeedEvent } from '../../../services/conversation/conversationFeed';
 import type { ModelContextMessage } from '../../../services/conversation/modelContext';
 import type {
   ConversationFeedCreated,
@@ -82,7 +82,7 @@ import type {
 import { workspaceRootOf } from '../../../services/workspaceVisibility';
 import { mapError } from '../../errors';
 import { ensureMainAgent, MAIN_AGENT_ID } from '../../mainAgent';
-import { PendingEvents } from './conversationFrames';
+import { isRestoredByPage, PendingEvents } from './conversationFrames';
 import { SessionAgentFeed } from './sessionAgentFeed';
 import { SessionTaskFeed } from './sessionTaskFeed';
 import { toTaskMessage } from './taskState';
@@ -148,7 +148,6 @@ interface WorkTracker {
 }
 
 const CONVERSATION_PAGE_TURNS = 10;
-const PENDING_EVENTS_BYTES = 1024 * 1024;
 
 function disposeSessionState(state: SessionState): void {
   for (const d of state.lifecycleDisposables) d.dispose();
@@ -447,9 +446,9 @@ export class SessionEventBroadcaster {
     event: FeedEvent,
   ): void {
     const subscription = state.targets.get(target)?.get(agentId);
-    if (subscription?.conversation !== attachment || subscription.paused === true) return;
+    if (subscription?.conversation !== attachment) return;
     if (attachment.pending !== undefined) attachment.pending.push(event);
-    else this.sendConversation(target, state.sessionId, agentId, event);
+    else if (subscription.paused !== true || !isRestoredByPage(event)) this.sendConversation(target, state.sessionId, agentId, event);
   }
 
   private async sendPage(
@@ -460,13 +459,16 @@ export class SessionEventBroadcaster {
   ): Promise<void> {
     const loadedMedia = new Map<string, string>();
     for (;;) {
-      const pending = new PendingEvents(PENDING_EVENTS_BYTES);
+      const pending = new PendingEvents(PAGE_BYTES);
       attachment.pending = pending;
       const page = attachment.debugContext
         ? await attachment.feed.page(undefined, CONVERSATION_PAGE_TURNS, { debugContext: true, loadedMedia })
         : await attachment.feed.page(undefined, CONVERSATION_PAGE_TURNS, { loadedMedia });
       if (state.targets.get(target)?.get(agentId)?.conversation !== attachment || attachment.pending !== pending) return;
-      if (pending.overflowed) continue;
+      if (pending.overflowed) {
+        for (const event of pending.take()) this.sendConversation(target, state.sessionId, agentId, event);
+        continue;
+      }
       attachment.pending = undefined;
       try {
         target.send({

@@ -70,13 +70,21 @@ export class ConversationService implements IDisposable {
     if (session === undefined) {
       throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session not found: ${sessionId}`);
     }
-    const handle = agentId === MAIN_AGENT_ID
-      ? await ensureMainAgent(session)
-      : await getOrRestoreAgent(session, agentId);
-    if (handle === undefined) {
-      throw new Error2(ErrorCodes.AGENT_NOT_FOUND, `agent not found: ${agentId}`);
+    const agents = session.accessor.get(IAgentLifecycleService);
+    for (;;) {
+      const handle = agentId === MAIN_AGENT_ID
+        ? await ensureMainAgent(session)
+        : await getOrRestoreAgent(session, agentId);
+      if (handle === undefined) {
+        throw new Error2(ErrorCodes.AGENT_NOT_FOUND, `agent not found: ${agentId}`);
+      }
+      try {
+        return await this.attached(sessionId, session, handle);
+      } catch (error) {
+        const sessionGoesOn = agents.handleOf(MAIN_AGENT_ID) !== undefined;
+        if (!sessionGoesOn || agents.handleOf(agentId) === handle) throw error;
+      }
     }
-    return this.attached(sessionId, session, handle);
   }
 
   async mainTurns(sessionId: string): Promise<readonly ConversationTurn[] | undefined> {

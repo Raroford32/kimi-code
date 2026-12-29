@@ -720,6 +720,8 @@ class FakeFeed {
     return { turns, has_more: false };
   }
 
+  flushPending(): void {}
+
   emit(event: ConversationEvent): void {
     for (const listener of [...this.listeners]) listener(event);
   }
@@ -2362,6 +2364,143 @@ describe('SessionEventBroadcaster', () => {
         msg: mapError(failure, '').msg,
       });
       expect(second.listeners.size).toBe(0);
+    });
+
+    const delta = (text: string): ConversationEvent => ({ type: 'item.delta', turn_id: 't0', item_id: 'i0', field: 'text', delta: text });
+    const notice = (title: string): ConversationEvent => ({ type: 'notice', level: 'error', title });
+    const summary = (frames: readonly RecordedFrame[]): string[] =>
+      frames.flatMap((frame) => {
+        if (frame.type === 'turns') return [`page of ${(frame['turns'] as unknown[]).length}`];
+        if (frame.type === 'item.delta' || frame.type === 'notice') return [String(frame['delta'] ?? frame['title'])];
+        return frame.type === 'agent' && frame['status'] === 'ended' ? ['agent ended'] : [];
+      });
+
+    function openChild(): { lifecycle: FakeLifecycle; feed: FakeFeed } {
+      const lifecycle = openSession();
+      lifecycle.addAgent('main');
+      lifecycle.addAgent('agent-1');
+      const feed = new FakeFeed();
+      conversations.serve('s1', 'agent-1', feed);
+      return { lifecycle, feed };
+    }
+
+    it('sends nothing but notices of a paused conversation, and starts it over when it is resumed', async () => {
+      const { feed } = openChild();
+      const { target, frames } = recordingTarget();
+      await bc.subscribe('s1', target, ['agent-1']);
+      await vi.waitFor(() => expect(pagesOf(frames)).toHaveLength(1));
+
+      bc.pauseConversation('s1', target, 'agent-1');
+      feed.emit(delta('missed'));
+      feed.emit(notice('the model failed'));
+      feed.turns = [endedTurn('t0', 0)];
+      await bc.resumeConversation('s1', target, 'agent-1');
+      feed.emit(delta('next'));
+
+      expect(summary(frames)).toEqual(['page of 0', 'the model failed', 'page of 1', 'next']);
+      await bc.resumeConversation('s1', target, 'agent-1');
+      expect(pagesOf(frames)).toHaveLength(2);
+    });
+
+    it('starts a paused conversation over from the feed that replaced its own', async () => {
+      const { feed } = openChild();
+      const { target, frames } = recordingTarget();
+      await bc.subscribe('s1', target, ['agent-1']);
+      await vi.waitFor(() => expect(pagesOf(frames)).toHaveLength(1));
+
+      bc.pauseConversation('s1', target, 'agent-1');
+      const replacement = new FakeFeed();
+      replacement.turns = [endedTurn('t0', 0), endedTurn('t1', 1)];
+      conversations.serve('s1', 'agent-1', replacement);
+      conversations.announce('s1', 'agent-1');
+      await settle();
+      expect(pagesOf(frames)).toHaveLength(1);
+
+      await bc.resumeConversation('s1', target, 'agent-1');
+      expect(summary(frames)).toEqual(['page of 0', 'page of 2']);
+      expect([feed.listeners.size, replacement.listeners.size]).toEqual([0, 1]);
+    });
+
+    it.each([
+      ['its conversation is paused', false],
+      ['its conversation loads', true],
+    ])('still sends the whole conversation of an agent that ends while %s', async (_when, loading) => {
+      const { lifecycle, feed } = openChild();
+      const { target, frames } = recordingTarget();
+      const release = loading ? feed.holdPages() : () => {};
+      await bc.subscribe('s1', target, ['agent-1']);
+      await vi.waitFor(() => expect(feed.pages).toBe(1));
+      if (!loading) {
+        await vi.waitFor(() => expect(pagesOf(frames)).toHaveLength(1));
+        bc.pauseConversation('s1', target, 'agent-1');
+        feed.turns = [endedTurn('t0', 0)];
+      }
+      feed.emit(delta('last words'));
+      lifecycle.removeAgent('agent-1');
+      expect(summary(frames)).toEqual(loading ? ['agent ended'] : ['page of 0', 'agent ended']);
+      expect(bc.sessionsOf(target)).toEqual(['s1']);
+
+      release();
+      if (!loading) await bc.resumeConversation('s1', target, 'agent-1');
+      await vi.waitFor(() => expect(bc.sessionsOf(target)).toEqual([]));
+      expect(summary(frames)).toEqual(loading ? ['agent ended', 'page of 0', 'last words'] : ['page of 0', 'agent ended', 'page of 1']);
+      expect(feed.listeners.size).toBe(0);
+    });
+
+    it('still sends the whole conversation of a session that closes while it is paused', async () => {
+      const lifecycle = openSession();
+      lifecycle.addAgent('main');
+      const feed = new FakeFeed();
+      conversations.serve('s1', 'main', feed);
+      const { target, frames } = recordingTarget();
+      await bc.subscribe('s1', target, ['main']);
+      await vi.waitFor(() => expect(pagesOf(frames)).toHaveLength(1));
+
+      bc.pauseConversation('s1', target, 'main');
+      feed.turns = [endedTurn('t0', 0)];
+      lifecycle.removeAgent('main');
+      sessions.delete('s1');
+      managerEvents.fireDidClose('s1');
+      await bc.resumeConversation('s1', target, 'main');
+      expect(summary(frames)).toEqual(['page of 0', 'agent ended', 'page of 1']);
+    });
+
+    it('follows an agent that is opened again before the page of its previous life was sent', async () => {
+      const { lifecycle, feed } = openChild();
+      const { target, frames } = recordingTarget();
+      await bc.subscribe('s1', target, ['agent-1']);
+      await vi.waitFor(() => expect(pagesOf(frames)).toHaveLength(1));
+      bc.pauseConversation('s1', target, 'agent-1');
+      lifecycle.removeAgent('agent-1');
+
+      lifecycle.addAgent('agent-1');
+      const next = new FakeFeed();
+      next.turns = [endedTurn('t0', 0)];
+      conversations.serve('s1', 'agent-1', next);
+      await bc.subscribe('s1', target, ['agent-1']);
+      await vi.waitFor(() => expect(pagesOf(frames)).toHaveLength(2));
+      next.emit(delta('back again'));
+      expect(summary(frames)).toEqual(['page of 0', 'agent ended', 'page of 1', 'back again']);
+      expect([feed.listeners.size, next.listeners.size]).toEqual([0, 1]);
+    });
+
+    it('loads a page again rather than keep everything that happened while it loaded', async () => {
+      const { feed } = openChild();
+      const release = feed.holdPages();
+      const { target, frames } = recordingTarget();
+      await bc.subscribe('s1', target, ['agent-1']);
+      await vi.waitFor(() => expect(feed.pages).toBe(1));
+
+      feed.emit(notice('before'));
+      const line = 'x'.repeat(1_000);
+      for (let index = 0; index < 3_000; index += 1) feed.emit(delta(line));
+      feed.emit(notice('after'));
+      feed.turns = [endedTurn('t0', 0)];
+      release();
+      await vi.waitFor(() => expect(pagesOf(frames)).toHaveLength(1));
+      feed.emit(delta('next'));
+      expect(summary(frames)).toEqual(['before', 'after', 'page of 1', 'next']);
+      expect(feed.pages).toBe(2);
     });
   });
 

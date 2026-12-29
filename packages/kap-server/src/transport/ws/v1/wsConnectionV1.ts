@@ -4,6 +4,7 @@ import { ulid } from 'ulid';
 import type { RawData, WebSocket } from 'ws';
 
 import { ErrorCode } from '../../../protocol/error-codes';
+import { PAGE_BYTES } from '../../../services/conversation/conversationFeed';
 import { mapError } from '../../errors';
 import { HOST_BRIDGE_REMOTE_ADDRESS } from '../../jsonlRpcStream';
 import type { IConnectionRegistry } from '../connectionRegistry';
@@ -37,7 +38,6 @@ const HEARTBEAT_STALL_FACTOR = 1.25;
 const DEFAULT_FLUSH_INTERVAL_MS = 16;
 const DEFAULT_MAX_BATCH_SIZE = 64;
 const DEFAULT_HIGH_WATER_MARK_BYTES = 1 << 20;
-const DEFAULT_QUEUE_LIMIT_BYTES = 1 << 20;
 const DEFAULT_CLOSE_LIMIT_BYTES = 64 << 20;
 const DEFAULT_BACKPRESSURE_RETRY_MS = 5;
 
@@ -104,7 +104,7 @@ export class WsConnectionV1 implements BroadcastTarget {
     this.maxBatchSize = opts.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE;
     this.highWaterMarkBytes = opts.highWaterMarkBytes ?? DEFAULT_HIGH_WATER_MARK_BYTES;
     this.closeLimitBytes = opts.closeLimitBytes ?? DEFAULT_CLOSE_LIMIT_BYTES;
-    this.outbound = new OutboundQueue(opts.queueLimitBytes ?? DEFAULT_QUEUE_LIMIT_BYTES, ({ sessionId, agentId }) => {
+    this.outbound = new OutboundQueue(opts.queueLimitBytes ?? PAGE_BYTES, ({ sessionId, agentId }) => {
       this.broadcaster.pauseConversation(sessionId, this, agentId);
     });
     this.heartbeatIntervalMs = opts.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
@@ -261,11 +261,11 @@ export class WsConnectionV1 implements BroadcastTarget {
 
   private sendSubscribedFrame(frame: OutboundFrame): void {
     if (this.closed) return;
+    this.outbound.push(frame);
     if (this.isAwaitedPage(frame)) {
-      this.transmit(JSON.stringify(frame));
+      this.sendQueued();
       return;
     }
-    this.outbound.push(frame);
     if (this.outbound.length >= this.maxBatchSize || this.outbound.bytes >= this.highWaterMarkBytes) {
       this.flush();
       return;
@@ -335,6 +335,10 @@ export class WsConnectionV1 implements BroadcastTarget {
     return frame.type === 'turns' && frame.session_id === this.catchingUp?.sessionId && frame.agent_id === this.catchingUp?.agentId;
   }
 
+  private sendQueued(): void {
+    this.outbound.drain(() => true, (text) => { this.transmit(text); });
+  }
+
   private transmit(text: string): void {
     try {
       this.socket.send(text);
@@ -344,7 +348,7 @@ export class WsConnectionV1 implements BroadcastTarget {
 
   close(code = 1000, reason?: string): void {
     if (this.closed) return;
-    this.outbound.drain(() => true, (text) => { this.transmit(text); });
+    this.sendQueued();
     try {
       this.socket.close(code, reason);
     } catch {

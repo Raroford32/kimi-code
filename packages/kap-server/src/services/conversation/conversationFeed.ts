@@ -151,7 +151,7 @@ const RECORD_EVENTS = [
 ];
 
 const BLOBREF_PREFIX = 'blobref:';
-const PAGE_BYTES = 1024 * 1024;
+export const PAGE_BYTES = 1024 * 1024;
 const PAGE_ENVELOPE_BYTES = 4 * 1024;
 
 const COMPACTION_CANCELLED_NOTICE: Notice = {
