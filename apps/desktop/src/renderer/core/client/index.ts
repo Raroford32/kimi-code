@@ -12,6 +12,7 @@ export * from './noticeFormat';
 export * from './parseDiff';
 export * from './swarmCardRows';
 export * from './swarmGroups';
+export * from './swarmRoster';
 export * from './toolDiff';
 export * from './sessionTasks';
 export * from './browserPanelState';

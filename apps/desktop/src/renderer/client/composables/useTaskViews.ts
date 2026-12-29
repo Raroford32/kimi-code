@@ -1,6 +1,15 @@
 import { computed } from 'vue';
 import type { AppTask } from '../../core/api';
-import { buildSwarmGroups, sessionTasksToAppTasks, swarmMembersByToolCall, type SwarmGroup, type SwarmMember } from '../../core/client';
+import {
+  buildSwarmGroups,
+  sessionTasksToAppTasks,
+  swarmMembersByToolCall,
+  swarmMemberTask,
+  swarmRosterOf,
+  type SwarmGroup,
+  type SwarmMember,
+  type SwarmRoster,
+} from '../../core/client';
 import type { TaskItem, TaskState } from '../../core/client/types';
 import { formatDuration as formatTaskDuration } from '../../core/lib';
 import { t, clientLocale } from '../client/deps';
@@ -34,21 +43,20 @@ function createTaskViews() {
     return bashCommandIndex.value.get(task.id);
   }
 
-  const agentPromptIndex = computed<Map<string, string | string[]>>(() => {
+  const agentPromptIndex = computed<Map<string, string | SwarmRoster>>(() => {
     const conversation = activeMainConversation();
-    const index = new Map<string, string | string[]>();
+    const index = new Map<string, string | SwarmRoster>();
     if (conversation === null) return index;
     for (const turn of conversation.view.turns) {
       for (const item of turn.items) {
-        if (item.type !== 'tool_call') continue;
-        const input = item.input as { prompt?: unknown; items?: unknown } | undefined;
-        const prompt = typeof input?.prompt === 'string' ? input.prompt : undefined;
-        if (prompt && !index.has(item.item_id)) index.set(item.item_id, prompt);
-        const items = input?.items;
-        if (!prompt && Array.isArray(items) && !index.has(item.item_id)) {
-          const texts = items.filter((entry): entry is string => typeof entry === 'string');
-          if (texts.length > 0) index.set(item.item_id, texts);
+        if (item.type !== 'tool_call' || index.has(item.item_id)) continue;
+        const input = item.input as { prompt?: unknown } | undefined;
+        if (typeof input?.prompt === 'string' && input.prompt) {
+          index.set(item.item_id, input.prompt);
+          continue;
         }
+        const roster = swarmRosterOf(input);
+        if (roster.slots.length > 0) index.set(item.item_id, roster);
       }
     }
     return index;
@@ -57,10 +65,7 @@ function createTaskViews() {
   function findSubagentPromptForTask(task: AppTask): string | undefined {
     if (!task.parentToolCallId) return undefined;
     const entry = agentPromptIndex.value.get(task.parentToolCallId);
-    if (Array.isArray(entry)) {
-      return task.swarmIndex !== undefined ? entry[task.swarmIndex] : undefined;
-    }
-    return entry;
+    return typeof entry === 'object' ? swarmMemberTask(entry, task) : entry;
   }
 
   function toUiTask(task: AppTask): TaskItem {
