@@ -49,6 +49,7 @@ import {
   type ParsedServerOptions,
   type ServerCliOptions,
 } from './shared';
+import { followSupervisor, STOP_SIGNALS, type StopSignal } from './supervisor';
 
 const WEB_ASSETS_DIR = 'web-dist';
 
@@ -431,14 +432,21 @@ async function runServerInProcess(
 
   track('server_started', { daemon: false });
 
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
-    process.on(signal, () => {
-      if (stopping) {
-        process.exit(signalExitCode(signal));
-      }
-      void shutdown(signal);
-    });
+  const received = { terminal: 0, supervisor: 0 };
+  function stopOn(signal: StopSignal, source: keyof typeof received): void {
+    const seen = Math.max(received.terminal, received.supervisor);
+    received[source] += 1;
+    if (received[source] <= seen) return;
+    if (stopping) process.exit(signalExitCode(signal));
+    void shutdown(signal);
   }
+  for (const signal of STOP_SIGNALS) {
+    process.on(signal, () => stopOn(signal, 'terminal'));
+  }
+  followSupervisor({
+    onSignal: (signal) => stopOn(signal, 'supervisor'),
+    onSupervisorGone: () => void shutdown('supervisor_gone'),
+  });
 
   running.logger.info({ address: running.address }, 'server ready');
 

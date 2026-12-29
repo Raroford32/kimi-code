@@ -1,6 +1,7 @@
 import { isSshAskpassEnvironment, runSshAskpass } from '@moonshot-ai/kimi-code-sdk/ssh-askpass';
 
 import { isExecServerArgv, runExecServerCommand } from './cli/exec-server';
+import { isServerArgv, isSupervisedServer, restoreServerEnv, superviseServer } from './cli/sub/web/supervisor';
 
 if (isSshAskpassEnvironment()) {
   delete process.env['OSC7577_TOKEN'];
@@ -12,7 +13,10 @@ if (isSshAskpassEnvironment()) {
   void runExecServerCommand('stdio').then((code) => {
     process.exitCode = code;
   });
+} else if (isServerArgv(process.argv) && !isSupervisedServer()) {
+  superviseServer(() => void startTerminalOrCommand());
 } else {
+  restoreServerEnv();
   void startTerminalOrCommand();
 }
 
