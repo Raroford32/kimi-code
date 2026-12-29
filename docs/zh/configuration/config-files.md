@@ -451,11 +451,12 @@ timeout_ms = 30000
 | `keep_alive_on_exit` | `boolean` | `false` | 会话关闭或 Kimi Code 退出时是否保留本机上仍在运行的后台 `Bash` 命令；后台子 Agent 以及远程环境中的命令始终会停止。保留的命令不再受 Kimi Code 管理，重新打开会话后显示为已丢失，需要自行结束。print 模式下另作 `print_background_mode` 的回退：`true` 等价于 `drain` |
 | `kill_grace_period_ms` | `integer` | `5000` | 任务被请求正常终止后，等待自行结束的宽限时间（毫秒），超时后强制停止 |
 | `bash_task_timeout_s` | `integer` | `0` | 后台 `Bash` 任务默认超时（秒），也用于前台命令转入后台后的重新计时；缺省或 `0` 表示无超时，任务运行到自行结束或被手动停止；单次调用显式传入的 `timeout` 不受影响 |
+| `command_min_available_memory_mb` | `integer` | 内存的 15%，最多 `6144` | 新的 `Bash` 命令启动后需要保留的空闲内存（MB），仅在 Linux 上生效。会占用更多内存的命令[等其他命令结束后再启动](../reference/tools.md#shell)；`0` 表示命令从不等待 |
 | `print_background_mode` | `"exit" \| "drain" \| "steer"` | `"steer"` | 仅 print 模式生效；`"exit"` 立即退出、`"drain"` 等待终态（结果不回馈）、`"steer"` 由后台任务合成消息继续 turn（合成消息续跑至无未决任务） |
 | `print_wait_ceiling_s` | `integer` | `2147483` | 等待/steer 循环的墙钟上限（秒），非 print 模式或 `"exit"` 时无效 |
 | `print_max_turns` | `integer` | `100000` | steer 模式下后台任务触发新 turn 的数量上限，防止 steer 循环失控 |
 
-`keep_alive_on_exit` 可被环境变量 `KIMI_CODE_BACKGROUND_KEEP_ALIVE_ON_EXIT` 覆盖，`bash_task_timeout_s` 可被 `KIMI_CODE_BACKGROUND_BASH_TASK_TIMEOUT_S` 覆盖，`print_background_mode`、`print_wait_ceiling_s`、`print_max_turns` 可分别被 `KIMI_CODE_BACKGROUND_PRINT_BACKGROUND_MODE`、`KIMI_CODE_BACKGROUND_PRINT_WAIT_CEILING_S`、`KIMI_CODE_BACKGROUND_PRINT_MAX_TURNS` 覆盖，优先级均高于两个配置节。
+`keep_alive_on_exit` 可被环境变量 `KIMI_CODE_BACKGROUND_KEEP_ALIVE_ON_EXIT` 覆盖，`bash_task_timeout_s` 可被 `KIMI_CODE_BACKGROUND_BASH_TASK_TIMEOUT_S` 覆盖，`command_min_available_memory_mb` 可被 `KIMI_CODE_COMMAND_MIN_AVAILABLE_MEMORY_MB` 覆盖，`print_background_mode`、`print_wait_ceiling_s`、`print_max_turns` 可分别被 `KIMI_CODE_BACKGROUND_PRINT_BACKGROUND_MODE`、`KIMI_CODE_BACKGROUND_PRINT_WAIT_CEILING_S`、`KIMI_CODE_BACKGROUND_PRINT_MAX_TURNS` 覆盖，优先级均高于两个配置节。
 
 在 print 模式（`kimi -p "<prompt>"`）下，只要还有未决的后台任务，Kimi Code 在 main agent 的 turn 结束后不会退出：每个任务完成都会以合成 user 消息回馈给 main agent，steer 出新的 turn（默认 `print_background_mode = "steer"`），直到某 turn 结束时没有任何未决任务才退出。该循环受 `print_wait_ceiling_s` 与 `print_max_turns` 约束，默认值都近似不设限。print 模式下后台工作也不会被墙钟超时杀掉：后台 `Bash` 任务默认无超时（`bash_task_timeout_s = 0`），subagent 默认无超时（`[subagent] timeout_ms` 与 `[swarm] timeout_ms` 未显式设置时均为 `0`），只有模型自己能停止任务。将 `print_background_mode` 设为 `"drain"` 可等待任务结束但不回馈结果，设为 `"exit"` 则在 main agent 结束后立即退出。
 
@@ -476,8 +477,18 @@ timeout_ms = 30000
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `timeout_ms` | `integer` | `7200000`（2 小时） | `AgentSwarm` 单个 subagent 允许运行的最长时间（毫秒）；超时后中止，聚合报告标记 `Subagent timed out.`；0 为无超时 |
+| `max_subagents` | `integer` | `1000` | 一次 `AgentSwarm` 调用最多包含的 subagent 数量，新启动和恢复的合并计算。修改后对之后新建或恢复的会话生效 |
+| `launch_interval_ms` | `integer` | — | 两次启动之间的固定间隔（毫秒）。未设置时自动调整：从 700 毫秒开始，subagent 正常启动时逐渐缩短，遇到供应商限流后恢复到 3 秒。设为 `0` 时，第 1 个 subagent 收到模型回复后立即启动其余全部 subagent |
+| `retry_max_delay_ms` | `integer` | `60000`（1 分钟） | 被限流的 subagent 重试前的最长等待时间（毫秒），供应商要求等待更久时以供应商为准；`0` 表示不设上限 |
+| `retry_budget_ms` | `integer` | `0` | subagent 持续被供应商拒绝多久（毫秒）后视为失败；`0` 表示一直重试到成功 |
+| `stop_grace_ms` | `integer` | `15000`（15 秒） | subagent 被停止后，swarm 等待它结束的时间（毫秒），超过后不再等它，继续运行；`0` 表示一直等待。手动中断 swarm 时固定等待 1 秒 |
+| `max_heap_percent` | `integer` | `70` | Kimi Code 在内存中保存的数据达到其进程可用上限的这一百分比（0–100）时，新的 subagent 先等待；`0` 表示关闭此项检查 |
+| `min_available_memory_mb` | `integer` | 内存的 10%，最多 `4096` | 本机或所在容器的空闲内存（MB）低于此值时，新的 subagent 先等待；`0` 表示关闭此项检查 |
+| `max_loop_delay_ms` | `integer` | `250` | Kimi Code 的响应比正常情况平均晚这么久（毫秒，按 1 秒内的平均值计算）时，新的 subagent 先等待；`0` 表示关闭此项检查 |
 
-`timeout_ms` 可被环境变量 `KIMI_CODE_SWARM_TIMEOUT_MS` 覆盖，优先级高于配置文件。
+最后三项限制只影响新的 subagent。已在运行的 subagent 继续运行，始终至少有 1 个在运行，某个 subagent 结束后，新的 subagent 可以接替它的位置。
+
+环境变量的优先级高于配置文件：`KIMI_CODE_SWARM_TIMEOUT_MS` 覆盖 `timeout_ms`，`KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS` 覆盖 `max_subagents`，其余字段对应的变量名为 `KIMI_CODE_SWARM_` 加大写的字段名，例如 `KIMI_CODE_SWARM_LAUNCH_INTERVAL_MS`。非法值会被忽略并给出警告。详见[运行时开关](./env-vars.md#运行时开关)。
 
 ## `mcp`
 
