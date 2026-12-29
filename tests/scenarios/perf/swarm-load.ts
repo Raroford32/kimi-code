@@ -29,6 +29,7 @@ const LOADS: Readonly<Record<string, SwarmLoad>> = {
   'logs-2g': { members: 127, member: { log: EVERY_MEMBER_LOGS }, memoryMiB: 2_048, limitMs: 15 * MINUTE },
   histories: { members: 127, member: LONG_HISTORY },
   compilers: { members: 127, member: { work: 'compiling', toolSteps: 6, deltasPerStep: 50 }, memoryMiB: 4_096 },
+  'compilers-1000': { members: 1_000, member: { work: 'compiling', toolSteps: 2, deltasPerStep: 50 }, memoryMiB: 8_192, limitMs: 60 * MINUTE },
 };
 
 const { values, positionals } = parseArgs({

@@ -75,6 +75,7 @@ pnpm exec tsx tests/scenarios/perf/swarm-load.ts --compare /tmp/swarm/before /tm
 | `logs`、`logs-2g` | 127 个成员，每人用约 90 秒打印 8 MiB 日志；后一种放进 2 GiB 的内存 cgroup |
 | `memory-2g` | 127 个成员放进 2 GiB 的内存 cgroup |
 | `compilers` | 127 个成员，每人 3 条命令，每条占 4 秒 CPU 和 300 MiB 内存，和服务一起放进 4 GiB 的内存 cgroup |
+| `compilers-1000` | 1,000 个成员，每人 1 条同样的命令，和服务一起放进 8 GiB 的内存 cgroup |
 
 - 带内存上限的负载要 cgroup v2，还要 root 或免密 `sudo`。进程会被内核杀掉，所以别把上限设得接近本机内存。
 - `--cpu-profile` 录整段主线程，`--cpu-slices` 每 20 秒存一段，服务崩溃也留得下前面的。`--heap-snapshot` 在成员全部启动后和结束后各存一份堆快照，会让服务停几秒，别和延迟一起看。
