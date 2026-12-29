@@ -20,7 +20,7 @@ import { fromCoreToolOutput } from '@moonshot-ai/agent-core-v2/human/message';
 /**
  * DomainEvent types the v1 SDK event stream never carries:
  * - v2-internal facts with no v1 protocol counterpart: `context.spliced`,
- *   `task.notified`, `plan.revision`, and the `permission.approval.*` pair
+ *   `task.notified`, `task.updated`, `plan.revision`, and the `permission.approval.*` pair
  *   (v1 surfaces approvals through the `requestApproval` callback, never as
  *   events). Raw `core.loop.event` envelopes are projected into v1 turn/step/delta
  *   events by `subscribeLegacyTurnEvents` at the wiring boundary and never cross
@@ -40,6 +40,7 @@ const DROPPED_DOMAIN_EVENT_TYPES: ReadonlySet<string> = new Set([
   'context.spliced',
   'core.loop.event',
   'task.notified',
+  'task.updated',
   'plan.revision',
   'permission.approval.requested',
   'permission.approval.resolved',

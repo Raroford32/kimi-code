@@ -256,6 +256,41 @@ describe('AgentSwarmProgressComponent on TuiDomScreen', () => {
     await expectMessagesDrawnAsLines(() => [launched({ availableGridHeight: () => rows }, items)], LIVE);
   });
 
+  it.each([5, 2])('draws one glyph per subagent as the old lines do in a grid %i rows high', async (rows) => {
+    const items = Array.from({ length: 200 }, (_, index) => `item ${String(index + 1)}`);
+    await expectMessagesDrawnAsLines(() => [launched({ availableGridHeight: () => rows }, items)], {
+      ...LIVE,
+      started: eachPanel((panel) => {
+        for (const [index] of items.entries()) panel.markStarted(`agent-${String(index + 1)}`);
+        panel.setWait({ reason: 'rate_limit', nextAttemptAtMs: Date.now() + 90_000 });
+      }),
+    });
+  });
+
+  it('switches between cells and glyphs as the old lines do when the rows left for the grid change', async () => {
+    let budget = 40;
+    const items = Array.from({ length: 200 }, (_, index) => `item ${String(index + 1)}`);
+    const make = (): AgentSwarmProgressComponent => {
+      const panel = launched({ availableGridHeight: () => budget }, items);
+      start([panel]);
+      return panel;
+    };
+    await withLook({ theme: 'dark', trueColor: true }, () =>
+      withMessages([asLines(make())], (lines) =>
+        withMessages([make()], async (elements) => {
+          expect(textRows(elements).some((row) => row.includes('001 ['))).toBe(true);
+          for (const [rows, shown] of [[4, '⣀⣀⣀'], [2, 'Working… 0/200 completed'], [40, '001 [']] as const) {
+            budget = rows;
+            for (const screen of [lines, elements]) screen.vt.resize(80, screen.vt.rows - 1);
+            await Promise.all([repaint(lines), repaint(elements)]);
+            expect(textRows(elements).some((row) => row.includes(shown)), `${String(rows)} rows`).toBe(true);
+            expect(screenCells(elements.vt), `${String(rows)} rows`).toEqual(screenCells(lines.vt));
+          }
+        }, { width: 80, height: 60 }),
+      { width: 80, height: 60 }),
+    );
+  });
+
   it('draws the same cells as the old lines at many widths and grid heights', async () => {
     await withLook({ theme: 'dark', trueColor: true }, async () => {
       for (const height of [undefined, 3, 1]) {
@@ -467,6 +502,35 @@ describe('AgentSwarmProgressComponent on TuiDomScreen', () => {
       expect(frames.requested()).toBe(false);
       vi.advanceTimersByTime(1_000);
       expect(requestRender).not.toHaveBeenCalled();
+    }, { width: 120 });
+  });
+
+  it('draws once per frame however many subagents change in between', async () => {
+    const frames = manualFrames();
+    const items = Array.from({ length: 1000 }, (_, index) => `item ${String(index + 1)}`);
+    const panel = launched({ ui: frames.ui, availableGridHeight: () => 20 }, items);
+    const drawn = vi.fn(() => '🌑');
+    panel.setActivitySpinnerText(drawn);
+    await withMessages([panel], async (screen) => {
+      drawn.mockClear();
+      for (const [index] of items.entries()) {
+        const agentId = `agent-${String(index + 1)}`;
+        panel.registerSubagent({ agentId, swarmIndex: index + 1 });
+        panel.markStarted(agentId);
+        panel.markSuspended({ agentId, reason: 'Provider rate limit' });
+        panel.markStarted(agentId);
+        if (index % 3 === 0) panel.markCompleted(agentId, RESULT);
+        if (index % 3 === 1) panel.markFailed(agentId, CRASH);
+        if (index % 3 === 2) panel.markCancelled(agentId);
+      }
+      expect(drawn).not.toHaveBeenCalled();
+
+      frames.run();
+      await repaint(screen);
+
+      expect(drawn).toHaveBeenCalledTimes(1);
+      expect(textRows(screen).some((row) => row.includes('Working… 334/1000 completed · 333 failed'))).toBe(false);
+      expect(textRows(screen).some((row) => row.includes('Aborted. 334/1000 completed · 333 failed'))).toBe(true);
     }, { width: 120 });
   });
 

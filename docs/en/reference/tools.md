@@ -126,15 +126,21 @@ When several foreground `Agent` calls run in the same step, the TUI groups them 
 
 Without `model`, item-spawned subagents bind the pool's only candidate; when the pool has two or more candidates, `model` is required. Without a configured pool, they inherit the caller's model. Resumed subagents keep their own model. Passing `model` without `items` is rejected.
 
-Without `resume_agent_ids`, the tool requires at least 2 items. With `resume_agent_ids`, it can resume one or more existing subagents. The tool supports up to 128 total subagents, waits for all of them to finish, and returns an aggregated report.
+Without `resume_agent_ids`, the tool requires at least 2 items. With `resume_agent_ids`, it can resume one or more existing subagents. One call runs up to 1,000 subagents in total by default. Change the limit with [`[swarm] max_subagents`](../configuration/config-files.md#swarm) in `config.toml` or the `KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS` environment variable; the new value takes effect when a session is started or resumed.
+
+The tool waits for all subagents to finish and returns an aggregated report with the outcome of each one. When the reports together are too long for the model's context, long ones are cut and short ones stay whole. The complete reports are then saved to a file, and the aggregated report tells the model which lines of it belong to each cut one.
 
 Each subagent times out after 2 hours by default. Configure the limit with [`[swarm] timeout_ms`](../configuration/config-files.md#swarm) in `config.toml` or the `KIMI_CODE_SWARM_TIMEOUT_MS` environment variable. A value of `0` means no timeout. Print mode started with `kimi -p` defaults to no timeout. A timed-out subagent is aborted and marked as failed in the aggregated report.
 
 In the TUI, foreground swarms show a live `Agent swarm` progress panel above the input box. If a model response calls `AgentSwarm`, that call must be the only tool call in the response. To run multiple swarms, call one, wait for its result, then call the next, or combine the work into one swarm when a single template can cover it.
 
+The panel shows what each subagent works on. The more subagents there are, the less room each one gets, down to a single symbol; the status line then counts the completed and failed ones. The status line also says when the swarm waits for a provider rate limit or a busy machine, and how long it is until the next try.
+
 While swarm mode is on, `AgentSwarm` is auto-approved. Permission rules match it by tool name only; argument patterns such as `AgentSwarm(swarm)` are not supported.
 
-`AgentSwarm` starts one subagent first so later requests can reuse the cached prompt prefix. The second starts as soon as the first receives streaming model output, immediately if the first fails early, or after 10 seconds if the first has not finished. Then one more starts every 700 ms. If the provider rate-limits a request, `AgentSwarm` switches to its retry schedule even during warmup.
+`AgentSwarm` starts one subagent first so later requests can reuse the cached prompt prefix. The second starts as soon as the first receives streaming model output, immediately if the first fails early, or after 10 seconds if the first has not finished. From then on the wait between two starts begins at 700 ms and halves each time a new subagent gets an answer from the model. After a provider rate limit it goes back to 3 seconds and gets shorter again as subagents get answers. A rate-limited subagent is tried again when the provider says so, or otherwise after 3 seconds, doubling with each refusal up to one minute.
+
+While the machine is about to run out of memory or Kimi Code responds slowly, new subagents wait. Subagents that already run go on, and at least one is always running. The [`[swarm]`](../configuration/config-files.md#swarm) section has settings for these limits, for the longest wait before a retry and for a fixed wait between starts.
 
 Set `KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY` to a positive integer to cap how many subagents run at the same time, or leave it unset for no cap. A value that is not a positive integer makes the `AgentSwarm` call fail immediately.
 

@@ -1,6 +1,7 @@
 import type {
   BackgroundTaskInfo,
   Event,
+  ToolUpdatedEvent,
 } from '@moonshot-ai/kimi-code-sdk';
 import type { Component } from '@moonshot-ai/pi-tui';
 
@@ -11,6 +12,7 @@ import {
   agentSwarmDescriptionFromArgs,
   agentSwarmGridHeightForTerminalRows,
   isAgentSwarmRejection,
+  type AgentSwarmWait,
 } from '../components/messages/agent-swarm-progress';
 import { modelDisplayName } from '../components/dialogs/model-selector';
 import { MAIN_AGENT_ID } from '../constant/kimi-tui';
@@ -252,6 +254,14 @@ export class SubAgentEventHandler {
     if (!this.showsAgentSwarmProgress(toolCallId)) return;
     this.ensureAgentSwarmProgress(toolCallId, args, options);
     this.requestRender();
+  }
+
+  handleAgentSwarmToolUpdated(event: ToolUpdatedEvent): void {
+    const swarmProgress = event.fields['swarm.progress'];
+    if (swarmProgress === undefined) return;
+    this.updateAgentSwarmProgress(event.toolCallId, (progress) => {
+      progress.setWait(agentSwarmWait(argsRecord(swarmProgress)));
+    });
   }
 
   handleAgentSwarmToolResult(
@@ -845,6 +855,13 @@ function isSubagentLifecycleEvent(event: Event): event is SubagentLifecycleEvent
     event.type === 'subagent.failed' ||
     event.type === 'subagent.cancelled'
   );
+}
+
+function agentSwarmWait(swarmProgress: Record<string, unknown>): AgentSwarmWait | undefined {
+  const { wait_reason: reason, next_attempt_at: nextAttemptAt } = swarmProgress;
+  if (typeof reason !== 'string') return undefined;
+  if (typeof nextAttemptAt !== 'string') return { reason };
+  return { reason, nextAttemptAtMs: Date.parse(nextAttemptAt) };
 }
 
 function isUserCancelledSubagentError(error: string): boolean {

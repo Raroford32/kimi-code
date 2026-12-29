@@ -2,7 +2,7 @@ import { TaskControl } from '@moonshot-ai/core/task/control';
 import type { AgentTaskLifecycleBridge } from '#/features/task/agent/taskLifecycle';
 import type { SubagentTaskInfo } from '#/features/task/agent/types';
 
-import type { AgentRunAttemptHandle } from './agentRunBatch';
+import type { AgentRunAttemptHandle, AgentRunSuspendedEvent } from './agentRunBatch';
 import type { SessionSwarmRunResult, SessionSwarmTask } from './sessionSwarm';
 
 type MemberProjection = {
@@ -50,9 +50,13 @@ export class SwarmMemberTasks {
       model: handle.model ?? entry.info.model,
       thinkingEffort: handle.thinkingEffort ?? entry.info.thinkingEffort,
       stateReason: undefined,
+      retryAt: undefined,
       startedAt: firstStart ? Date.now() : entry.info.startedAt,
     };
-    if (!firstStart) return;
+    if (!firstStart) {
+      this.bridge?.updated(entry.info);
+      return;
+    }
     const control = new TaskControl({
       taskId: handle.agentId,
       onStarted: () => this.bridge?.started(entry.info),
@@ -62,10 +66,16 @@ export class SwarmMemberTasks {
     control.start();
   }
 
-  suspended(member: SessionSwarmTask, reason: string): void {
-    const entry = this.members.get(member);
-    if (entry === undefined || entry.control?.settled === true) return;
-    entry.info = { ...entry.info, stateReason: reason };
+  suspended(event: AgentRunSuspendedEvent): void {
+    const entry = this.members.get(event.task);
+    if (entry?.control === undefined || entry.control.settled) return;
+    entry.info = {
+      ...entry.info,
+      stateReason: event.reason,
+      attempt: event.attempt ?? (entry.info.attempt ?? 1) + 1,
+      retryAt: event.retryAt,
+    };
+    this.bridge?.updated(entry.info);
   }
 
   settled(result: SessionSwarmRunResult): void {
@@ -78,6 +88,8 @@ export class SwarmMemberTasks {
       endedAt: Date.now(),
       stopReason: result.error,
       stateReason: undefined,
+      attempt: undefined,
+      retryAt: undefined,
       resultSummary: result.result,
     };
     entry.control.seal();

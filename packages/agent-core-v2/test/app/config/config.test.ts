@@ -105,8 +105,11 @@ import {
   wrapSubagentModelError,
 } from '#/features/subagent/session/configSection';
 import {
+  DEFAULT_SWARM_MAX_SUBAGENTS,
   DEFAULT_SWARM_TIMEOUT_MS,
+  resolveSwarmMaxSubagents,
   resolveSwarmTimeoutMs,
+  SWARM_MAX_SUBAGENTS_ENV,
   SWARM_SECTION,
   SWARM_TIMEOUT_ENV,
   type SwarmConfig,
@@ -2550,6 +2553,46 @@ describe('swarm config section', () => {
     disposables.dispose();
   });
 
+  it('reads max_subagents from config.toml and lets the env var win', async () => {
+    const env: Record<string, string> = {};
+    const { config, disposables } = await createConfig(env, '[swarm]\nmax_subagents = 300\n');
+    expect(resolveSwarmMaxSubagents(config)).toBe(300);
+
+    env[SWARM_MAX_SUBAGENTS_ENV] = '700';
+    expect(resolveSwarmMaxSubagents(config)).toBe(700);
+    expect(config.diagnostics()).toEqual([]);
+
+    disposables.dispose();
+  });
+
+  it.each(['0', '-3', '2.5', 'many'])('ignores max_subagents set to %s in the environment and says so', async (value) => {
+    const { config, disposables } = await createConfig(
+      { [SWARM_MAX_SUBAGENTS_ENV]: value },
+      '[swarm]\nmax_subagents = 300\n',
+    );
+
+    expect(resolveSwarmMaxSubagents(config)).toBe(300);
+    expect(config.diagnostics()).toEqual([
+      expect.objectContaining({
+        severity: 'warning',
+        message: expect.stringContaining(`${SWARM_MAX_SUBAGENTS_ENV} must be a positive integer, got "${value}"`),
+      }),
+    ]);
+
+    disposables.dispose();
+  });
+
+  it('reports max_subagents = 0 in config.toml and uses the default', async () => {
+    const { config, disposables } = await createConfig({ [SWARM_MAX_SUBAGENTS_ENV]: '' }, '[swarm]\nmax_subagents = 0\n');
+
+    expect(resolveSwarmMaxSubagents(config)).toBe(DEFAULT_SWARM_MAX_SUBAGENTS);
+    expect(config.diagnostics()).toEqual([
+      expect.objectContaining({ domain: SWARM_SECTION, message: expect.stringContaining('max_subagents') }),
+    ]);
+
+    disposables.dispose();
+  });
+
   it('restores the env-owned timeout to the raw value on set() while the env var is set', async () => {
     const env: Record<string, string> = { [SWARM_TIMEOUT_ENV]: '7000' };
     const { config, disposables } = await createConfig(env, '[swarm]\ntimeout_ms = 5000\n');
@@ -2576,6 +2619,7 @@ describe('swarm config section', () => {
     delete env[SWARM_TIMEOUT_ENV];
     expect(config.get<SwarmConfig>(SWARM_SECTION)).toEqual({
       timeoutMs: DEFAULT_SWARM_TIMEOUT_MS,
+      maxSubagents: DEFAULT_SWARM_MAX_SUBAGENTS,
     });
 
     disposables.dispose();
