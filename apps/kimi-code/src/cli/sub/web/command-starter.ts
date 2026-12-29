@@ -25,11 +25,14 @@ export function createServerProcesses(env: NodeJS.ProcessEnv = process.env): Ser
 }
 
 function createCommandStarter(): ProcessStarter {
-  const args = [...(isSea() ? [] : [...process.execArgv, process.argv[1]!]), START_COMMANDS_COMMAND];
-  return new ProcessStarter(
+  const execArgv = process.execArgv.filter((flag) => !flag.startsWith('--inspect'));
+  const args = [...(isSea() ? [] : [...execArgv, process.argv[1]!]), START_COMMANDS_COMMAND];
+  const starter = new ProcessStarter(
     () => helperFromChildProcess(spawn(process.execPath, args, { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], serialization: 'advanced' })),
     { onLost: (reason) => log.warn('command helper lost; the server starts commands itself for now', { reason }) },
   );
+  starter.prepare();
+  return starter;
 }
 
 function parseCommandPriority(raw: string | undefined): 'low' | 'normal' {
