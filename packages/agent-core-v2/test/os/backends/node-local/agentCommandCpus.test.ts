@@ -1,0 +1,57 @@
+import type { Readable } from 'node:stream';
+import { text } from 'node:stream/consumers';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { type CpuLayout, readCpuLayout } from '#/_base/utils/cpuLayout';
+import { HostProcessService } from '#/os/backends/node-local/hostProcessService';
+
+vi.mock(import('#/_base/utils/cpuLayout'), async (load) => {
+  const actual = await load();
+  return { ...actual, readCpuLayout: vi.fn(actual.readCpuLayout) };
+});
+
+const PROBE = 'sh -c "grep Cpus_allowed_list /proc/self/status | cut -f 2"';
+
+describe.runIf(process.platform === 'linux')('the CPUs of an agent command and of everything it starts', () => {
+  afterEach(() => {
+    vi.mocked(readCpuLayout).mockReset();
+  });
+
+  function open(layout: (cpus: readonly number[]) => CpuLayout | undefined, yieldingAgentCommands = true) {
+    const all = readCpuLayout()!.commandCpus;
+    vi.mocked(readCpuLayout).mockReturnValue(layout(all));
+    const processes = new HostProcessService({ yieldingAgentCommands });
+    const runOn = async (cpus?: readonly number[], agentCommand = true): Promise<string> =>
+      (await text((await processes.spawn('bash', ['-c', PROBE], { agentCommand, cpus })).stdout as Readable)).trim();
+    return { all, processes, runOn };
+  }
+
+  it('are those of the request', async () => {
+    const { all, runOn } = open((cpus) => ({ commandCpus: cpus, keptFree: [] }));
+    const everywhere = await runOn(undefined, false);
+    expect(await runOn([all[1]!])).toBe(String(all[1]));
+    expect(await runOn()).toBe(everywhere);
+    // Such as one that was switched off meanwhile.
+    expect(await runOn([100_000])).toBe(everywhere);
+  });
+
+  it('leave out those that stay free for this process', async () => {
+    const { all, processes, runOn } = open((cpus) => ({ commandCpus: cpus.slice(1, 2), keptFree: cpus.slice(0, 1) }));
+    expect(processes.agentCommandCpus).toEqual([all[1]]);
+    expect(await runOn()).toBe(String(all[1]));
+    expect(await runOn(undefined, false)).not.toBe(String(all[1]));
+  });
+
+  it('are all of them when commands do not give way', async () => {
+    const { all, processes, runOn } = open((cpus) => ({ commandCpus: cpus.slice(1, 2), keptFree: cpus.slice(0, 1) }), false);
+    expect(processes.agentCommandCpus).toBeUndefined();
+    expect(await runOn([all[1]!])).toBe(await runOn(undefined, false));
+  });
+
+  it('are all of them where the system does not tell which there are', async () => {
+    const { processes, runOn } = open(() => undefined);
+    expect(processes.agentCommandCpus).toBeUndefined();
+    expect(await runOn()).toBe(await runOn(undefined, false));
+  });
+});
