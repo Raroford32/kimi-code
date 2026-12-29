@@ -2,6 +2,7 @@ import type { TokenUsage } from '@moonshot-ai/core/llm/usage';
 
 import { createDecorator, type ServiceIdentifier } from '#/_base/di/instantiation';
 import type { SubagentSpawnPlan } from '#/features/subagent/session/spawn';
+import type { SwarmProgress } from './swarmProgress';
 
 type SessionSwarmTaskBase<T> = {
   readonly data: T;
@@ -33,6 +34,7 @@ export type SessionSwarmTask<T = unknown> = SessionSwarmSpawnTask<T> | SessionSw
 export interface SessionSwarmRunArgs<T = unknown> {
   readonly callerAgentId: string;
   readonly tasks: readonly SessionSwarmTask<T>[];
+  readonly onProgress?: (progress: SwarmProgress) => void;
 }
 
 export interface SessionSwarmRunResult<T = unknown> {
