@@ -141,6 +141,30 @@ describe('Emitter / Event', () => {
     emitter.dispose();
   });
 
+  it('copies its listeners once for any number of events until a listener comes or goes', () => {
+    const copies = new Set<readonly unknown[]>();
+    class InspectedEmitter extends Emitter<number> {
+      protected override snapshot() {
+        const copy = super.snapshot();
+        copies.add(copy);
+        return copy;
+      }
+    }
+    const emitter = new InspectedEmitter();
+    emitter.event(() => undefined);
+    for (const value of [1, 2, 3]) emitter.fire(value);
+    expect(copies.size).toBe(1);
+
+    const late = emitter.event(() => undefined);
+    for (const value of [4, 5]) emitter.fire(value);
+    expect(copies.size).toBe(2);
+
+    late.dispose();
+    for (const value of [6, 7]) emitter.fire(value);
+    expect(copies.size).toBe(3);
+    emitter.dispose();
+  });
+
   it('listener removing itself during fire does not corrupt iteration', () => {
     const emitter = new Emitter<number>();
     const seen: string[] = [];
