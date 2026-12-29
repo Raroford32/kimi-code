@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { collection, type CollectionView } from '#/_base/di/collection';
 import { SyncDescriptor } from '#/_base/di/descriptors';
@@ -251,6 +251,27 @@ describe('debug domain — IDebugCascadeService', () => {
     ).rejects.toMatchObject({
       code: 'debug.token_not_found',
     });
+    app.dispose();
+  });
+
+  it('does not search the other scopes again for every unit that changes in one scope', () => {
+    const { app, ws } = makeTree();
+    const events = new FakeEventService();
+    const service = new DebugCascadeService(app, events);
+    ws.provide(IRoot, new SyncDescriptor(Root));
+    events.published.length = 0;
+    const search = vi.spyOn(app, 'children', 'get');
+
+    ws.provide(IMid, new SyncDescriptor(Mid));
+
+    expect(events.published.map((event) => (event as DiUnitChanged).payload)).toContainEqual({
+      scope: 'app/workspace:ws1',
+      token: 'debug-mid',
+      state: 'Active',
+      error: undefined,
+    });
+    expect(search).not.toHaveBeenCalled();
+    service.dispose();
     app.dispose();
   });
 
