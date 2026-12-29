@@ -127,6 +127,7 @@ interface AgentSubscription {
   debugContext: boolean;
   conversation?: ConversationAttachment;
   paused?: true;
+  outdated?: true;
   ended?: true;
 }
 
@@ -152,8 +153,17 @@ const PENDING_EVENTS_BYTES = 1024 * 1024;
 function disposeSessionState(state: SessionState): void {
   for (const d of state.lifecycleDisposables) d.dispose();
   state.lifecycleDisposables.length = 0;
+}
+
+function awaitsPage(subscription: AgentSubscription): boolean {
+  return subscription.paused === true || subscription.conversation?.pending !== undefined;
+}
+
+function releaseConversations(state: SessionState, unless: (subscription: AgentSubscription) => boolean = () => false): void {
   for (const agents of state.targets.values()) {
-    for (const subscription of agents.values()) releaseConversation(subscription);
+    for (const subscription of agents.values()) {
+      if (!unless(subscription)) releaseConversation(subscription);
+    }
   }
 }
 
@@ -295,13 +305,14 @@ export class SessionEventBroadcaster {
     const debugContext = options.debugContext === true;
     for (const agentId of agentIds) {
       const existing = agents.get(agentId);
-      if (existing !== undefined) {
+      if (existing !== undefined && existing.ended !== true) {
         if (existing.debugContext !== debugContext) {
           releaseConversation(existing);
           existing.debugContext = debugContext;
         }
         continue;
       }
+      if (existing !== undefined) releaseConversation(existing);
       state.agents?.settle(agentId);
       agents.set(agentId, { generation: 0, debugContext });
       added.push(agentId);
@@ -348,20 +359,20 @@ export class SessionEventBroadcaster {
     const state = this.sessions.get(sessionId);
     const subscription = state?.targets.get(target)?.get(agentId);
     if (state === undefined || subscription?.paused !== true) return;
+    const { conversation, outdated } = subscription;
     subscription.paused = undefined;
-    if (subscription.ended !== true) {
-      await this.sync(state, target, agentId, true);
-      return;
-    }
-    if (subscription.conversation !== undefined) await this.sendPage(state, target, agentId, subscription.conversation);
-    if (subscription.paused !== undefined) return;
-    this.endSubscription(state, target, agentId);
-    this.evictDetachedSession(sessionId);
+    subscription.outdated = undefined;
+    if (conversation === undefined || outdated === true) await this.sync(state, target, agentId, true);
+    else await this.sendPage(state, target, agentId, conversation);
   }
 
   private async sync(state: SessionState, target: BroadcastTarget, agentId: string, reload = false): Promise<void> {
     const subscription = state.targets.get(target)?.get(agentId);
-    if (subscription === undefined || subscription.paused === true || subscription.ended === true) return;
+    if (subscription === undefined || subscription.ended === true || state.detached === true) return;
+    if (subscription.paused === true) {
+      subscription.outdated = true;
+      return;
+    }
     const generation = ++subscription.generation;
     const current = (): boolean =>
       state.targets.get(target)?.get(agentId) === subscription && subscription.generation === generation;
@@ -474,6 +485,11 @@ export class SessionEventBroadcaster {
         }
       }
       for (const event of pending.take()) this.sendConversation(target, state.sessionId, agentId, event);
+      const subscription = state.targets.get(target)?.get(agentId);
+      if (subscription?.ended === true && !awaitsPage(subscription)) {
+        this.endSubscription(state, target, agentId);
+        this.evictDetachedSession(state.sessionId);
+      }
       return;
     }
   }
@@ -504,7 +520,10 @@ export class SessionEventBroadcaster {
     this.lifecycleSubscription.dispose();
     this.feedSubscription.dispose();
     for (const sessionId of this.workTrackers.keys()) this.untrackWork(sessionId);
-    for (const state of this.sessions.values()) disposeSessionState(state);
+    for (const state of this.sessions.values()) {
+      disposeSessionState(state);
+      releaseConversations(state);
+    }
     this.sessions.clear();
     this.deletedSessionTargets.clear();
     await this.globalQueue;
@@ -515,6 +534,7 @@ export class SessionEventBroadcaster {
     if (state === undefined) return;
     this.sessions.delete(sessionId);
     disposeSessionState(state);
+    releaseConversations(state);
     state.targets.clear();
   }
 
@@ -523,6 +543,7 @@ export class SessionEventBroadcaster {
     if (state === undefined || state.detached === true) return;
     state.detached = true;
     disposeSessionState(state);
+    releaseConversations(state, awaitsPage);
     state.knownInteractions.clear();
     this.evictDetachedSession(sessionId);
   }
@@ -633,11 +654,8 @@ export class SessionEventBroadcaster {
       if (subscription === undefined) continue;
       if (ended) {
         subscription.conversation?.feed.flushPending();
-        if (subscription.paused === true && agentId !== MAIN_AGENT_ID) {
-          subscription.ended = true;
-        } else {
-          this.endSubscription(state, target, agentId);
-        }
+        if (!awaitsPage(subscription)) this.endSubscription(state, target, agentId);
+        else if (agentId !== MAIN_AGENT_ID) subscription.ended = true;
       }
       try {
         target.send(frame);

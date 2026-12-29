@@ -1,5 +1,6 @@
 import { TASK_OUTPUT_DEFAULT_TAIL_BYTES, type TaskOutputMessage, type TaskState } from '../../../protocol/ws-task';
 import type { QueueEventMessage } from '../../../protocol/ws-agent';
+import { newestBytes } from '../../../services/conversation/liveOutput';
 import { deltaBytes, FRAME_ENVELOPE_BYTES, isRestoredByPage, mergeFrames } from './conversationFrames';
 
 export interface OutboundFrame {
@@ -145,9 +146,10 @@ export class OutboundQueue {
       tail.bytes += bytes;
     }
     this.keep((queued) => !joined.has(queued));
+    const share = Math.min(TASK_OUTPUT_DEFAULT_TAIL_BYTES, Math.floor(this.limitBytes / 2 / tails.size));
     for (const { queued, output, bytes } of tails.values()) {
-      const text = newestText(output.text, TASK_OUTPUT_DEFAULT_TAIL_BYTES);
-      const newest: TaskOutputMessage = { ...output, offset: output.offset + bytes - Buffer.byteLength(text), text };
+      const kept = newestBytes(output.text, share);
+      const newest: TaskOutputMessage = { ...output, offset: output.offset + bytes - kept.byteLength, text: kept.toString('utf8') };
       this.resize(queued, newest);
     }
   }
@@ -158,7 +160,7 @@ export class OutboundQueue {
     for (const queued of this.frames.toReversed()) {
       const subject = subjectOf(queued.frame);
       const later = subject === undefined ? undefined : newest.get(subject);
-      if (later !== undefined && replaces(later.frame, queued.frame)) {
+      if (later !== undefined && (isFinal(later.frame) || !isFinal(queued.frame))) {
         const canceled = [...canceledPrompts(queued.frame), ...canceledPrompts(later.frame)];
         if (canceled.length > 0) this.resize(later, { ...later.frame, canceled_prompt_ids: canceled } as OutboundFrame);
         continue;
@@ -230,14 +232,6 @@ function outputStreamOf(frame: OutboundFrame): string | undefined {
   return output === undefined ? undefined : streamKey('output', output.session_id, output.agent_id, output.task_id);
 }
 
-function newestText(text: string, limitBytes: number): string {
-  const bytes = Buffer.from(text);
-  let start = Math.max(0, bytes.byteLength - limitBytes);
-  if (start === 0) return text;
-  while (start < bytes.byteLength && (bytes[start]! & 0xc0) === 0x80) start += 1;
-  return bytes.toString('utf8', start);
-}
-
 function subjectOf(frame: OutboundFrame): string | undefined {
   if (AGENT_STATE_FRAMES.has(frame.type)) return streamKey(frame.type, String(frame.session_id), String(frame.agent_id));
   if (frame.type !== 'task') return undefined;
@@ -245,8 +239,8 @@ function subjectOf(frame: OutboundFrame): string | undefined {
   return streamKey('task', String(frame.session_id), String(frame.agent_id), task.task_id, task.parent_tool_call_id ?? '');
 }
 
-function replaces(later: OutboundFrame, earlier: OutboundFrame): boolean {
-  return later.type !== 'task' || (later as OutboundFrame & TaskState).status === 'ended' || (earlier as OutboundFrame & TaskState).status !== 'ended';
+function isFinal(frame: OutboundFrame & { readonly status?: unknown; readonly goal?: { readonly status?: unknown } }): boolean {
+  return frame.status === 'ended' || frame.goal?.status === 'complete';
 }
 
 function canceledPrompts(frame: OutboundFrame): readonly string[] {

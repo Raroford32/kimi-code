@@ -33,7 +33,7 @@ export function mergeFrames(earlier: ConversationFrame | FeedEvent, later: Conve
     return { ...later, delta: earlier.delta + later.delta };
   }
   if (earlier.type === 'item.updated' && later.type === 'item.updated' && sameItem(earlier, later)) {
-    return { ...later, set: { ...earlier.set, ...later.set } };
+    return { ...later, set: { ...earlier.set, ...definedFields(later.set) } };
   }
   return undefined;
 }
@@ -73,6 +73,10 @@ export class PendingEvents {
   take(): readonly FeedEvent[] {
     return this.events;
   }
+}
+
+function definedFields<T extends object>(set: T): Partial<T> {
+  return Object.fromEntries(Object.entries(set).filter(([, value]) => value !== undefined)) as Partial<T>;
 }
 
 function sameItem(a: { readonly turn_id: string; readonly item_id: string }, b: { readonly turn_id: string; readonly item_id: string }): boolean {

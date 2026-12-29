@@ -12,7 +12,7 @@ import {
   PLUGIN_WS_REPLY_TYPES,
   PluginWsBridge,
 } from './pluginRequests';
-import { OutboundQueue, type OutboundFrame } from './outboundQueue';
+import { OutboundQueue, type ConversationAddress, type OutboundFrame } from './outboundQueue';
 import { buildPing, buildResponse } from './protocol';
 import type {
   BroadcastDelivery,
@@ -86,7 +86,7 @@ export class WsConnectionV1 implements BroadcastTarget {
   private readonly outbound: OutboundQueue;
   private flushTimer?: ReturnType<typeof setTimeout>;
   private backpressureRetryTimer?: ReturnType<typeof setTimeout>;
-  private catchingUp = false;
+  private catchingUp?: ConversationAddress;
 
   private heartbeatTimer?: ReturnType<typeof setInterval>;
   private lastHeartbeatAt = performance.now();
@@ -261,6 +261,10 @@ export class WsConnectionV1 implements BroadcastTarget {
 
   private sendSubscribedFrame(frame: OutboundFrame): void {
     if (this.closed) return;
+    if (this.isAwaitedPage(frame)) {
+      this.transmit(JSON.stringify(frame));
+      return;
+    }
     this.outbound.push(frame);
     if (this.outbound.length >= this.maxBatchSize || this.outbound.bytes >= this.highWaterMarkBytes) {
       this.flush();
@@ -316,15 +320,19 @@ export class WsConnectionV1 implements BroadcastTarget {
   }
 
   private catchUp(): void {
-    if (this.catchingUp) return;
+    if (this.catchingUp !== undefined) return;
     const next = this.outbound.takeBehind();
     if (next === undefined) return;
-    this.catchingUp = true;
+    this.catchingUp = next;
     const done = (): void => {
-      this.catchingUp = false;
+      this.catchingUp = undefined;
       this.flush();
     };
     void this.broadcaster.resumeConversation(next.sessionId, this, next.agentId).then(done, done);
+  }
+
+  private isAwaitedPage(frame: OutboundFrame): boolean {
+    return frame.type === 'turns' && frame.session_id === this.catchingUp?.sessionId && frame.agent_id === this.catchingUp?.agentId;
   }
 
   private transmit(text: string): void {

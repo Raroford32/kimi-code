@@ -180,6 +180,8 @@ export class ConversationFeed implements IDisposable {
   private readonly disposables: IDisposable[] = [];
   private undoQueue: Promise<unknown> = Promise.resolve();
   private resumedCalls: readonly RunningCall[] = [];
+  private readonly blobs: IAgentBlobService;
+  private readonly log: ILogService;
   readonly ready: Promise<ConversationFeed>;
 
   constructor(
@@ -187,6 +189,8 @@ export class ConversationFeed implements IDisposable {
     private readonly options: ConversationFeedOptions = {},
   ) {
     this.state = createConversationState(handle.id, options.fork, true);
+    this.blobs = handle.accessor.get(IAgentBlobService);
+    this.log = handle.accessor.get(ILogService);
     this.ready = this.start().then(
       () => this,
       (error: unknown) => {
@@ -402,7 +406,7 @@ export class ConversationFeed implements IDisposable {
         const tail = await outputs.readTaskOutputTail(taskId, share);
         if (tail !== undefined && this.tools.has(toolCallId)) this.outputs.load(toolCallId, tail.offset, tail.data);
       } catch (error) {
-        this.handle.accessor.get(ILogService).warn('live output of a running call failed to load; showing only what it prints from now on', {
+        this.log.warn('live output of a running call failed to load; showing only what it prints from now on', {
           agentId: this.handle.id,
           toolCallId,
           error,
@@ -812,10 +816,10 @@ export class ConversationFeed implements IDisposable {
 
   private async loadBlob(url: string, kind: Media['kind']): Promise<string | undefined> {
     try {
-      const [loaded] = await this.handle.accessor.get(IAgentBlobService).loadParts([mediaPartOf({ kind, url })]);
+      const [loaded] = await this.blobs.loadParts([mediaPartOf({ kind, url })]);
       return loaded === undefined || !isMediaPart(loaded) ? undefined : mediaUrlOf(loaded);
     } catch (error) {
-      this.handle.accessor.get(ILogService).warn('conversation media failed to load; serving its reference', {
+      this.log.warn('conversation media failed to load; serving its reference', {
         agentId: this.handle.id,
         error,
       });

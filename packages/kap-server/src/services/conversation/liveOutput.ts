@@ -88,11 +88,15 @@ export class LiveOutputs {
   }
 }
 
+export function newestBytes(text: string, limit: number): Buffer {
+  const bytes = Buffer.from(text);
+  return bytes.subarray(characterStart(bytes, Math.max(0, bytes.byteLength - limit)));
+}
+
 function keepNewest(window: OutputWindow, limit: number): void {
-  const bytes = Buffer.from(window.text);
-  const start = characterStart(bytes, bytes.byteLength - limit);
-  window.text = bytes.toString('utf8', start);
-  window.bytes = bytes.byteLength - start;
+  const bytes = newestBytes(window.text, limit);
+  window.text = bytes.toString('utf8');
+  window.bytes = bytes.byteLength;
 }
 
 function wholeCharacters(data: Uint8Array): { readonly start: number; readonly bytes: Buffer } {
