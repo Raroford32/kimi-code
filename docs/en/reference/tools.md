@@ -126,11 +126,15 @@ When several foreground `Agent` calls run in the same step, the TUI groups them 
 
 Without `model`, item-spawned subagents bind the pool's only candidate; when the pool has two or more candidates, `model` is required. Without a configured pool, they inherit the caller's model. Resumed subagents keep their own model. Passing `model` without `items` is rejected.
 
-Without `resume_agent_ids`, the tool requires at least 2 items. With `resume_agent_ids`, it can resume one or more existing subagents. The tool supports up to 128 total subagents, waits for all of them to finish, and returns an aggregated report.
+Without `resume_agent_ids`, the tool requires at least 2 items. With `resume_agent_ids`, it can resume one or more existing subagents. One call runs up to 1,000 subagents in total by default. Change the limit with [`[swarm] max_subagents`](../configuration/config-files.md#swarm) in `config.toml` or the `KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS` environment variable; the new value takes effect when a session is started or resumed.
+
+The tool waits for all subagents to finish and returns an aggregated report with the outcome of each one. When the reports together are too long for the model's context, long ones are cut and short ones stay whole. The complete reports are then saved to a file, and the aggregated report tells the model which lines of it belong to each cut one.
 
 Each subagent times out after 2 hours by default. Configure the limit with [`[swarm] timeout_ms`](../configuration/config-files.md#swarm) in `config.toml` or the `KIMI_CODE_SWARM_TIMEOUT_MS` environment variable. A value of `0` means no timeout. Print mode started with `kimi -p` defaults to no timeout. A timed-out subagent is aborted and marked as failed in the aggregated report.
 
 In the TUI, foreground swarms show a live `Agent swarm` progress panel above the input box. If a model response calls `AgentSwarm`, that call must be the only tool call in the response. To run multiple swarms, call one, wait for its result, then call the next, or combine the work into one swarm when a single template can cover it.
+
+The panel shows what each subagent works on. The more subagents there are, the less room each one gets, down to a single symbol; the status line then counts the completed and failed ones. The status line also says when the swarm waits for a provider rate limit or a busy machine, and how long it is until the next try.
 
 While swarm mode is on, `AgentSwarm` is auto-approved. Permission rules match it by tool name only; argument patterns such as `AgentSwarm(swarm)` are not supported.
 

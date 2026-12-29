@@ -126,11 +126,15 @@ Agent 任务默认 2 小时超时，可通过 `config.toml` 的 `[subagent] time
 
 未传入 `model` 时，新启动的 subagent 自动绑定池中唯一的候选；候选有 2 个及以上时必须传入 `model`。未配置模型池时则继承调用方模型。恢复的 subagent 保持其原有模型。未传 `items` 时传入 `model` 会报错。
 
-不传 `resume_agent_ids` 时，本工具要求至少 2 个 item；传入时可以恢复 1 个或多个已有 subagent。本工具最多支持 128 个 subagent，会等待全部 subagent 完成并返回聚合报告。
+不传 `resume_agent_ids` 时，本工具要求至少 2 个 item；传入时可以恢复 1 个或多个已有 subagent。一次调用默认最多运行 1000 个 subagent，可通过 `config.toml` 的 [`[swarm] max_subagents`](../configuration/config-files.md#swarm) 或 `KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS` 环境变量调整；新值在新建或恢复会话时生效。
+
+本工具会等待全部 subagent 完成，并返回聚合报告，列出每个 subagent 的结果。如果所有报告加起来超出模型上下文能容纳的长度，较长的报告会被截断，较短的保持完整。此时完整报告会保存到文件，聚合报告会告诉模型每份被截断的报告在文件中的行号范围。
 
 每个 subagent 默认 2 小时超时，可通过 `config.toml` 的 [`[swarm] timeout_ms`](../configuration/config-files.md#swarm) 或 `KIMI_CODE_SWARM_TIMEOUT_MS` 环境变量配置。设为 `0` 表示不限制时间。使用 `kimi -p` 启动的 print 模式默认不限制时间。超时的 subagent 会被中止，并在聚合报告中标记为失败。
 
 在 TUI 中，前台 swarm 会在输入框上方显示实时 `Agent swarm` 进度面板。若一次模型响应调用 `AgentSwarm`，该调用必须是响应中的唯一工具调用。如需运行多个 swarm，应先调用一个并等待结果，再调用下一个；若单个模板可以覆盖这些工作，也可以合并为一个 swarm。
+
+面板会显示每个 subagent 正在处理的内容。subagent 越多，每个占用的空间越小，最少缩为一个符号，此时由状态行统计已完成和失败的数量。swarm 因供应商限流或本机繁忙而等待时，状态行也会说明原因，以及距离下次重试还有多久。
 
 swarm mode 开启期间，`AgentSwarm` 会自动放行。权限规则只能按工具名 `AgentSwarm` 匹配，不支持 `AgentSwarm(swarm)` 这类参数模式。
 
