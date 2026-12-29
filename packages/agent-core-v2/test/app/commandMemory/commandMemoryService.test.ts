@@ -34,6 +34,8 @@ interface Process {
 class Machine {
   readonly processes = new Map<number, Process>();
   kills = 0;
+  lookMs = 0;
+  spentLookingMs = 0;
   private pids = 100;
 
   constructor(readonly cores: number, readonly totalMb: number, public otherMb: number) {}
@@ -60,6 +62,11 @@ class Machine {
     for (const [pid, { work, cpuS }] of this.processes) if (cpuS >= work.cpuS && work.neverEnds !== true) this.end(pid, 0);
   }
 
+  look(leaders: ReadonlySet<number>): Map<number, { bytes: number; cpuMs: number }> {
+    this.spentLookingMs += this.lookMs;
+    return new Map([...this.processes].filter(([pid]) => leaders.has(pid)).map(([pid, { bytes, cpuS }]) => [pid, { bytes, cpuMs: cpuS * 1000 }]));
+  }
+
   end(pid: number, exitCode: number): void {
     const process = this.processes.get(pid)!;
     this.processes.delete(pid);
@@ -72,6 +79,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -79,7 +87,7 @@ function open(machine: Machine, task: { commandMinAvailableMemoryMb?: number } =
   const service = new CommandMemoryService({ get: (section: string) => (section === 'task' ? task : undefined) } as unknown as IConfigService, parser, stubLog(), {
     readMemory: () => (measurable ? [{ availableBytes: machine.totalMb * MB - machine.usedBytes, totalBytes: machine.totalMb * MB }] : []),
     readOutOfMemoryKills: () => machine.kills,
-    measureSessions: (leaders) => new Map([...machine.processes].filter(([pid]) => leaders.has(pid)).map(([pid, { bytes, cpuS }]) => [pid, { bytes, cpuMs: cpuS * 1000 }])),
+    measureSessions: (leaders) => machine.look(leaders),
   });
   const started: string[] = [];
   const waited: string[] = [];
@@ -324,6 +332,18 @@ describe('no command waits', () => {
     await pass(1);
     expect(started).toEqual(['one', 'two']);
   });
+});
+
+it('spends little time on looking at the running commands, however many processes the machine has', async () => {
+  const machine = new Machine(4, 4096, 3500);
+  machine.lookMs = 100;
+  const clock = performance.now.bind(performance);
+  vi.spyOn(performance, 'now').mockImplementation(() => clock() + machine.spentLookingMs);
+  const { run, pass, waited } = open(machine);
+  for (const command of ['one', 'two']) void run({ command, cpuS: 10_000, mb: 300 });
+  await pass(60);
+  expect(waited).toEqual(['two']);
+  expect(machine.spentLookingMs / performance.now()).toBeLessThan(0.05);
 });
 
 it('tells that a command was killed alone, and does not blame memory when somebody stopped the command or nothing was killed', async () => {

@@ -27,6 +27,9 @@ const LONGEST_WAIT_MS = 5 * 60_000;
 const LOOK_INTERVAL_MS = 500;
 const LONGEST_LOOK_INTERVAL_MS = 10_000;
 
+// A look reads every process of the machine and blocks this one meanwhile: about 13 ms for 1,000 processes.
+const LARGEST_SHARE_OF_TIME_LOOKING = 0.05;
+
 const KILLED_EXIT_CODES = new Set([137, -1]);
 
 export interface CommandHost {
@@ -70,6 +73,7 @@ export class CommandMemoryService extends Disposable implements ICommandMemorySe
   private readonly waiting = new Set<WaitingCommand>();
   private mostAtOnce = Number.POSITIVE_INFINITY;
   private lookedAt = 0;
+  private lookTookMs = 0;
   private busy = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -200,9 +204,11 @@ export class CommandMemoryService extends Disposable implements ICommandMemorySe
     const now = performance.now();
     const elapsedMs = now - this.lookedAt;
     const leaders = new Set([...this.running].flatMap(({ pid }) => pid ?? []));
-    if (elapsedMs < LOOK_INTERVAL_MS || leaders.size === 0 || this.host.readMemory().length === 0) return;
+    const intervalMs = Math.max(LOOK_INTERVAL_MS, this.lookTookMs / LARGEST_SHARE_OF_TIME_LOOKING);
+    if (elapsedMs < intervalMs || leaders.size === 0 || this.host.readMemory().length === 0) return;
     this.lookedAt = now;
     const uses = this.host.measureSessions(leaders);
+    this.lookTookMs = performance.now() - now;
     let cpuMs = 0;
     for (const running of this.running) {
       const use = running.pid === undefined ? undefined : uses.get(running.pid);
