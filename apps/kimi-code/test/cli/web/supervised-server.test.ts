@@ -118,7 +118,7 @@ describe('the server behind `kimi web`', { timeout: 3 * TIMEOUTS.server }, () =>
 
   test.for([
     { given: 'a limit in NODE_OPTIONS', env: { NODE_OPTIONS: '--max-old-space-size=700' }, limit: 700 },
-    { given: 'KIMI_CODE_SERVER_MAX_HEAP_MB next to NODE_OPTIONS', env: { NODE_OPTIONS: '--max-old-space-size=700', KIMI_CODE_SERVER_MAX_HEAP_MB: '900' }, limit: 900 },
+    { given: 'the setting, next to NODE_OPTIONS', env: { NODE_OPTIONS: '--max-old-space-size=700', KIMI_CODE_SERVER_MAX_HEAP_MB: '900' }, limit: 900 },
   ])('keeps the heap limit the user chose with $given', async ({ env, limit }) => {
     await startWeb(env);
 
