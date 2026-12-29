@@ -66,7 +66,7 @@ function parseSubagent(attrs: string, body: string): SwarmResultSubagent {
     agentId: parsed['agent_id'],
     mode: parsed['mode'],
     state: parsed['state'],
-    body: body.trim(),
+    body: body.trim().replaceAll(/&lt;(?=\/?subagent\b)/g, '<'),
   };
 }
 

@@ -49,6 +49,7 @@ interface Entry {
 }
 
 const UNNUMBERED = Number.MAX_SAFE_INTEGER;
+const CUT_MARK = '…';
 
 function lastNonEmptyLine(text: string | undefined): string {
   if (!text) return '';
@@ -143,10 +144,14 @@ function numberInResult(result: SwarmResult, row: number): number | undefined {
   return row < listed - result.rowsAfterGap ? row + 1 : result.total - (listed - 1 - row);
 }
 
+function namesItem(label: string, item: string): boolean {
+  return label === item || (label.endsWith(CUT_MARK) && item.startsWith(label.slice(0, -CUT_MARK.length)));
+}
+
 function describesEntry(sub: SwarmResultSubagent, entry: Entry): boolean {
   if (sub.agentId !== undefined && entry.agentId !== undefined && sub.agentId !== entry.agentId) return false;
   const item = entry.slot?.agentId === undefined ? entry.slot?.task : undefined;
-  return sub.item === undefined || item === undefined || sub.item === item;
+  return sub.item === undefined || item === undefined || namesItem(sub.item, item);
 }
 
 function assignResults(entries: SwarmEntries, result: SwarmResult): void {
@@ -204,7 +209,7 @@ function createNameOf({ members, roster }: SwarmCardInput): (entry: Entry, numbe
   const type = sharedAgentType(members);
   return ({ member, result, slot }, number) => {
     if (member !== undefined) return stripAgentType(member.name, type);
-    const task = result?.item ?? (slot?.agentId === undefined ? slot?.task : undefined);
+    const task = (slot?.agentId === undefined ? slot?.task : undefined) ?? result?.item;
     const name = roster.description === undefined ? undefined : swarmMemberName(roster, { index: number, agentId: slot?.agentId });
     return (members.length === 0 ? task ?? name : name ?? task) ?? `subagent ${number}`;
   };

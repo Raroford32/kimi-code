@@ -75,6 +75,28 @@ describe('parseSwarmResult for sessions saved by older versions', () => {
 });
 
 describe('parseSwarmResult', () => {
+  it('reads every member of a result whose reports were cut to fit, and the tags they quote', () => {
+    const result = parseSwarmResult([
+      '<agent_swarm_result>',
+      '<summary>completed: 2, aborted: 1</summary>',
+      '<resume_hint>Call AgentSwarm with resume_agent_ids using the agent_id values in this result to continue unfinished work.</resume_hint>',
+      '<full_reports>',
+      'output_path: /home/example/output.log',
+      'next_step: Rows marked truncated="true" show only the start of a report. To read the rest, call Read with output_path.',
+      '</full_reports>',
+      '<subagent agent_id="agent-1" item="a &quot;b&quot;" outcome="completed" truncated="true" lines="9-41">The report…</subagent>',
+      '<subagent mode="resume" agent_id="agent-2" outcome="completed">It prints &lt;subagent agent_id="x">hi&lt;/subagent> &amp; a &lt;div></subagent>',
+      '<subagent item="c" state="not_started" outcome="aborted" truncated="true" lines="43-43">The user…</subagent>',
+      '</agent_swarm_result>',
+    ])!;
+    expect(result).toMatchObject({ total: 3, completed: 2, aborted: 1 });
+    expect(result.subagents).toEqual([
+      { agentId: 'agent-1', item: 'a "b"', outcome: 'completed', body: 'The report…' },
+      { agentId: 'agent-2', mode: 'resume', outcome: 'completed', body: 'It prints <subagent agent_id="x">hi</subagent> &amp; a &lt;div>' },
+      { item: 'c', state: 'not_started', outcome: 'aborted', body: 'The user…' },
+    ]);
+  });
+
   it('returns null when the payload is not an agent_swarm_result', () => {
     expect(parseSwarmResult('all done')).toBeNull();
     expect(parseSwarmResult(undefined)).toBeNull();

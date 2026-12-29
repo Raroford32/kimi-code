@@ -364,6 +364,26 @@ describe('a swarm that did not finish normally', () => {
     expect(counts).toMatchObject({ done: 8, total: 8, completed: 1, cancelled: 7 });
   });
 
+  it('recognises a member that never started by a long item the server cut', () => {
+    const items = ['short', ...['a', 'b'].map((end) => `${'long item '.repeat(30)}${end}`)];
+    const rows = buildSwarmCardRows({
+      members: [live(1, 'completed')],
+      roster: swarmRosterOf({ description: DESCRIPTION, prompt_template: '{{item}}', items }),
+      running: false,
+      result: parseSwarmResult([
+        '<agent_swarm_result><summary>completed: 1, aborted: 2</summary>',
+        '<subagent agent_id="agent-1" item="short" outcome="completed">done</subagent>',
+        ...items.slice(1).map((item) => `<subagent item="${item.slice(0, 200)}…" state="not_started" outcome="aborted">stopped</subagent>`),
+        '</agent_swarm_result>',
+      ]),
+    });
+    expect(rows.map((row) => [row.number, row.name, row.phase, row.detail])).toEqual([
+      [1, `${DESCRIPTION} #1 (explore)`, 'completed', 'done'],
+      [2, `${DESCRIPTION} #2 (coder)`, 'cancelled', 'stopped'],
+      [3, `${DESCRIPTION} #3 (coder)`, 'cancelled', 'stopped'],
+    ]);
+  });
+
   it('does not call members running or finished when the server died before a result', () => {
     const { rows } = cardOf(swarm, { members: [live(1, 'completed'), live(2, 'working')], call: { started: refs(5), latestTaskId: agentOf(5) } });
     expect(rows.map((row) => row.phase)).toEqual(['completed', 'ended', 'ended', 'ended', 'ended', 'cancelled', 'cancelled', 'cancelled']);
