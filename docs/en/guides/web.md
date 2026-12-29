@@ -122,6 +122,19 @@ What helps depends on the reason it prints:
 If systemd runs `kimi web`, add `OOMPolicy=continue` to the `[Service]` section of the unit. On Linux, the system ends the commands of agents before the server when memory runs out, but by default systemd then stops the whole service.
 :::
 
+### The server reacts slowly
+
+When the server did not respond for half a second or longer, it writes the line `the server did not respond for a while` to `~/.kimi-code/logs/kimi-code.log`. The field `mostly` names the main reason:
+
+| `mostly` | What happened | What helps |
+| --- | --- | --- |
+| `cpu_wait` | Other programs used the CPU | Close other programs, or run fewer subagents at once |
+| `own_work` | The server itself had too much to do at once | Run fewer subagents at once |
+| `garbage_collection` | The server was freeing memory it no longer needs | Run fewer subagents at once, or start a new session |
+| `blocked` | The server waited for a disk or for free memory | Look for a slow or full disk, and for programs that use a lot of memory |
+
+To run fewer subagents at once, set [`KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY`](../configuration/env-vars.md#environment-switches).
+
 ## Next steps
 
 - [Print mode](../reference/kimi-command.md#print-mode) — one-shot runs, structured JSONL output, and exit codes
