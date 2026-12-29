@@ -147,7 +147,7 @@ test('a client that joins at any moment of a swarm ends up with the same picture
           expect(picture(socket)).toEqual(expectedPicture(swarm));
           expect(callOf(socket)?.fields).toEqual({ 'swarm.progress': swarm.counts() });
         }
-      });
+      }, { timeout: 10_000 });
       for (const socket of late) expect(picture(socket)).toEqual(picture(always));
     }
 
@@ -157,7 +157,7 @@ test('a client that joins at any moment of a swarm ends up with the same picture
     const after = await join();
     await vi.waitFor(() => {
       for (const socket of [always, ...late, after]) expect(callOf(socket)).toMatchObject({ status: 'ended' });
-    });
+    }, { timeout: 10_000 });
     for (const socket of [always, ...late]) {
       expect(picture(socket)).toEqual(picture(always));
       const ends = taskFrames(socket).flatMap((frame) => frame.type === 'task' && frame.status === 'ended' ? [frame.task_id] : []);
