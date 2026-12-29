@@ -589,6 +589,24 @@ describe('a server close to its limits', () => {
     expect(running()).toBe(10);
   });
 
+  it('is not watched any more when the swarm is stopped by its own first report', async () => {
+    let watchers = 0;
+    const batch = new AbortController();
+    const swarm = run(3, {
+      signal: batch.signal,
+      onProgress: () => batch.abort(userCancellationReason()),
+      hostPressure: {
+        watch: (listener) => {
+          watchers += 1;
+          listener(true);
+          return { dispose: () => { watchers -= 1; } };
+        },
+      },
+    });
+    await swarm.result;
+    expect(watchers).toBe(0);
+  });
+
   it.each([['fails', () => new Error('The parent failed.')], ['is stopped', () => userCancellationReason()]])('is not watched any more once the swarm %s', async (_, reasonOf) => {
     const hostPressure = pressure();
     const tool = new AbortController();
@@ -631,6 +649,7 @@ describe('the progress of a swarm', () => {
     await pass(0);
     expect(latest()).toEqual({ queued: 3, running: 2, completed: 1, waitReason: 'launch_pacing', nextAttemptAt: 1400 });
     hostPressure.set(true);
+    await pass(0);
     expect(latest()).toEqual({ queued: 3, running: 2, completed: 1, waitReason: 'host_pressure' });
     hostPressure.set(false);
     swarm.latest(2).refuse();

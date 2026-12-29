@@ -289,7 +289,7 @@ export class AgentRunBatch<T> {
   private hostPressureChanged(high: boolean): void {
     this.activeUnderPressure = high ? Math.max(1, this.active.size - 1) : Number.POSITIVE_INFINITY;
     if (high) this.pacer.startOver();
-    this.schedule();
+    this.rescheduleSoon();
   }
 
   private takeNext(now: number): TaskState<T> {
