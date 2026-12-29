@@ -641,6 +641,9 @@ export default {
     phaseCompleted: 'Finished',
     phaseFailed: 'Error',
     phaseCancelled: 'Cancelled',
+    phaseEnded: 'Result unknown',
+    endedWhileAway: 'This subagent ended while the page was disconnected. Its result appears when the swarm finishes.',
+    endedUnlisted: 'The saved output does not say how this subagent ended.',
     waiting: 'Waiting for subagents…',
   },
   chip: {

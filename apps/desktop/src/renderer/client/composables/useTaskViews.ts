@@ -20,6 +20,14 @@ import { tasksStore } from '../stores/tasks';
 import { useMainConversation } from './useMainConversation';
 import { useSideChat } from './useSideChat';
 
+const TASK_STATES: Record<AppTask['status'], TaskState> = {
+  running: 'run',
+  completed: 'done',
+  failed: 'fail',
+  cancelled: 'cancelled',
+  ended: 'done',
+};
+
 function createTaskViews() {
   const { activeMainConversation } = useMainConversation();
   const { sideChatTargetBySession, isClosedSideChatAgent } = useSideChat();
@@ -69,17 +77,6 @@ function createTaskViews() {
   }
 
   function toUiTask(task: AppTask): TaskItem {
-    let state: TaskState;
-    if (task.status === 'running') {
-      state = 'run';
-    } else if (task.status === 'completed') {
-      state = 'done';
-    } else if (task.status === 'cancelled') {
-      state = 'cancelled';
-    } else {
-      state = 'fail';
-    }
-
     let timing = '';
     let durationMs: number | undefined;
     if (task.status === 'running' && task.startedAt) {
@@ -113,7 +110,7 @@ function createTaskViews() {
       agentId: task.agentId,
       name: task.description,
       kind: task.kind,
-      state,
+      state: TASK_STATES[task.status],
       timing,
       durationMs,
       meta,

@@ -29,6 +29,7 @@ import {
 import type {
   ChatTurn,
   ContextCue,
+  SwarmCallState,
   TaskNotification,
   ToolCall,
   ToolMedia,
@@ -37,6 +38,7 @@ import type {
   TurnCompactionError,
 } from './types';
 import { mcpAuthCardOf } from './mcpAuthCard';
+import { swarmProgressOf } from './swarmProgress';
 import { inlineReferencedIndexes } from './userMessageText';
 
 export interface ConversationProjectionOptions {
@@ -73,6 +75,7 @@ interface AssistantGroup {
 type ThinkingBlock = Extract<TurnBlock, { kind: 'thinking' }>;
 
 const toolCalls = new WeakMap<ToolCallItem, { readonly sessionId: string; readonly tool: ToolCall }>();
+const argTexts = new WeakMap<object, string>();
 
 interface LiveThinkingAnchor {
   readonly daemonStartedAt: string;
@@ -666,10 +669,30 @@ function compactionErrorOf(error: ConversationError): TurnCompactionError {
   };
 }
 
+function isSwarmCall(item: ToolCallItem): boolean {
+  return normalizeToolName(item.name) === 'agentswarm';
+}
+
 function hidesRejectedSwarmCall(item: ToolCallItem, options: ConversationProjectionOptions): boolean {
-  if (normalizeToolName(item.name) !== 'agentswarm' || (item.agent_refs?.length ?? 0) > 0) return false;
+  if (!isSwarmCall(item) || (item.agent_refs?.length ?? 0) > 0) return false;
   if (item.status !== 'ended') return options.swarmMode === false;
   return item.outcome === 'failed' && isSwarmRejection(item.error ?? item.output);
+}
+
+function argTextOf(input: unknown): string {
+  if (typeof input === 'string') return input;
+  if (typeof input !== 'object' || input === null) return JSON.stringify(input);
+  let text = argTexts.get(input);
+  if (text === undefined) argTexts.set(input, (text = JSON.stringify(input)));
+  return text;
+}
+
+function swarmCallStateOf(item: ToolCallItem): SwarmCallState {
+  return {
+    started: item.agent_refs ?? [],
+    latestTaskId: item.task_id,
+    progress: item.status === 'running' ? swarmProgressOf(item.fields) : undefined,
+  };
 }
 
 function toolCallOf(item: ToolCallItem, options: ConversationProjectionOptions): ToolCall {
@@ -685,7 +708,7 @@ function toolCallOf(item: ToolCallItem, options: ConversationProjectionOptions):
   const tool: ToolCall = {
     id: item.item_id,
     name: item.name,
-    arg: typeof input === 'string' ? input : JSON.stringify(input),
+    arg: argTextOf(input),
     mcpAuth: mcpAuthCardOf(item),
     status: !ended ? 'running' : item.outcome === 'failed' ? 'error' : item.outcome === 'interrupted' ? 'cancelled' : 'ok',
     agentId:
@@ -701,6 +724,7 @@ function toolCallOf(item: ToolCallItem, options: ConversationProjectionOptions):
       : undefined,
     plan,
     planPath: plan?.path ?? (item.name === 'ExitPlanMode' && ended ? parsePlanSavedPath(output) : undefined),
+    ...(isSwarmCall(item) ? { swarm: swarmCallStateOf(item) } : {}),
   };
   toolCalls.set(item, { sessionId: options.sessionId, tool });
   return tool;

@@ -46,6 +46,57 @@ describe('tasksStore task table', () => {
   });
 });
 
+describe('tasksStore swarm members after a reconnect', () => {
+  function member(index: number, overrides: Partial<SessionTask> = {}): SessionTask {
+    return makeTask(`agent-${index}`, {
+      kind: 'subagent', detached: false, agentId: `agent-${index}`, parentToolCallId: 'swarm', swarmIndex: index, description: `Audit #${index} (explore)`, ...overrides,
+    });
+  }
+  const states = () => tasksStore().tasksOf('s1', 'main').map((task) => [task.taskId, task.state]);
+
+  it('keeps a member that was running and is no longer listed, as ended without a known outcome', () => {
+    const store = tasksStore();
+    store.upsertTask('s1', 'main', member(1, { state: 'completed', resultSummary: 'clean' }));
+    store.upsertTask('s1', 'main', member(2, { phase: 'suspended', stateReason: 'rate limit', attempt: 2, retryAt: '2026-01-01T00:01:00.000Z' }));
+    store.upsertTask('s1', 'main', member(3));
+
+    store.replaceRunningTasks('s1', 'main', [member(3)]);
+
+    expect(states()).toEqual([['agent-1', 'completed'], ['agent-2', 'ended'], ['agent-3', 'running']]);
+    expect(store.tasksOf('s1', 'main')[1]).toMatchObject({ description: 'Audit #2 (explore)', phase: undefined, stateReason: undefined, attempt: undefined, retryAt: undefined });
+  });
+
+  it('takes the outcome of members that ended meanwhile from the server and keeps the report it already has', () => {
+    const store = tasksStore();
+    store.upsertTask('s1', 'main', member(1, { state: 'completed', resultSummary: 'clean' }));
+    store.upsertTask('s1', 'main', member(2));
+    store.upsertTask('s1', 'main', member(3));
+
+    store.replaceRunningTasks('s1', 'main', [member(3)], [member(1, { state: 'completed' }), member(2, { state: 'failed' }), member(4, { state: 'killed' })]);
+
+    expect(states()).toEqual([['agent-1', 'completed'], ['agent-2', 'failed'], ['agent-3', 'running'], ['agent-4', 'killed']]);
+    expect(store.tasksOf('s1', 'main')[0]?.resultSummary).toBe('clean');
+  });
+
+  it('fills in the outcome when the notice for a member it lost sight of arrives after all', () => {
+    const store = tasksStore();
+    store.upsertTask('s1', 'main', member(1));
+    store.replaceRunningTasks('s1', 'main', []);
+    store.upsertTask('s1', 'main', member(1, { state: 'completed' }));
+    expect(states()).toEqual([['agent-1', 'completed']]);
+  });
+
+  it('keeps the member of a finished swarm when a later swarm resumes the same agent', () => {
+    const store = tasksStore();
+    store.upsertTask('s1', 'main', member(3, { state: 'completed', resultSummary: 'first pass' }));
+    store.upsertTask('s1', 'main', member(3, { parentToolCallId: 'later-swarm', swarmIndex: 1 }));
+    expect(store.tasksOf('s1', 'main').map((task) => [task.parentToolCallId, task.swarmIndex, task.state])).toEqual([
+      ['swarm', 3, 'completed'],
+      ['later-swarm', 1, 'running'],
+    ]);
+  });
+});
+
 describe('tasksStore $resetSession / resetTasks', () => {
   it('clears the tasks and pending flags of one session without touching others', () => {
     const store = tasksStore();

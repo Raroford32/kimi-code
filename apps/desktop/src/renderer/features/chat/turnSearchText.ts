@@ -8,6 +8,7 @@ import {
   notificationStatus,
   splitLines,
   stockNotificationDisplay,
+  swarmCardCounts,
   type SwarmMember,
 } from '../../core/client';
 import type { Translator } from '../../core/contracts';
@@ -26,7 +27,6 @@ import {
   parseCronListResult,
   parseNotifyUserArgs,
   parseReadOutput,
-  parseSwarmResult,
   parseTaskListResult,
   parseTaskOutputResult,
   parseTaskStopResult,
@@ -114,10 +114,10 @@ import {
   parseGrepMatches,
   parseGrepToolArgs,
   parseReadLineRange,
-  parseSwarmInput,
   parseTodoItems,
   str,
   SWARM_ROW_STATUS_KEYS,
+  swarmCardInput,
   swarmHeaderMeta,
   swarmRowStatus,
   urlHost,
@@ -1100,14 +1100,12 @@ function pushToolCall(
   }
 
   if (kind === 'agentswarm') {
-    const input = parseSwarmInput(tool.arg);
     const label = toolLabel(t, tool.name);
-    const description = input.description ?? '';
     const members = ctx.resolveSwarmMembers?.(tool.id) ?? [];
-    const result = parseSwarmResult(tool.output);
-    const rows = buildSwarmCardRows(members, result);
-    const total = Math.max(rows.length, input.itemCount ?? 0);
-    const done = rows.filter((r) => r.phase === 'completed' || r.phase === 'failed' || r.phase === 'cancelled').length;
+    const input = swarmCardInput(tool, members);
+    const description = input.roster.description ?? '';
+    const rows = buildSwarmCardRows(input);
+    const { done, total } = swarmCardCounts(rows, input);
     builder.pushBlock(label);
     if (description) builder.pushBlock(description);
     if (total > 0) builder.pushBlock(`${done} / ${total}`);
@@ -1119,16 +1117,16 @@ function pushToolCall(
     if (rows.length > 0) {
       const rawOpenRows = state?.get(`tool:${tool.id}:openRows`);
       const openRows = Array.isArray(rawOpenRows) ? (rawOpenRows as unknown[]) : [];
-      rows.forEach((row, index) => {
+      for (const row of rows) {
         builder.pushBlock(row.name);
         builder.pushBlock(t(SWARM_ROW_STATUS_KEYS[swarmRowStatus(row)]));
-        builder.pushBlock(String(index + 1).padStart(2, '0'));
+        builder.pushBlock(String(row.number).padStart(2, '0'));
         if (canExpandSwarmRow(row) && openRows.includes(row.id)) {
           builder.pushBlock(row.detail, 'preserve');
         }
-      });
+      }
     } else {
-      const fallbackOutput = !result && tool.status !== 'running' ? (tool.output ?? []).join('\n').trim() : '';
+      const fallbackOutput = !input.result && tool.status !== 'running' ? (tool.output ?? []).join('\n').trim() : '';
       if (fallbackOutput) builder.pushBlock(fallbackOutput, 'preserve');
       else if (tool.status === 'running') builder.pushBlock(t('tools.swarm.waiting'));
     }

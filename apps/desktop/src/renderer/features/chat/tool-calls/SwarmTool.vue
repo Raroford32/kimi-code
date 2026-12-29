@@ -7,7 +7,7 @@ import { ModelDisplayKey, ResolveSwarmMembersKey, SubagentEffortKey } from '../.
 import { panelApiKey } from '../../../client/panel';
 import { toolLabel } from '../../lib/toolMeta';
 import { parseSwarmResult } from '../../../core/lib';
-import { buildSwarmCardRows, type SwarmCardRow } from '../../../core/client';
+import { createSwarmCardRows, swarmCardCounts, type SwarmCardInput, type SwarmCardRow, type SwarmMember } from '../../../core/client';
 import { Icon, ScrollArea, Spinner, Tooltip } from '../../../ui';
 import {
   canExpandSwarmRow,
@@ -30,11 +30,15 @@ const panelApi = inject(panelApiKey, undefined);
 const resolveSwarmMembers =
   inject(ResolveSwarmMembersKey, undefined);
 
-const input = computed(() => parseSwarmInput(props.tool.arg));
+const NO_MEMBERS: readonly SwarmMember[] = [];
+
+const arg = computed(() => props.tool.arg);
+const roster = computed(() => parseSwarmInput(arg.value));
 const label = computed(() => toolLabel(t, props.tool.name));
-const description = computed(() => input.value.description ?? '');
-const members = computed(() => resolveSwarmMembers?.(props.tool.id) ?? []);
-const result = computed(() => parseSwarmResult(props.tool.output));
+const description = computed(() => roster.value.description ?? '');
+const members = computed(() => resolveSwarmMembers?.(props.tool.id) ?? NO_MEMBERS);
+const output = computed(() => props.tool.output);
+const result = computed(() => parseSwarmResult(output.value));
 
 const modelDisplay = inject(ModelDisplayKey, undefined);
 const subagentEffort = inject(SubagentEffortKey, undefined);
@@ -47,25 +51,16 @@ const aggregateStatus = computed<'running' | 'ok' | 'error'>(() => {
   return 'ok';
 });
 
-interface PhaseCounts {
-  completed: number;
-  working: number;
-  suspended: number;
-  queued: number;
-  failed: number;
-  cancelled: number;
-}
-
-const rows = computed<SwarmCardRow[]>(() => buildSwarmCardRows(members.value, result.value));
-
-const counts = computed<PhaseCounts>(() => {
-  const c: PhaseCounts = { completed: 0, working: 0, suspended: 0, queued: 0, failed: 0, cancelled: 0 };
-  for (const r of rows.value) c[r.phase]++;
-  return c;
-});
-
-const total = computed(() => Math.max(rows.value.length, input.value.itemCount ?? 0));
-const done = computed(() => counts.value.completed + counts.value.failed + counts.value.cancelled);
+const card = computed<SwarmCardInput>(() => ({
+  members: members.value,
+  result: result.value,
+  roster: roster.value,
+  running: props.tool.status === 'running',
+  call: props.tool.swarm,
+}));
+const rowsOf = createSwarmCardRows();
+const rows = computed(() => rowsOf(card.value));
+const counts = computed(() => swarmCardCounts(rows.value, card.value));
 
 const open = useHistoryState(`tool:${props.tool.id}:open`, true);
 function toggle(): void {
@@ -75,7 +70,7 @@ function toggle(): void {
 const fallbackOutput = computed(() => {
   if (rows.value.length > 0 || result.value) return '';
   if (status.value === 'running') return '';
-  return (props.tool.output ?? []).join('\n').trim();
+  return (output.value ?? []).join('\n').trim();
 });
 
 const openRows = useHistoryState<string[]>(`tool:${props.tool.id}:openRows`, []);
@@ -115,13 +110,15 @@ function errorDetail(row: SwarmCardRow): string {
   return clipHint(detail, !detail.startsWith(row.activity));
 }
 
-function pausedReason(row: SwarmCardRow): string {
-  return rowStatus(row) === 'suspended' ? (row.suspendedReason?.trim() ?? '') : '';
+function stateHint(row: SwarmCardRow): string {
+  if (rowStatus(row) === 'suspended') return row.suspendedReason?.trim() ?? '';
+  if (rowStatus(row) === 'ended') return t(status.value === 'running' ? 'tools.swarm.endedWhileAway' : 'tools.swarm.endedUnlisted');
+  return '';
 }
 
 function rowDescription(row: SwarmCardRow): string | undefined {
   if (rowStatus(row) === 'error' && errorDetail(row)) return errorDetail(row);
-  if (pausedReason(row)) return pausedReason(row);
+  if (stateHint(row)) return stateHint(row);
   if (panelTarget(row) !== undefined) return t('tasks.openDetail');
   return undefined;
 }
@@ -182,6 +179,7 @@ const ROW_STATUS_ICONS: Record<Exclude<SwarmRowStatus, 'running'>, string> = {
   error: 'alert-triangle',
   cancelled: 'close',
   finished: 'circle-check',
+  ended: 'circle-help',
 };
 
 function statusIcon(status: SwarmRowStatus): string | undefined {
@@ -194,7 +192,7 @@ function statusIcon(status: SwarmRowStatus): string | undefined {
     <template #leading><Icon name="sparkles" size="sm" /></template>
     <span class="tl-name">{{ label }}</span>
     <span v-if="description" class="tl-dim">{{ description }}</span>
-    <span v-if="total > 0" class="tl-faint">{{ done }} / {{ total }}</span>
+    <span v-if="counts.total > 0" class="tl-faint">{{ counts.done }} / {{ counts.total }}</span>
     <template #body>
       <div class="sw-content">
         <ToolPanel>
@@ -204,14 +202,14 @@ function statusIcon(status: SwarmRowStatus): string | undefined {
               <span class="sw-title">{{ description || label }}</span>
               <span v-if="headerMeta" class="sw-model">{{ headerMeta }}</span>
             </span>
-            <span v-if="total > 0" class="sw-count">{{ done }} / {{ total }}</span>
+            <span v-if="counts.total > 0" class="sw-count">{{ counts.done }} / {{ counts.total }}</span>
           </div>
         </ToolPanel>
 
         <div v-if="rows.length > 0" class="sw-wrap">
           <ScrollArea ref="membersArea" class="sw-area" overscroll="auto">
             <div class="sw-members">
-            <div v-for="(row, i) in rows" :key="row.id" class="sw-member">
+            <div v-for="row in rows" :key="row.id" class="sw-member">
               <component
                 :is="isOperable(row) ? 'button' : 'div'"
                 class="sw-row"
@@ -236,10 +234,10 @@ function statusIcon(status: SwarmRowStatus): string | undefined {
                       <span>{{ statusLabel('error') }}</span>
                     </span>
                   </Tooltip>
-                  <Tooltip v-else-if="pausedReason(row)" :text="pausedReason(row)" :max-lines="20">
-                    <span class="sw-state sw-paused">
-                      <Icon name="pause" size="sm" aria-hidden="true" />
-                      <span>{{ statusLabel('suspended') }}</span>
+                  <Tooltip v-else-if="stateHint(row)" :text="stateHint(row)" :max-lines="20">
+                    <span class="sw-state" :class="{ 'sw-paused': rowStatus(row) === 'suspended' }">
+                      <Icon :name="statusIcon(rowStatus(row))!" size="sm" aria-hidden="true" />
+                      <span>{{ statusLabel(rowStatus(row)) }}</span>
                     </span>
                   </Tooltip>
                   <span v-else class="sw-state">
@@ -247,7 +245,7 @@ function statusIcon(status: SwarmRowStatus): string | undefined {
                     <Icon v-else :name="statusIcon(rowStatus(row))!" size="sm" aria-hidden="true" />
                     <span>{{ statusLabel(rowStatus(row)) }}</span>
                   </span>
-                  <span class="sw-idx">{{ String(i + 1).padStart(2, '0') }}</span>
+                  <span class="sw-idx">{{ String(row.number).padStart(2, '0') }}</span>
                   <Icon
                     class="sw-go"
                     :class="{ 'sw-go-off': !isOperable(row), 'sw-go-open': canExpand(row) && isRowOpen(row.id) }"

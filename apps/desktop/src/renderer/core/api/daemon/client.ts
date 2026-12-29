@@ -3310,7 +3310,7 @@ export class DaemonKimiWebApi implements KimiWebApi {
       },
 
       onTaskList: (list) => {
-        handlers.onTaskList?.(list.session_id, list.agent_id, list.tasks.map(toSessionTask));
+        handlers.onTaskList?.(list.session_id, list.agent_id, list.tasks.map(toSessionTask), list.ended_members?.map(toSessionTask));
       },
 
       onTask: (sessionId, agentId, task) => {

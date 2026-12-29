@@ -823,8 +823,8 @@ export interface QuestionResponse {
   note?: string;
 }
 
-export type AppTaskStatus = 'running' | 'completed' | 'failed' | 'cancelled';
-export type AppSubagentPhase = 'queued' | 'working' | 'suspended' | 'completed' | 'failed' | 'cancelled';
+export type AppTaskStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'ended';
+export type AppSubagentPhase = 'queued' | 'working' | 'suspended' | 'completed' | 'failed' | 'cancelled' | 'ended';
 
 export interface AppTask {
   id: string;
@@ -845,6 +845,8 @@ export interface AppTask {
   thinkingEffort?: string;
   parentToolCallId?: string;
   suspendedReason?: string;
+  attempt?: number;
+  retryAt?: string;
   swarmIndex?: number;
   runInBackground?: boolean;
 }
@@ -852,7 +854,7 @@ export interface AppTask {
 export interface SessionTask {
   readonly taskId: string;
   readonly kind: 'shell' | 'subagent' | 'other';
-  readonly state: 'running' | 'completed' | 'failed' | 'timed_out' | 'killed' | 'lost';
+  readonly state: 'running' | 'completed' | 'failed' | 'timed_out' | 'killed' | 'lost' | 'ended';
   readonly phase?: 'working' | 'suspended';
   readonly detached: boolean;
   readonly description?: string;
@@ -864,6 +866,8 @@ export interface SessionTask {
   readonly endedAt?: string;
   readonly resultSummary?: string;
   readonly stateReason?: string;
+  readonly attempt?: number;
+  readonly retryAt?: string;
   readonly model?: string;
   readonly thinkingEffort?: string;
 }
@@ -1078,7 +1082,12 @@ export interface KimiEventHandlers {
   onConnectionChange(connected: boolean, hostId?: string): void;
   onConversation?(sessionId: string, agentId: string, frame: ConversationFrame): void;
   onConversationFailed?(sessionId: string, code: number, msg: string): void;
-  onTaskList?(sessionId: string, agentId: string, tasks: readonly SessionTask[]): void;
+  onTaskList?(
+    sessionId: string,
+    agentId: string,
+    tasks: readonly SessionTask[],
+    endedMembers?: readonly SessionTask[],
+  ): void;
   onTask?(sessionId: string, agentId: string, task: SessionTask): void;
   onAgentState?(sessionId: string, agentId: string, state: AppAgentState): void;
   onAgentUsage?(sessionId: string, agentId: string, usage: AppAgentUsage): void;

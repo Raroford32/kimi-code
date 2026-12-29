@@ -53,8 +53,8 @@ function createKimiConnection() {
         onConnectionChange: createOnConnectionChangeHandler(),
         onConversation: createOnConversationHandler(),
         onConversationFailed: failConversations,
-        onTaskList: (sessionId, agentId, tasks) => {
-          tasksStore().replaceRunningTasks(sessionId, agentId, tasks);
+        onTaskList: (sessionId, agentId, tasks, endedMembers) => {
+          tasksStore().replaceRunningTasks(sessionId, agentId, tasks, endedMembers);
         },
         onTask: (sessionId, agentId, task) => {
           tasksStore().upsertTask(sessionId, agentId, task);

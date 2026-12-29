@@ -75,6 +75,43 @@ describe('swarm tool row', () => {
     expect(html).not.toContain('0 / 1');
   });
 
+  it('counts every member of a finished swarm whose completion notices were lost', async () => {
+    const items = Array.from({ length: 127 }, (_, i) => `file-${i + 1}.ts`);
+    const members = items.map((_, i) => member(`m${i + 1}`, i < 5 ? 'working' : 'completed', { swarmIndex: i + 1 }));
+    const listed = items.map((item, i) => `<subagent agent_id="agent-m${i + 1}" item="${item}" outcome="completed">done</subagent>`);
+    for (const rows of [listed, listed.slice(0, 6)]) {
+      const html = await renderSwarm(
+        swarmTool({ description: 'd', items }, { status: 'ok', output: ['<agent_swarm_result><summary>completed: 127</summary>', ...rows] }),
+        members,
+      );
+      expect(html).toContain('127 / 127');
+      expect(html).not.toContain('sw-spin');
+    }
+  });
+
+  it('counts the members a call resumes along with the new ones', async () => {
+    const html = await renderSwarm(
+      swarmTool({ description: 'd', resume_agent_ids: { 'agent-1': 'Go on', 'agent-2': 'Go on' }, items: ['a', 'b', 'c'] }),
+      [member('1', 'completed', { agentId: 'agent-1', swarmIndex: 1 })],
+    );
+    expect(html).toContain('1 / 5');
+  });
+
+  it('numbers every row the way the server numbers the members', async () => {
+    const html = await renderSwarm(swarmTool({ description: 'd' }), [
+      member('c', 'working', { swarmIndex: 9 }),
+      member('d', 'working', { swarmIndex: 12 }),
+    ]);
+    expect([...html.matchAll(/class="sw-idx"[^>]*>(\d+)</g)].map((match) => match[1])).toEqual(['09', '12']);
+  });
+
+  it('says that the result of a member is unknown instead of showing it as running', async () => {
+    const html = await renderSwarm(swarmTool({ description: 'd' }), [member('a', 'ended'), member('b', 'working', { swarmIndex: 1 })]);
+    expect(html).toContain('tools.swarm.phaseEnded');
+    expect(html).toContain('aria-description="tools.swarm.endedWhileAway"');
+    expect(html.match(/sw-spin/g)).toHaveLength(1);
+  });
+
   it('identifies as the Swarm tool with its own description, not as a sub-agent', async () => {
     const html = await renderSwarm(
       swarmTool({ description: 'Survey the repo', items: [{ task: 'a' }, { task: 'b' }] }),

@@ -640,6 +640,9 @@ export default {
     phaseCompleted: '已结束',
     phaseFailed: '错误',
     phaseCancelled: '取消',
+    phaseEnded: '结果未知',
+    endedWhileAway: '该子任务在页面断开连接期间结束，整组任务结束后会显示结果。',
+    endedUnlisted: '保存的输出中没有该子任务的结果。',
     waiting: '等待子任务加入…',
   },
   chip: {

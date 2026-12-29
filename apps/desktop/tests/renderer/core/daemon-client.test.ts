@@ -1341,6 +1341,29 @@ describe('DaemonKimiWebApi.connectEvents', () => {
     ]);
   });
 
+  it('tells the running swarm members from those that ended while the page was away', () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket);
+    const onTaskList = vi.fn();
+    connection = createApi().connectEvents({ onEvent() {}, onError() {}, onConnectionChange() {}, onTaskList });
+    const member = (index: number) => ({
+      task_id: `agent-${index}`, agent_id: `agent-${index}`, kind: 'subagent', description: 'Check', detached: false,
+      created_at: '2026-01-01T00:00:00.000Z', parent_tool_call_id: 'call-1', swarm_index: index,
+    });
+    const socket = FakeWebSocket.instances.at(-1)!;
+    const list = {
+      type: 'task.list', session_id: 'session-1', agent_id: 'main',
+      tasks: [{ ...member(3), status: 'running', phase: 'suspended', state_reason: 'Rate limited', attempt: 2, retry_at: '2026-01-01T00:00:30.000Z' }],
+    };
+    socket.emit({ ...list, ended_members: [{ ...member(1), status: 'ended', outcome: 'completed' }, { ...member(2), status: 'ended', outcome: 'failed', error: 'Out of memory' }] });
+    socket.emit(list);
+
+    const [sessionId, agentId, running, ended] = onTaskList.mock.calls[0]!;
+    expect([sessionId, agentId]).toEqual(['session-1', 'main']);
+    expect(running).toMatchObject([{ taskId: 'agent-3', state: 'running', phase: 'suspended', attempt: 2, retryAt: '2026-01-01T00:00:30.000Z' }]);
+    expect(ended).toMatchObject([{ taskId: 'agent-1', state: 'completed' }, { taskId: 'agent-2', state: 'failed' }]);
+    expect(onTaskList.mock.calls[1]![3]).toBeUndefined();
+  });
+
   it('passes on how full the context is without touching the goal, the to-do list or the queue', () => {
     vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket);
     const onAgentUsage = vi.fn();

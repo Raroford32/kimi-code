@@ -2,6 +2,7 @@ import { ref } from 'vue';
 import { defineStore } from 'pinia';
 import type { SessionTask } from '../../core/api';
 import { shallowEqualRecord } from '../../core/api';
+import { endedWithoutOutcome, isSwarmMemberTask, sessionTaskKey } from '../../core/client';
 import { clientPinia } from './pinia';
 
 const NO_TASKS: readonly SessionTask[] = Object.freeze([]);
@@ -52,17 +53,30 @@ export const useTasksStore = defineStore('kimi.tasks', () => {
     else agents[agentId] = tasks;
   }
 
-  function replaceRunningTasks(sessionId: string, agentId: string, running: readonly SessionTask[]): void {
-    const listed = new Set(running.map((task) => task.taskId));
-    const ended = tasksOf(sessionId, agentId).filter(
-      (task) => task.state !== 'running' && !listed.has(task.taskId),
-    );
-    setTasks(sessionId, agentId, [...ended, ...running]);
+  function replaceRunningTasks(
+    sessionId: string,
+    agentId: string,
+    running: readonly SessionTask[],
+    endedMembers: readonly SessionTask[] = [],
+  ): void {
+    const listed = new Map([...endedMembers, ...running].map((task) => [sessionTaskKey(task), task]));
+    const known = tasksOf(sessionId, agentId).flatMap((task) => {
+      const key = sessionTaskKey(task);
+      const next = listed.get(key);
+      if (next !== undefined) {
+        listed.delete(key);
+        return [next.state === 'running' ? next : { ...next, resultSummary: next.resultSummary ?? task.resultSummary }];
+      }
+      if (task.state !== 'running') return [task];
+      return isSwarmMemberTask(task) ? [endedWithoutOutcome(task)] : [];
+    });
+    setTasks(sessionId, agentId, [...known, ...listed.values()]);
   }
 
   function upsertTask(sessionId: string, agentId: string, task: SessionTask): void {
     const tasks = tasksOf(sessionId, agentId);
-    const index = tasks.findIndex((existing) => existing.taskId === task.taskId);
+    const key = sessionTaskKey(task);
+    const index = tasks.findIndex((existing) => sessionTaskKey(existing) === key);
     if (index !== -1 && shallowEqualRecord<unknown>({ ...tasks[index]! }, { ...task })) return;
     setTasks(
       sessionId,

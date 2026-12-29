@@ -734,6 +734,8 @@ export function toSessionTask(wire: WireTaskState): SessionTask {
     endedAt: wire.ended_at,
     resultSummary: wire.result_summary,
     stateReason: wire.state_reason,
+    attempt: wire.attempt,
+    retryAt: wire.retry_at,
     model: wire.model,
     thinkingEffort: wire.thinking,
   };
