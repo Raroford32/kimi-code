@@ -90,6 +90,10 @@ export class ProcessSampler {
     return sample;
   }
 
+  running(command: string): number {
+    return descendants(this.pid).filter(({ pid }) => commandOf(pid).includes(command)).length;
+  }
+
   survivors(): readonly TrackedProcess[] {
     return [...this.seen.entries()].flatMap(([key, { pid, started }]) => {
       const stat = statOf(pid);

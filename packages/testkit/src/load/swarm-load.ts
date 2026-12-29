@@ -17,7 +17,7 @@ import { listeningProcess, processesWithEnvironment, processName, ProcessSampler
 import { SlowLink } from '#/load/slow-link';
 import { swarmAccount, type SwarmAccount } from '#/load/swarm-account';
 import { SwarmClient } from '#/load/swarm-client';
-import { loadWorkspaceFiles, planPrompt, STANDARD_MEMBER, type SwarmMemberProfile, type SwarmPlan } from '#/load/swarm-script';
+import { LOAD_COMMAND, loadWorkspaceFiles, planPrompt, STANDARD_MEMBER, type SwarmMemberProfile, type SwarmPlan } from '#/load/swarm-script';
 import { fakeModelConfig } from '#/model/provider-config';
 
 export type SwarmInterruption =
@@ -98,7 +98,7 @@ export interface InterruptionReport {
   readonly requestMs?: number;
   readonly quietAfterMs?: number;
   readonly streamsAfter10s?: number;
-  readonly processesAfter10s?: number;
+  readonly commandsAfter10s?: number;
   readonly requestsAfterwards?: number;
 }
 
@@ -422,21 +422,21 @@ class LoadRun {
     return this.server.rest.post(`/api/v1/sessions/${sessionId}/profile`, { agent_config: agentConfig });
   }
 
-  private async quiet(askedAt: number, before: LoadModelStats): Promise<Pick<InterruptionReport, 'quietAfterMs' | 'streamsAfter10s' | 'processesAfter10s' | 'requestsAfterwards'>> {
+  private async quiet(askedAt: number, before: LoadModelStats): Promise<Pick<InterruptionReport, 'quietAfterMs' | 'streamsAfter10s' | 'commandsAfter10s' | 'requestsAfterwards'>> {
     let streamsAfter10s: number | undefined;
-    let processesAfter10s: number | undefined;
+    let commandsAfter10s: number | undefined;
     for (;;) {
       const stats = await this.model.stats();
-      const children = this.sampler.sample()?.children ?? 0;
+      const commands = this.sampler.running(LOAD_COMMAND);
       const elapsed = epochNow() - askedAt;
-      const silent = stats.activeStreams === 0 && children === 0;
+      const silent = stats.activeStreams === 0 && commands === 0;
       if (streamsAfter10s === undefined && elapsed >= 10_000) {
         streamsAfter10s = stats.activeStreams;
-        processesAfter10s = children;
+        commandsAfter10s = commands;
       }
       if ((silent && streamsAfter10s !== undefined) || elapsed > QUIET_LIMIT_MS) {
         const last = Math.max(...stats.members.map((member) => member.lastEventAt));
-        return { quietAfterMs: silent ? Math.max(0, last - askedAt) : undefined, streamsAfter10s, processesAfter10s, requestsAfterwards: stats.requests - before.requests };
+        return { quietAfterMs: silent ? Math.max(0, last - askedAt) : undefined, streamsAfter10s, commandsAfter10s, requestsAfterwards: stats.requests - before.requests };
       }
       await sleep(POLL_MS);
     }

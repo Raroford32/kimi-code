@@ -93,6 +93,8 @@ const COMPILE_COMMAND = [
   '',
 ].join('\n');
 
+export const LOAD_COMMAND = 'perl tools/';
+
 export function loadWorkspaceFiles(): ReadonlyMap<string, string> {
   const source = (name: string, lines: number): string =>
     `${Array.from({ length: lines }, (_, line) => `export const ${name}_${line} = '${WORDS.slice(line % 8, (line % 8) + 8).join(' ')}';`).join('\n')}\n`;
@@ -201,7 +203,7 @@ export function answerReply(text: string): ReplyFrames {
 
 function callsAt(tag: MemberTag, step: number, profile: SwarmMemberProfile): readonly CallSpec[] {
   const name = memberItem(tag.round, tag.index);
-  const command = (script: string): readonly CallSpec[] => [{ name: 'Bash', args: { command: `perl tools/${script}`, description: `Run the checks of unit ${name}` } }];
+  const command = (script: string): readonly CallSpec[] => [{ name: 'Bash', args: { command: `${LOAD_COMMAND}${script}`, description: `Run the checks of unit ${name}` } }];
   const verbose = ({ lines, lineBytes, intervalMs }: SwarmMemberProfile['command']): readonly CallSpec[] => command(`verbose.pl ${name}-s${step} ${lines} ${lineBytes} ${intervalMs}`);
   const source = `src/unit-${(tag.index + step) % LOAD_SOURCE_FILES}.ts`;
   switch (profile.work) {
