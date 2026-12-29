@@ -38,9 +38,11 @@ class Machine {
   lookMs = 0;
   spentLookingMs = 0;
   mostAtOnce = 0;
-  /** How long this process, which is always busy, waited for a CPU. A command has a hundredth of its weight. */
+  /** How long this process waited for a CPU. A command has a hundredth of its weight. */
   waitedMs = 0;
   waitingForOthers = 0;
+  /** This process has nothing to do in every other period of this length. */
+  pauseMs = 0;
   private pids = 100;
 
   constructor(readonly cores: number, readonly totalMb: number, public otherMb: number) {}
@@ -59,7 +61,8 @@ class Machine {
   tick(): void {
     const busy = [...this.processes.values()].filter(({ work, cpuS }) => cpuS < work.cpuS);
     const load = busy.length / this.cores / 100;
-    this.waitedMs += TICK_MS * Math.max(this.waitingForOthers, load / (1 + load));
+    const pauses = this.pauseMs > 0 && Math.floor(performance.now() / this.pauseMs) % 2 === 1;
+    if (!pauses) this.waitedMs += TICK_MS * Math.max(this.waitingForOthers, load / (1 + load));
     for (const process of busy) process.cpuS += Math.min(1, this.cores / busy.length) * (TICK_MS / 1000);
     for (const process of this.processes.values()) process.bytes = process.work.mb * MB * Math.min(1, process.cpuS / (process.work.growS ?? 0.1));
     while (this.usedBytes > this.totalMb * MB && this.processes.size > 0) {
@@ -224,6 +227,13 @@ describe('commands that need more CPU time together than there is', () => {
     expect(machine.waitedMs / (seconds * 1000)).toBeLessThan(0.12);
     expect(machine.mostAtOnce).toBeLessThan(60);
     expect(seconds).toBeLessThan(400 * 1.05);
+  });
+
+  it('do not add up while this process has nothing to do for a moment', async () => {
+    const machine = new Machine(4, plenty, 2500);
+    machine.pauseMs = 1000;
+    await open(machine).swarm(400, () => [{ command: 'pnpm test', cpuS: 10, mb: 100 }]);
+    expect(machine.mostAtOnce).toBeLessThan(130);
   });
 
   it('still run side by side when something else takes the CPU', async () => {

@@ -31,6 +31,7 @@ const NOTABLE_GROWTH = 4 * MB;
 
 // Commands give way to this process, but hundreds of them together still take most of the CPU. More of them would then not get done any sooner.
 const LARGEST_SHARE_OF_TIME_WAITING_FOR_CPU = 0.1;
+const CPU_WAIT_HALF_LIFE_MS = 3_000;
 const COMMANDS_PER_CORE_IN_ANY_CASE = 2;
 const LARGEST_GROWTH_BETWEEN_LOOKS = 0.25;
 
@@ -93,7 +94,7 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
   private mostAtOnce = Number.POSITIVE_INFINITY;
   private lookedAt = 0;
   private lookTookMs = 0;
-  private cpu = { lookedAt: Number.NEGATIVE_INFINITY, waitedMs: undefined as number | undefined, crowded: false, startedSince: 0 };
+  private cpu = { lookedAt: Number.NEGATIVE_INFINITY, waitedMs: undefined as number | undefined, waitShare: 0, startedSince: 0 };
   private busy = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -129,7 +130,7 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
         },
       };
       signal.addEventListener('abort', stop, { once: true });
-      if (this.waiting.size === 0) this.log.info('commands wait for running ones', { running: this.running.size, cpuCrowded: this.cpu.crowded, availableMb: this.host.readMemory().map(({ availableBytes }) => Math.round(availableBytes / MB)) });
+      if (this.waiting.size === 0) this.log.info('commands wait for running ones', { running: this.running.size, cpuWaitPercent: Math.round(this.cpu.waitShare * 100), availableMb: this.host.readMemory().map(({ availableBytes }) => Math.round(availableBytes / MB)) });
       this.waiting.add(waiting);
       request.onWait();
       this.startWaiting();
@@ -202,18 +203,21 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
     return rooms.every((room) => room.availableBytes - neededBytes >= this.reserveOf(room));
   }
 
-  /** What a command does to the CPU shows only after it started, so between two looks only some more may start. */
+  /** What a command does to the CPU shows only after it started, so between two looks only some more may start, and fewer the closer the limit is. */
   private cpuHasRoom(): boolean {
     const now = performance.now();
     const elapsedMs = now - this.cpu.lookedAt;
     if (elapsedMs >= LOOK_INTERVAL_MS) {
       const waitedMs = this.host.readCpuWaitMs();
-      const crowded = waitedMs !== undefined && this.cpu.waitedMs !== undefined && waitedMs - this.cpu.waitedMs > elapsedMs * LARGEST_SHARE_OF_TIME_WAITING_FOR_CPU;
-      this.cpu = { lookedAt: now, waitedMs, crowded, startedSince: 0 };
+      const share = waitedMs === undefined || this.cpu.waitedMs === undefined ? 0 : (waitedMs - this.cpu.waitedMs) / elapsedMs;
+      // It counts at once and fades slowly, because this process has nothing to do now and then, and then does not wait either.
+      const waitShare = Math.max(share, this.cpu.waitShare * 0.5 ** (elapsedMs / CPU_WAIT_HALF_LIFE_MS));
+      this.cpu = { lookedAt: now, waitedMs, waitShare, startedSince: 0 };
     }
     const { cores } = this.host;
     if (this.cpu.waitedMs === undefined || this.running.size < cores * COMMANDS_PER_CORE_IN_ANY_CASE) return true;
-    return !this.cpu.crowded && this.cpu.startedSince < Math.max(cores, this.running.size * LARGEST_GROWTH_BETWEEN_LOOKS);
+    const room = 1 - this.cpu.waitShare / LARGEST_SHARE_OF_TIME_WAITING_FOR_CPU;
+    return this.cpu.startedSince < room * Math.max(cores, this.running.size * LARGEST_GROWTH_BETWEEN_LOOKS);
   }
 
   private expectedBytes(kinds: readonly string[]): number {
