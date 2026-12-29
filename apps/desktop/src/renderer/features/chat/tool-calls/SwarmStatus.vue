@@ -43,7 +43,6 @@ const texts = computed(() => swarmStatusTexts(t, locale.value, {
   font-family: var(--font-ui);
   font-size: var(--text-sm);
   line-height: var(--leading-normal);
-  font-variant-numeric: tabular-nums;
 }
 .sw-wait {
   display: flex;
