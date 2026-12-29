@@ -104,9 +104,8 @@ test('a swarm of 130 accounts for every member, to the parent agent and to a pag
     expect(new Set(rows.map((row) => row.agentId)).size, 'members with an agent id of their own').toBe(MEMBERS);
     expect(rows.some((row) => row.truncated), 'reports of this size do not all fit').toBe(true);
     const saved = await readFile(/^output_path: (.+)$/m.exec(result)![1]!, 'utf8');
-    for (const [index, row] of rows.entries()) {
-      if (index + 1 !== FAILS) expect(row.truncated ? saved : row.body, `the whole report of ${row.item}`).toContain(reportOf(index + 1));
-    }
+    const incomplete = rows.filter((row, index) => index + 1 !== FAILS && !(row.truncated ? saved : row.body).includes(reportOf(index + 1)));
+    expect(incomplete.map((row) => row.item), 'members without their whole report, in the row or in the saved result').toEqual([]);
   } finally {
     pageIsAway.open();
     pageIsBack.open();

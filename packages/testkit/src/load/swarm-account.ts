@@ -60,14 +60,14 @@ const SAVED_PATH = /^output_path: (.+?)\]?$/m;
 
 export function swarmRows(text: string): readonly SwarmResultRow[] {
   return [...text.matchAll(ROW)].map((match) => {
-    const attributes = Object.fromEntries([...match[1]!.matchAll(/([a-z_]+)="([^"]*)"/g)].map(([, name, value]) => [name, value]));
+    const attributes = new Map([...match[1]!.matchAll(/([a-z_]+)="([^"]*)"/g)].map(([, name, value]) => [name!, value!]));
     const start = match.index + match[0].length;
     const end = text.indexOf(ROW_END, start);
     return {
-      item: attributes['item'],
-      agentId: attributes['agent_id'],
-      outcome: attributes['outcome'],
-      truncated: attributes['truncated'] === 'true',
+      item: attributes.get('item'),
+      agentId: attributes.get('agent_id'),
+      outcome: attributes.get('outcome'),
+      truncated: attributes.get('truncated') === 'true',
       body: text.slice(start, end < 0 ? undefined : end),
     };
   });
