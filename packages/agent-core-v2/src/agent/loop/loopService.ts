@@ -627,12 +627,12 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
   }
 
   setModel(alias: string): Promise<ProfileSetModelResult> {
-    this.runGate.begin();
+    this.runGate.begin(this.scopeContext.agentId);
     return this.profileAdapter.setModel(alias);
   }
 
   setThinking(level: string): void {
-    this.runGate.begin();
+    this.runGate.begin(this.scopeContext.agentId);
     this.profileAdapter.setThinking(level);
   }
 
@@ -692,7 +692,7 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
 
   private async startLoop(): Promise<void> {
     if (this.released || this.disposing) return;
-    const lease = this.runGate.tryAcquire();
+    const lease = this.runGate.tryAcquire(this.scopeContext.agentId);
     this.beforeStartClosed = true;
     const tasks = [...this.beforeStartTasks.values()];
     this.beforeStartTasks.clear();
@@ -840,7 +840,7 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
     const historyRevision = loop.historyRevision + 1;
     const baselineTools = loop.state.profile.tools ?? [];
     await this.taskReconciliation;
-    const lease = this.runGate.acquire();
+    const lease = this.runGate.acquire(this.scopeContext.agentId);
     try {
       await loop.reset(async () => {
         const snapshot = this.journal.snapshot();
@@ -1022,7 +1022,7 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
     if (this.dispatcher.restorePhase === 'ready') {
       void this.ready().catch(() => this.close().catch(() => undefined));
     }
-    this.runGate.begin();
+    this.runGate.begin(this.scopeContext.agentId);
     return this.prompts.admit(input, queued);
   }
 
@@ -1367,7 +1367,7 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
     ) {
       throw new Error2(ErrorCodes.SESSION_BUSY, 'Agent loop is currently busy');
     }
-    this.runGate.begin();
+    this.runGate.begin(this.scopeContext.agentId);
     const loop = this.loop;
     if (!this.released) return;
     if (reminders.length > 0) loop.remind(...reminders);
