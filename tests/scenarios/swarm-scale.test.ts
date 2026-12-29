@@ -114,7 +114,7 @@ test('a swarm of 130 accounts for every member, to the parent agent and to a pag
   }
 });
 
-test('archiving a session in the middle of a swarm of 130 stops every member and the command it runs', { timeout: 4 * TIMEOUTS.server }, async ({ testHome, model }) => {
+test('cancelling the goal that started a swarm of 130 stops every member and the command it runs', { timeout: 4 * TIMEOUTS.server }, async ({ testHome, model }) => {
   await model.listen();
   await writeKimiConfig(testHome.dataDir, mergeKimiConfig(fakeModelConfig(model), { defaultPermissionMode: 'yolo' }));
   model.script(SWARM);
@@ -122,20 +122,23 @@ test('archiving a session in the middle of a swarm of 130 stops every member and
   const server = await KapProcess.start({ home: testHome });
   try {
     const { id: sessionId } = await server.createSession({ agentConfig: { swarm_mode: true } });
-    await server.prompt(sessionId, 'Check every module.');
+    const profile = `/api/v1/sessions/${sessionId}/profile`;
+    await server.rest.post(profile, { agent_config: { goal_objective: 'Check every module.' } });
+    await server.prompt(sessionId, 'Work on the goal.');
     const commands = async () => (await childProcessTree(server.pid)).filter((entry) => entry.command.includes(LONG_COMMAND));
     await until('every member to run its command', async () => new Set((await commands()).map((entry) => entry.group)).size === MEMBERS, { timeoutMs: 2 * TIMEOUTS.server, intervalMs: 250 });
     const started = await commands();
 
-    await server.rest.post(`/api/v1/sessions/${sessionId}:archive`, {});
+    await server.rest.post(profile, { agent_config: { goal_control: 'cancel' } });
 
     const survivors = async () => {
       const table = await listProcesses();
       return started.filter((command) => table.some((entry) => entry.pid === command.pid && entry.started === command.started)).map(describeProcess);
     };
-    await expect.poll(survivors, { timeout: TIMEOUTS.server, interval: 250, message: 'commands left after the session was archived' }).toEqual([]);
-    expect(processTree(server.pid, await listProcesses()).filter((entry) => entry.command.includes(LONG_COMMAND)), 'commands started after the archive').toEqual([]);
-    expect(model.requests('subagent'), 'requests after the archive').toHaveLength(MEMBERS);
+    await expect.poll(survivors, { timeout: TIMEOUTS.server, interval: 250, message: 'commands left after the goal was cancelled' }).toEqual([]);
+    await server.waitIdle(sessionId);
+    expect(processTree(server.pid, await listProcesses()).filter((entry) => entry.command.includes(LONG_COMMAND)), 'commands started after the goal was cancelled').toEqual([]);
+    expect(model.requests('subagent'), 'requests after the goal was cancelled').toHaveLength(MEMBERS);
   } finally {
     await server.close();
   }

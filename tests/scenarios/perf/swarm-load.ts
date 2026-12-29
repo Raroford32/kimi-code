@@ -20,7 +20,7 @@ const LOADS: Readonly<Record<string, SwarmLoad>> = {
   '1000': { members: 1_000 },
   rounds: { members: 127, rounds: 4 },
   resume: { members: 48, resumes: 2 },
-  'parent-failure': { members: 40, interruption: { type: 'archive', afterReports: 0.3 } },
+  'parent-failure': { members: 40, interruption: { type: 'cancel-goal', afterReports: 0.3 } },
   cancel: { members: 40, interruption: { type: 'cancel', afterReports: 0.3 } },
   'rate-limit': { members: 40, interruption: { type: 'rate-limit', afterLaunches: 0.5, forMs: 3 * MINUTE }, limitMs: 20 * MINUTE },
   reconnect: { members: 40, interruption: { type: 'reconnect', afterReports: 0.3, awayMs: 15_000 } },

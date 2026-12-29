@@ -21,7 +21,7 @@ import { loadWorkspaceFiles, planPrompt, STANDARD_MEMBER, type SwarmMemberProfil
 import { fakeModelConfig } from '#/model/provider-config';
 
 export type SwarmInterruption =
-  | { readonly type: 'cancel' | 'archive'; readonly afterReports: number }
+  | { readonly type: 'cancel' | 'cancel-goal'; readonly afterReports: number }
   | { readonly type: 'reconnect'; readonly afterReports: number; readonly awayMs: number }
   | { readonly type: 'rate-limit'; readonly afterLaunches: number; readonly forMs: number };
 
@@ -224,6 +224,7 @@ class LoadRun {
     this.inspector = inspector;
     const heapLimitMiB = await inspector.heapLimitMiB();
     const session = await this.server.createSession({ agentConfig: { swarm_mode: true } });
+    if (load.interruption?.type === 'cancel-goal') await this.setGoal(session.id, { goal_objective: 'Finish the swarm.' });
     const page = new SwarmClient({ url: this.server.wsUrl, token: this.server.token, sessionId: session.id, reconnectMs: 1_000 });
     const link = await SlowLink.open(this.server.wsUrl, this.options.slowBytesPerSecond ?? 32 * 1024);
     const slow = new SwarmClient({ url: link.url, token: this.server.token, sessionId: session.id, reconnectMs: 1_000 });
@@ -398,11 +399,11 @@ class LoadRun {
         setTimeout(() => void page.connect().catch(() => undefined), interruption.awayMs);
         return false;
       case 'cancel':
-      case 'archive': {
+      case 'cancel-goal': {
         if (reported < interruption.afterReports * plan.members) return false;
         const askedAt = epochNow();
         if (interruption.type === 'cancel') await this.server.cancel(sessionId);
-        else await this.server.rest.post(`/api/v1/sessions/${sessionId}:archive`, {});
+        else await this.setGoal(sessionId, { goal_control: 'cancel' });
         this.interruption = { type: interruption.type, atMs, requestMs: epochNow() - askedAt, ...(await this.quiet(askedAt, stats)) };
         return true;
       }
@@ -411,6 +412,10 @@ class LoadRun {
         throw new Error(`Unknown interruption ${JSON.stringify(unknown)}`);
       }
     }
+  }
+
+  private setGoal(sessionId: string, agentConfig: Readonly<Record<string, string>>): Promise<unknown> {
+    return this.server.rest.post(`/api/v1/sessions/${sessionId}/profile`, { agent_config: agentConfig });
   }
 
   private async quiet(askedAt: number, before: LoadModelStats): Promise<Pick<InterruptionReport, 'quietAfterMs' | 'streamsAfter10s' | 'processesAfter10s' | 'requestsAfterwards'>> {
