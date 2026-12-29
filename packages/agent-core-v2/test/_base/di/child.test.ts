@@ -549,6 +549,27 @@ describe('child scope detach on dispose', () => {
     parent.dispose();
   });
 
+  it('a reference kept to a closed child does not keep the services of that child alive', async () => {
+    interface IHeavySvc {
+      tag: string;
+    }
+    const IHeavySvc = createDecorator<IHeavySvc>('stale-reference-svc');
+    class HeavySvc implements IHeavySvc {
+      tag = 'heavy';
+    }
+    const parent = new InstantiationService();
+    const child = parent.createChild(new ServiceCollection()) as InstantiationService;
+    child.provide(IHeavySvc, new SyncDescriptor(HeavySvc));
+    const service = child.invokeFunction((a) => a.get(IHeavySvc));
+    expect(collectReachable(child).has(service)).toBe(true);
+
+    await child.disposeAsync();
+
+    expect(collectReachable(child).has(service)).toBe(false);
+    expect(() => child.invokeFunction((a) => a.get(IHeavySvc))).toThrow(/disposed/);
+    parent.dispose();
+  });
+
   it('detaches a child that is disposed while a parent cascade touching it is in flight', async () => {
     interface IParentSvc {
       tag: string;

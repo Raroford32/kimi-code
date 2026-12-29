@@ -414,6 +414,7 @@ export class CascadeEngine {
     this._tree.dropScope(this._scope);
     this._units.clear();
     this._pendingIndex.clear();
+    this._history.length = 0;
     const remaining: QueuedRequest[] = [];
     for (const request of this._tree.queue) {
       if (request.engine === this) {
