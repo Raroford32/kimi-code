@@ -1,8 +1,7 @@
-import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
-import { dirname, join, posix } from 'node:path';
+import { appendFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 import { formatEntry } from '@moonshot-ai/agent-core-v2/_base/log/formatter';
-import { cgroupDirectories, readOptionalFile } from '@moonshot-ai/agent-core-v2/os/backends/node-local/cgroup';
 
 import { getDataDir } from '#/utils/paths';
 
@@ -24,11 +23,8 @@ export interface HeapReport {
 }
 
 export function takeHeapReport(path: string): HeapReport | undefined {
-  const text = readOptionalFile(path);
-  rmSync(path, { force: true });
-  if (text === undefined) return undefined;
   try {
-    const { header, javascriptHeap } = JSON.parse(text) as {
+    const { header, javascriptHeap } = JSON.parse(readFileSync(path, 'utf8')) as {
       readonly header: { readonly trigger: string };
       readonly javascriptHeap: { readonly usedMemory: number; readonly memoryLimit: number };
     };
@@ -39,19 +35,18 @@ export function takeHeapReport(path: string): HeapReport | undefined {
     };
   } catch {
     return undefined;
+  } finally {
+    rmSync(path, { force: true });
   }
 }
 
-export function readOutOfMemoryKills(): number {
-  const [own] = cgroupDirectories();
-  const events = own === undefined ? undefined : readOptionalFile(posix.join(own, 'memory.events'));
-  const kills = /^oom_kill (\d+)$/m.exec(events ?? readOptionalFile('/proc/vmstat') ?? '')?.[1];
-  return Number(kills ?? 0);
-}
-
 export function readResidentMb(pid: number): number | undefined {
-  const kib = /^VmRSS:\s+(\d+) kB$/m.exec(readOptionalFile(`/proc/${pid}/status`) ?? '')?.[1];
-  return kib === undefined ? undefined : Math.round(Number(kib) / 1024);
+  try {
+    const kib = /^VmRSS:\s+(\d+) kB$/m.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1];
+    return kib === undefined ? undefined : Math.round(Number(kib) / 1024);
+  } catch {
+    return undefined;
+  }
 }
 
 export function describeServerStop(stop: ServerStop, memoryBytes: number): string[] {

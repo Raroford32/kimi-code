@@ -4,6 +4,8 @@ import { constants } from 'node:os';
 import { join } from 'node:path';
 import { isSea } from 'node:sea';
 
+import { readOutOfMemoryKills } from '@moonshot-ai/agent-core-v2/_base/utils/processMemory';
+
 import { KIMI_CODE_SUPERVISED_SERVER_ENV } from '#/constant/names';
 import { getDataDir } from '#/utils/paths';
 
@@ -11,7 +13,6 @@ import { SERVER_MAX_HEAP_ENV, serverMemoryBytes, withServerHeapLimit } from './h
 import {
   describeServerStop,
   logServerStop,
-  readOutOfMemoryKills,
   readResidentMb,
   serverLogPath,
   takeHeapReport,

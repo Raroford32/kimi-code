@@ -1,6 +1,6 @@
 import { totalmem } from 'node:os';
 
-import { cgroupMemoryLimit } from '@moonshot-ai/agent-core-v2/os/backends/node-local/cgroup';
+import { cgroupMemory } from '@moonshot-ai/agent-core-v2/_base/utils/processMemory';
 
 export const SERVER_MAX_HEAP_ENV = 'KIMI_CODE_SERVER_MAX_HEAP_MB';
 
@@ -17,7 +17,7 @@ export interface NodeFlags {
 }
 
 export function serverMemoryBytes(): number {
-  return Math.min(totalmem(), process.constrainedMemory() || Number.POSITIVE_INFINITY, cgroupMemoryLimit());
+  return Math.min(totalmem(), ...cgroupMemory().map((room) => room.totalBytes));
 }
 
 export function withServerHeapLimit(flags: NodeFlags, setting: string | undefined, memoryBytes: number): NodeFlags {

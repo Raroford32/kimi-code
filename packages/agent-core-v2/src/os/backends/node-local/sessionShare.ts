@@ -1,16 +1,18 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { posix } from 'node:path';
 
-import { cgroupDirectories, readOptionalFile } from './cgroup';
+import { cgroupDirectories } from '#/_base/utils/processMemory';
 
 const RETRY_INTERVAL_MS = 20;
 
+type ReadFile = NonNullable<Parameters<typeof cgroupDirectories>[0]>;
+
 /** Outside of any cpu cgroup, Linux divides CPU time between sessions first, and `nice` only counts inside a session. */
-export function sessionsShareCpuTime(): boolean {
-  if (readOptionalFile('/proc/sys/kernel/sched_autogroup_enabled')?.trim() !== '1') return false;
-  const legacyGroup = /^\d+:(?:[^:]*,)?cpu(?:,[^:]*)?:(.+)$/m.exec(readOptionalFile('/proc/self/cgroup') ?? '')?.[1];
+export function sessionsShareCpuTime(read: ReadFile = readText): boolean {
+  if (read('/proc/sys/kernel/sched_autogroup_enabled')?.trim() !== '1') return false;
+  const legacyGroup = /^\d+:(?:[^:]*,)?cpu(?:,[^:]*)?:(.+)$/m.exec(read('/proc/self/cgroup') ?? '')?.[1];
   if (legacyGroup !== undefined) return legacyGroup === '/';
-  return cgroupDirectories().every((directory) => readOptionalFile(posix.join(directory, 'cpu.weight')) === undefined);
+  return cgroupDirectories(read).every((directory) => read(posix.join(directory, 'cpu.weight')) === undefined);
 }
 
 /**
@@ -42,5 +44,13 @@ export class SessionShares {
       if ((error as NodeJS.ErrnoException).code === 'EAGAIN') return;
     }
     this.forget(leader);
+  }
+}
+
+function readText(path: string): string | undefined {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return undefined;
   }
 }
