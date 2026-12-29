@@ -140,6 +140,8 @@ curl -sf "${ORIGIN}/api/v1/sessions/${SID}/agents/main/turns?page_size=5" \
 
 `notice` frames are live warning or error events from an agent. They are not part of the turns and are not replayed on reconnect. On subscribe, the initial `turns` or `turns.failed` frame precedes turn, item, and notice frames.
 
+A client that reads more slowly than the server sends can fall behind. The server then leaves out the changes of a conversation that are still unsent and later sends another `turns` frame on the same subscription: replace the turns from the first one in that frame onward, then apply the frames that follow as usual. Of `agent`, `context`, `goal`, `todo`, `queue` and running `task` frames it may send only the latest, and the `offset` of a `task.output` frame may jump ahead. `notice`, `interaction` and `response` frames and the end of a task or agent always arrive, in order. When more than 64 MiB of them are unread, the server closes the connection with code `1013`; reconnect and subscribe again.
+
 `model.not_configured` reports that the main session's saved model alias is no longer configured; `title` contains the removed alias. History and read endpoints remain read-only, and the server does not rebind or clear the model. First-party UI may use this event to let the user choose another model through the existing model picker.
 
 ### Agent state
