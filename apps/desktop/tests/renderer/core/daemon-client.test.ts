@@ -1360,7 +1360,7 @@ describe('DaemonKimiWebApi.connectEvents', () => {
     const [sessionId, agentId, running, ended] = onTaskList.mock.calls[0]!;
     expect([sessionId, agentId]).toEqual(['session-1', 'main']);
     expect(running).toMatchObject([{ taskId: 'agent-3', state: 'running', phase: 'suspended', attempt: 2, retryAt: '2026-01-01T00:00:30.000Z' }]);
-    expect(ended).toMatchObject([{ taskId: 'agent-1', state: 'completed' }, { taskId: 'agent-2', state: 'failed' }]);
+    expect(ended).toMatchObject([{ taskId: 'agent-1', state: 'completed' }, { taskId: 'agent-2', state: 'failed', error: 'Out of memory' }]);
     expect(onTaskList.mock.calls[1]![3]).toBeUndefined();
   });
 

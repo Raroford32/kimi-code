@@ -865,6 +865,7 @@ export interface SessionTask {
   readonly startedAt?: string;
   readonly endedAt?: string;
   readonly resultSummary?: string;
+  readonly error?: string;
   readonly stateReason?: string;
   readonly attempt?: number;
   readonly retryAt?: string;

@@ -88,6 +88,14 @@ describe('sessionTasksToAppTasks', () => {
     ]);
   });
 
+  it('gives the reason a subagent failed, but does not mix how a command ended into its output', () => {
+    const rows = sessionTasksToAppTasks([
+      task('agent-1', 'subagent', 'failed', { error: 'Context window exceeded' }),
+      task('shell-1', 'shell', 'failed', { error: 'exit code 1' }),
+    ], 's1');
+    expect(rows.map((row) => row.text)).toEqual(['Context window exceeded', undefined]);
+  });
+
   it('does not call a subagent failed when only its end is known', () => {
     const [row] = sessionTasksToAppTasks([task('agent-1', 'subagent', 'ended', { agentId: 'a1' })], 's1');
     expect(row).toMatchObject({ status: 'ended', subagentPhase: 'ended' });
