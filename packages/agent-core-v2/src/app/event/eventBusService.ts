@@ -5,7 +5,8 @@ import type { AgentContext } from '#/agent/agentContext/agentContext';
 import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 
 import type { AgentDomainTrait, Event2, Event2Class } from './event2';
-import { IEventBus, ISessionEventBus } from './eventBus';
+import { IEventBus, ISessionEventBus, type EventFilter } from './eventBus';
+import { TypeChannel } from './typeChannel';
 
 class AgentChannel {
   readonly all: Emitter<Event2<any>>;
@@ -23,7 +24,7 @@ export class EventBusService extends Service implements ISessionEventBus {
   declare readonly _serviceBrand: undefined;
 
   private readonly allEmitter = this._register(new Emitter<Event2<any>>('*'));
-  private readonly perType = new Map<string, Emitter<Event2<any>>>();
+  private readonly perType = new Map<string, TypeChannel>();
   private readonly perAgent = new Map<string, AgentChannel>();
   private readonly agents = new Map<string, AgentContext>();
   private readonly sources = new WeakMap<Event2<any>, AgentContext>();
@@ -73,7 +74,8 @@ export class EventBusService extends Service implements ISessionEventBus {
         ? undefined
         : this.perAgent.get(agent.agentId);
     channel?.all.fire(event);
-    this.perType.get(event.type)?.fire(event);
+    const source = cls.agentDomain ? agent : this.sources.get(event);
+    this.perType.get(event.type)?.fire(event, source?.agentId);
   }
 
   sourceOf(event: Event2<any>): AgentContext | undefined {
@@ -117,9 +119,13 @@ export class EventBusService extends Service implements ISessionEventBus {
       }
       return this.sourceOf(event) === agent;
     };
-    return this.subscribe(typeOrHandler, (event) => {
-      if (matches(event)) handler!(event);
-    });
+    return this.subscribe(
+      typeOrHandler,
+      (event) => {
+        if (matches(event)) handler!(event);
+      },
+      { agentId: agent.agentId },
+    );
   }
 
   private channelFor(agentId: string): AgentChannel {
@@ -152,14 +158,18 @@ export class EventBusService extends Service implements ISessionEventBus {
       );
     }
     const type = typeof typeOrClass === 'string' ? typeOrClass : typeOrClass.type;
-    return this.subscribe(type, (event) => {
-      if (
-        this.agents.get(agent.agentId) === agent &&
-        (event as Event2<any> & AgentDomainTrait).agentId === agent.agentId
-      ) {
-        handler(event);
-      }
-    });
+    return this.subscribe(
+      type,
+      (event) => {
+        if (
+          this.agents.get(agent.agentId) === agent &&
+          (event as Event2<any> & AgentDomainTrait).agentId === agent.agentId
+        ) {
+          handler(event);
+        }
+      },
+      { agentId: agent.agentId },
+    );
   }
 
   listenerCounts(): {
@@ -168,8 +178,8 @@ export class EventBusService extends Service implements ISessionEventBus {
     perAgent: Record<string, number>;
   } {
     const perType: Record<string, number> = {};
-    for (const [type, emitter] of this.perType) {
-      perType[type] = emitter.listenerCount;
+    for (const [type, channel] of this.perType) {
+      perType[type] = channel.listenerCount;
     }
     const perAgent: Record<string, number> = {};
     for (const [agentId, channel] of this.perAgent) {
@@ -182,22 +192,24 @@ export class EventBusService extends Service implements ISessionEventBus {
   subscribe<P, E extends Event2<P>>(
     cls: Event2Class<P, E>,
     handler: (event: E) => void,
+    filter?: EventFilter,
   ): IDisposable;
-  subscribe(type: string, handler: (event: Event2<any>) => void): IDisposable;
+  subscribe(type: string, handler: (event: Event2<any>) => void, filter?: EventFilter): IDisposable;
   subscribe(
     typeOrHandler: string | Event2Class<any, any> | ((event: Event2<any>) => void),
     handler?: (event: Event2<any>) => void,
+    filter?: EventFilter,
   ): IDisposable {
     if (typeof typeOrHandler === 'function' && !('type' in typeOrHandler)) {
       return this.allEmitter.event(typeOrHandler as (event: Event2<any>) => void);
     }
     const type = typeof typeOrHandler === 'string' ? typeOrHandler : typeOrHandler.type;
-    let emitter = this.perType.get(type);
-    if (emitter === undefined) {
-      emitter = this._register(new Emitter<Event2<any>>(type));
-      this.perType.set(type, emitter);
+    let channel = this.perType.get(type);
+    if (channel === undefined) {
+      channel = this._register(new TypeChannel(type));
+      this.perType.set(type, channel);
     }
-    return emitter.event(handler!);
+    return channel.subscribe(handler!, filter);
   }
 }
 
@@ -249,11 +261,13 @@ export class AgentEventBusView extends Service implements IEventBus {
   subscribe<P, E extends Event2<P>>(
     cls: Event2Class<P, E>,
     handler: (event: E) => void,
+    filter?: EventFilter,
   ): IDisposable;
-  subscribe(type: string, handler: (event: Event2<any>) => void): IDisposable;
+  subscribe(type: string, handler: (event: Event2<any>) => void, filter?: EventFilter): IDisposable;
   subscribe(
     typeOrHandler: string | Event2Class<any, any> | ((event: Event2<any>) => void),
     handler?: (event: Event2<any>) => void,
+    filter?: EventFilter,
   ): IDisposable {
     if ((this.bus as unknown) === undefined) return { dispose: () => {} };
     const matches = (event: Event2<any>): boolean => {
@@ -270,8 +284,12 @@ export class AgentEventBusView extends Service implements IEventBus {
       return this.bus.subscribeAgent(this.agent, typeOrHandler as (event: Event2<any>) => void);
     }
     const type = typeof typeOrHandler === 'string' ? typeOrHandler : typeOrHandler.type;
-    return this.bus.subscribe(type, (event) => {
-      if (matches(event)) handler!(event);
-    });
+    return this.bus.subscribe(
+      type,
+      (event) => {
+        if (matches(event)) handler!(event);
+      },
+      { agentId: this.agent.agentId, subtypes: filter?.subtypes },
+    );
   }
 }
