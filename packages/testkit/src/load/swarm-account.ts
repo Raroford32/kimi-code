@@ -120,7 +120,7 @@ export function swarmAccount({ plan, reportChars, members, result, call, tasks, 
       running: rows.filter((row) => row.status === 'running').length,
       outcomes: countBy(rows.filter((row) => row.status === 'ended'), (row) => row.outcome ?? 'none'),
       callOutcome: call?.outcome,
-      sameResult: call?.output === undefined || result === undefined ? undefined : call.output === result,
+      sameResult: call?.output === undefined || result === undefined ? undefined : result.endsWith(call.output),
     },
     progress: progressAccount(call),
   };

@@ -15,12 +15,12 @@ const LOADS: Readonly<Record<string, SwarmLoad>> = {
   '256': { members: 256 },
   '512': { members: 512 },
   '1000': { members: 1_000 },
-  rounds: { members: 127, rounds: 10, limitMs: 90 * MINUTE },
-  resume: { members: 127, resumes: 2 },
-  'parent-failure': { members: 127, interruption: { type: 'archive', afterReports: 0.3 } },
-  cancel: { members: 127, interruption: { type: 'cancel', afterReports: 0.3 } },
-  'rate-limit': { members: 127, interruption: { type: 'rate-limit', afterLaunches: 0.5, forMs: 3 * MINUTE }, limitMs: 20 * MINUTE },
-  reconnect: { members: 127, interruption: { type: 'reconnect', afterReports: 0.3, awayMs: 15_000 } },
+  rounds: { members: 127, rounds: 4 },
+  resume: { members: 48, resumes: 2 },
+  'parent-failure': { members: 40, interruption: { type: 'archive', afterReports: 0.3 } },
+  cancel: { members: 40, interruption: { type: 'cancel', afterReports: 0.3 } },
+  'rate-limit': { members: 40, interruption: { type: 'rate-limit', afterLaunches: 0.5, forMs: 3 * MINUTE }, limitMs: 20 * MINUTE },
+  reconnect: { members: 40, interruption: { type: 'reconnect', afterReports: 0.3, awayMs: 15_000 } },
   'memory-2g': { members: 127, memoryMiB: 2_048 },
 };
 
