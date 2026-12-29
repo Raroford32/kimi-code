@@ -95,7 +95,7 @@ const CGROUP_LAYOUTS: readonly CgroupLayout[] = [
     root: '/sys/fs/cgroup',
     limits: ['memory.max', 'memory.high'],
     usage: 'memory.current',
-    cache: ['active_file', 'inactive_file'],
+    cache: ['active_file', 'inactive_file', 'slab_reclaimable'],
   },
   {
     membership: /^\d+:(?:[^:]*,)?memory(?:,[^:]*)?:(\/.*)$/m,
@@ -108,7 +108,8 @@ const CGROUP_LAYOUTS: readonly CgroupLayout[] = [
 
 /**
  * The room left under every memory limit that applies to this process. `process.availableMemory()` looks only at the
- * process's own cgroup and counts the page cache as used, so it reports hardly any room after a lot of file access.
+ * process's own cgroup and counts cached files and directories as used, so it reports hardly any room after a lot of
+ * file access.
  */
 export function cgroupMemory(read: (path: string) => string | undefined): MemoryRoom[] {
   const membership = read('/proc/self/cgroup') ?? '';

@@ -181,14 +181,14 @@ describe('the memory left under cgroup limits', () => {
   const files = (contents: Record<string, string>) => (path: string) => contents[path];
   const own = '/sys/fs/cgroup/system.slice/kimi.service';
 
-  it('counts the page cache as free, because the kernel gives it back when a process needs it', () => {
+  it('counts cached files and directories as free, because the kernel gives them back when a process needs memory', () => {
     expect(cgroupMemory(files({
       '/proc/self/cgroup': '0::/system.slice/kimi.service\n',
       [`${own}/memory.max`]: '8589934592\n',
       [`${own}/memory.high`]: 'max\n',
       [`${own}/memory.current`]: '8000000000\n',
-      [`${own}/memory.stat`]: 'anon 900000000\nfile 7000000000\nactive_file 3000000000\ninactive_file 4000000000\n',
-    }))).toEqual([{ availableBytes: 8589934592 - 8000000000 + 7000000000, totalBytes: 8589934592 }]);
+      [`${own}/memory.stat`]: 'anon 900000000\nfile 6000000000\nactive_file 2500000000\ninactive_file 3500000000\nslab_reclaimable 1000000000\nslab_unreclaimable 50000000\n',
+    }))).toEqual([{ availableBytes: 8589934592 - 8000000000 + 6000000000 + 1000000000, totalBytes: 8589934592 }]);
   });
 
   it('includes limits of the groups above, and the point where the kernel slows a group down', () => {
