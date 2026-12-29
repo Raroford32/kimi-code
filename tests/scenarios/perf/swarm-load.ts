@@ -5,9 +5,10 @@ import { parseArgs } from 'node:util';
 import { gzipSync } from 'node:zlib';
 
 import { kimiCliCommand, repoPath } from '@moonshot-ai/testkit/fixtures';
-import { runSwarmLoad, topFunctions, type SwarmLoad, type SwarmLoadResult } from '@moonshot-ai/testkit/load';
+import { runSwarmLoad, STANDARD_MEMBER, topFunctions, type SwarmLoad, type SwarmLoadResult } from '@moonshot-ai/testkit/load';
 
 const MINUTE = 60_000;
+const EVERY_MEMBER_LOGS = { ...STANDARD_MEMBER.log, every: 1 };
 
 const LOADS: Readonly<Record<string, SwarmLoad>> = {
   '32': { members: 32 },
@@ -22,6 +23,8 @@ const LOADS: Readonly<Record<string, SwarmLoad>> = {
   'rate-limit': { members: 40, interruption: { type: 'rate-limit', afterLaunches: 0.5, forMs: 3 * MINUTE }, limitMs: 20 * MINUTE },
   reconnect: { members: 40, interruption: { type: 'reconnect', afterReports: 0.3, awayMs: 15_000 } },
   'memory-2g': { members: 127, memoryMiB: 2_048 },
+  logs: { members: 127, member: { log: EVERY_MEMBER_LOGS } },
+  'logs-2g': { members: 127, member: { log: EVERY_MEMBER_LOGS }, memoryMiB: 2_048 },
 };
 
 const { values, positionals } = parseArgs({

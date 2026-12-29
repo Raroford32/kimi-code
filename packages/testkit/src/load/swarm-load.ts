@@ -30,6 +30,7 @@ export interface SwarmLoad {
   readonly rounds?: number;
   readonly resumes?: number;
   readonly memoryMiB?: number;
+  readonly member?: Partial<SwarmMemberProfile>;
   readonly interruption?: SwarmInterruption;
   readonly limitMs?: number;
 }
@@ -39,7 +40,6 @@ export interface SwarmLoadOptions {
   readonly load: SwarmLoad;
   readonly command?: NodeCommand;
   readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly member?: SwarmMemberProfile;
   readonly watchedMembers?: number;
   readonly slowBytesPerSecond?: number;
   readonly cpuProfile?: boolean;
@@ -137,7 +137,7 @@ const MIB = 1024 * 1024;
 
 export async function runSwarmLoad(options: SwarmLoadOptions): Promise<SwarmLoadRun> {
   const home = await createTestHome('swarm-load');
-  const profile = options.member ?? STANDARD_MEMBER;
+  const profile: SwarmMemberProfile = { ...STANDARD_MEMBER, ...options.load.member };
   const command = options.command ?? kimiCliCommand();
   const model = await LoadModel.start({ member: profile });
   const cgroup = options.load.memoryMiB === undefined ? undefined : memoryCgroup(`testkit-swarm-${process.pid}`, options.load.memoryMiB);

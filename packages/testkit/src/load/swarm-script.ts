@@ -149,7 +149,7 @@ export function reportOf(tag: MemberTag, characters: number): string {
 }
 
 export function printsLog(tag: MemberTag, profile: SwarmMemberProfile): boolean {
-  return profile.log.every > 0 && tag.index % profile.log.every === 1;
+  return profile.log.every > 0 && (tag.index - 1) % profile.log.every === 0;
 }
 
 export function memberReply(tag: MemberTag, step: number, profile: SwarmMemberProfile): ReplyFrames {
