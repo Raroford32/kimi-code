@@ -2,7 +2,11 @@
 import { useI18n } from 'vue-i18n';
 import type { TaskItem } from '../../../core/client/types';
 import { Icon, IconButton, Spinner, StatusDot, Tooltip } from '../../../ui';
+import VirtualList from '../VirtualList.vue';
 import { useTaskList, type TaskListEmits, type TaskListProps } from './useTaskList';
+
+const ROW_HEIGHT = 29;
+const ROW_GAP = 2;
 
 const props = defineProps<TaskListProps>();
 
@@ -29,7 +33,7 @@ function taskEffort(task: TaskItem): string | undefined {
 }
 
 const { t, locale } = useI18n();
-const { panelApi, modelDisplay, subagentEffort, isCancelling, stateLabel, durationLabel } = useTaskList(props, t, locale);
+const { panelApi, modelDisplay, subagentEffort, taskKey, isCancelling, stateLabel, durationLabel } = useTaskList(props, t, locale);
 const emit = defineEmits<TaskListEmits>();
 </script>
 
@@ -38,48 +42,60 @@ const emit = defineEmits<TaskListEmits>();
     <div class="tp-list">
       <div v-if="tasks.length === 0" class="tp-empty">{{ t('tasks.emptyTasks') }}</div>
 
-      <template v-else>
-        <Tooltip v-for="task in tasks" :key="task.id" :text="task.name">
-        <div
-          class="tp-row"
-          :class="{ fail: task.state === 'fail', expandable: isClickable(task) }"
-        >
-          <div class="tp-main">
-            <button
-              v-if="isClickable(task)"
-              type="button"
-              class="tp-open"
-              :aria-label="task.name"
-              @click="handleClick(task)"
-            />
-            <span class="tp-glyph" role="img" :aria-label="stateLabel(task.state)">
-              <StatusDot v-if="task.state === 'run'" status="running" />
-              <Icon v-else-if="task.state === 'done'" class="tp-done" name="circle-check" size="sm" />
-              <Icon v-else-if="task.state === 'cancelled'" class="tp-cancelled" name="stop" size="sm" />
-              <Icon v-else class="tp-fail" name="close" size="sm" />
-            </span>
-            <span class="tp-name">{{ task.name }}</span>
-            <span v-if="task.meta" class="tp-meta">{{ task.meta }}</span>
-            <span v-if="taskModel(task)" class="tp-model">{{ taskModel(task) }}</span>
-            <span v-if="taskEffort(task)" class="tp-model">{{ taskEffort(task) }}</span>
-            <span v-if="durationLabel(task)" class="tp-time">{{ durationLabel(task) }}</span>
-            <Tooltip v-if="task.state === 'run'" :text="t('tasks.stop')">
-              <IconButton
-                class="tp-stop"
-                size="sm"
-                :label="t('tasks.stop')"
-                :disabled="isCancelling(task)"
-                @click.stop="emit('cancel', task.id)"
-              >
-                <Spinner v-if="isCancelling(task)" size="sm" />
-                <Icon v-else name="stop" size="sm" />
-              </IconButton>
-            </Tooltip>
-            <Icon v-if="isClickable(task)" class="tp-chevron" name="chevron-right" size="sm" />
-          </div>
+      <VirtualList
+        v-else
+        v-slot="{ item: task, index }"
+        role="list"
+        :items="tasks"
+        :item-key="taskKey"
+        :item-size="ROW_HEIGHT"
+        :gap="ROW_GAP"
+        measured
+        scroll-root=".tp-list"
+      >
+        <div class="tp-item" role="listitem" :aria-setsize="tasks.length" :aria-posinset="index + 1">
+          <Tooltip :text="task.name">
+            <div
+              class="tp-row"
+              :class="{ fail: task.state === 'fail', expandable: isClickable(task) }"
+            >
+              <div class="tp-main">
+                <button
+                  v-if="isClickable(task)"
+                  type="button"
+                  class="tp-open"
+                  :aria-label="task.name"
+                  @click="handleClick(task)"
+                />
+                <span class="tp-glyph" role="img" :aria-label="stateLabel(task.state)">
+                  <StatusDot v-if="task.state === 'run'" status="running" />
+                  <Icon v-else-if="task.state === 'done'" class="tp-done" name="circle-check" size="sm" />
+                  <Icon v-else-if="task.state === 'cancelled'" class="tp-cancelled" name="stop" size="sm" />
+                  <Icon v-else class="tp-fail" name="close" size="sm" />
+                </span>
+                <span class="tp-name">{{ task.name }}</span>
+                <span v-if="task.meta" class="tp-meta">{{ task.meta }}</span>
+                <span v-if="taskModel(task)" class="tp-model">{{ taskModel(task) }}</span>
+                <span v-if="taskEffort(task)" class="tp-model">{{ taskEffort(task) }}</span>
+                <span v-if="durationLabel(task)" class="tp-time">{{ durationLabel(task) }}</span>
+                <Tooltip v-if="task.state === 'run'" :text="t('tasks.stop')">
+                  <IconButton
+                    class="tp-stop"
+                    size="sm"
+                    :label="t('tasks.stop')"
+                    :disabled="isCancelling(task)"
+                    @click.stop="emit('cancel', task.id)"
+                  >
+                    <Spinner v-if="isCancelling(task)" size="sm" />
+                    <Icon v-else name="stop" size="sm" />
+                  </IconButton>
+                </Tooltip>
+                <Icon v-if="isClickable(task)" class="tp-chevron" name="chevron-right" size="sm" />
+              </div>
+            </div>
+          </Tooltip>
         </div>
-        </Tooltip>
-      </template>
+      </VirtualList>
     </div>
   </div>
 </template>
@@ -98,7 +114,9 @@ const emit = defineEmits<TaskListEmits>();
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: var(--space-05);
+}
+.tp-item + .tp-item {
+  margin-top: var(--space-05);
 }
 
 .tp-row {

@@ -821,6 +821,7 @@ export class SessionEventHandler {
       this.host.steerQueuedMessagesIntoRunningTurn();
     }
     this.syncForegroundTaskState(event);
+    this.subAgentEventHandler.handleAgentSwarmToolUpdated(event);
     const tc = this.host.streamingUI.getToolComponent(event.toolCallId);
     if (tc === undefined) return;
     if (event.output !== undefined) {

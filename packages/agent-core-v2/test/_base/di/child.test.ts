@@ -1,9 +1,10 @@
-import { describe, expect, it, afterEach } from 'vitest';
+import { describe, expect, it, afterEach, vi } from 'vitest';
 
 import {
   resetUnexpectedErrorHandler,
   setUnexpectedErrorHandler,
 } from '#/_base/errors/unexpectedError';
+import { PairIndex } from '#/_base/di/dependencyGraph';
 import { SyncDescriptor } from '#/_base/di/descriptors';
 import {
   IInstantiationService,
@@ -546,6 +547,75 @@ describe('child scope detach on dispose', () => {
     const reachable = collectReachable(parent);
     expect(reachable.has(child)).toBe(false);
     expect(reachable.has(anonymousUnitNode)).toBe(false);
+    parent.dispose();
+  });
+
+  it('closing a child costs the same however many siblings are alive', () => {
+    interface IUser {
+      logger: ILogger;
+    }
+    const IUser = createDecorator<IUser>('close-cost-user');
+    class User implements IUser {
+      constructor(@ILogger readonly logger: ILogger) {}
+    }
+    const edgeListsVisited = (siblings: number): number => {
+      const parent = new InstantiationService(
+        new ServiceCollection([ILogger, new SyncDescriptor(ConsoleLogger)]),
+      );
+      const open = () => {
+        const child = parent.createChild(new ServiceCollection([IUser, new SyncDescriptor(User)]));
+        child.invokeFunction((a) => a.get(IUser));
+        return child;
+      };
+      for (let i = 0; i < siblings; i += 1) open();
+      const closing = open();
+      const visit = vi.spyOn(PairIndex.prototype, 'deleteScope');
+      try {
+        closing.dispose();
+        return visit.mock.calls.length;
+      } finally {
+        visit.mockRestore();
+        parent.dispose();
+      }
+    };
+
+    expect(edgeListsVisited(200)).toBe(edgeListsVisited(0));
+  });
+
+  it('closing a child keeps what an open sibling holds of the same instance', () => {
+    const shared = new ConsoleLogger();
+    const parent = new InstantiationService(new ServiceCollection());
+    const closing = parent.createChild(new ServiceCollection()) as InstantiationService;
+    const open = parent.createChild(new ServiceCollection()) as InstantiationService;
+    const graph = parent.cascadeTree.graph;
+    graph.addInstance(shared, closing, ILogger);
+    graph.addInstance(shared, open, ILogger);
+    graph.addEdge(shared, { scope: parent, token: ILogger });
+
+    closing.dispose();
+
+    expect(graph.edges().map((edge) => edge.consumer.scope)).toEqual([open]);
+    parent.dispose();
+  });
+
+  it('a reference kept to a closed child does not keep the services of that child alive', async () => {
+    interface IHeavySvc {
+      tag: string;
+    }
+    const IHeavySvc = createDecorator<IHeavySvc>('stale-reference-svc');
+    class HeavySvc implements IHeavySvc {
+      tag = 'heavy';
+    }
+    const parent = new InstantiationService();
+    const child = parent.createChild(new ServiceCollection()) as InstantiationService;
+    child.provide(IHeavySvc, new SyncDescriptor(HeavySvc));
+    const service = child.invokeFunction((a) => a.get(IHeavySvc));
+    expect(collectReachable(child).has(service)).toBe(true);
+
+    await child.disposeAsync();
+
+    expect(collectReachable(child).has(service)).toBe(false);
+    expect(() => child.invokeFunction((a) => a.get(IHeavySvc))).toThrow(/disposed/);
     parent.dispose();
   });
 

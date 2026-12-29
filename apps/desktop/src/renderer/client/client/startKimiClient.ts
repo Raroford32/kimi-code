@@ -8,7 +8,6 @@ import { useWorkspaceTrustState } from '../composables/useWorkspaceTrustState';
 import { useHostWorkspaceRefresh } from '../composables/useHostWorkspaceRefresh';
 import { useKimiConnection } from '../composables/useKimiConnection';
 import { useSessionActivity } from '../composables/useSessionActivity';
-import { useTaskViews } from '../composables/useTaskViews';
 import { useSessionWorktreeSync } from '../composables/useSessionWorktreeSync';
 import { useMainAgentState } from '../composables/useMainAgentState';
 import { useWorkspaceFiles } from '../composables/useWorkspaceFiles';
@@ -67,8 +66,6 @@ observeActiveHostModels();
 
 observeDebugContext();
 
-const { taskClock } = useTaskViews();
-
 observeSessionBusyWindow();
 
 observeNewSessionAgentState();
@@ -125,6 +122,5 @@ export function startKimiClient(): () => void {
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
     stopKimiClient?.();
-    taskClock.dispose();
   });
 }

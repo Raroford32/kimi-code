@@ -11,6 +11,8 @@ import {
 } from './session/cloudSecondaryModel';
 import { ISessionSubagentService } from './session/subagent';
 import { ISessionSubagentScopeCacheService } from './session/subagentScopeCache';
+import { ISubagentScopeBudget } from './session/subagentScopeCacheBudget';
+import { SubagentScopeBudgetService } from './session/subagentScopeCacheBudgetService';
 import { SessionSubagentScopeCacheService } from './session/subagentScopeCacheService';
 import { SessionSubagentService } from './session/subagentService';
 import { ISubagentTool } from './tools/agent/agent';
@@ -27,6 +29,9 @@ export class SubagentFeature extends Feature {
       CloudSecondaryModelService,
       { activation: ScopeActivation.OnScopeCreated },
     );
+    this.contributeService(LifecycleScope.App, ISubagentScopeBudget, SubagentScopeBudgetService, {
+      activation: ScopeActivation.OnDemand,
+    });
     this.contributeService(LifecycleScope.Session, ISessionSubagentService, SessionSubagentService, {
       activation: ScopeActivation.OnScopeCreated,
     });

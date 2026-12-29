@@ -12,6 +12,7 @@ import '../../../markdown/codeScrollbars.css';
 import ToolDisclosure from './ToolDisclosure.vue';
 import ToolPanel from './ToolPanel.vue';
 import OutputPanel from './OutputPanel.vue';
+import { omittedOutputNote } from './omittedOutput';
 import HighlightedCode from '../../HighlightedCode.vue';
 
 const props = withDefaults(defineProps<{ tool: ToolCall; mobile?: boolean }>(), { mobile: false });
@@ -94,6 +95,7 @@ watch(
           <Icon name="pip" size="sm" aria-hidden="true" />
         </button>
       </Tooltip>
+      <span v-if="tool.waitsToStart" class="tl-chip">{{ t('tools.output.waitingToStart') }}</span>
       <span v-if="tool.timing" class="tl-chip">{{ tool.timing }}</span>
     </template>
     <template #body>
@@ -128,6 +130,7 @@ watch(
           </template>
           <OutputPanel
             :lines="tool.output"
+            :note="omittedOutputNote(t, tool)"
             :empty-text="isRunning ? t('tools.output.waiting') : t('tools.output.empty')"
           />
         </ToolPanel>

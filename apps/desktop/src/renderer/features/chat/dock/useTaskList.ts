@@ -2,6 +2,7 @@ import { inject, toValue, type MaybeRefOrGetter } from 'vue';
 import type { TaskItem } from '../../../core/client/types';
 import { panelApiKey } from '../../../client/panel';
 import { ModelDisplayKey, SubagentEffortKey } from '../../../client/contracts';
+import { useSecondClock } from '../../../core/composables';
 import { formatDuration } from '../../../core/lib';
 
 export interface TaskListProps {
@@ -18,6 +19,10 @@ export function useTaskList(props: TaskListProps, t: (key: string) => string, lo
   const modelDisplay = inject(ModelDisplayKey, undefined);
   const subagentEffort = inject(SubagentEffortKey, undefined);
 
+  function taskKey(task: TaskItem): string {
+    return `${task.parentToolCallId ?? ''} ${task.id}`;
+  }
+
   function isCancelling(task: TaskItem): boolean {
     return props.cancellingTaskIds?.[task.id] === true;
   }
@@ -29,10 +34,12 @@ export function useTaskList(props: TaskListProps, t: (key: string) => string, lo
     return t('tasks.running');
   }
 
+  const now = useSecondClock(() => props.tasks.some((task) => task.state === 'run'));
+
   function durationLabel(task: TaskItem): string {
-    if (typeof task.durationMs !== 'number') return '';
-    return formatDuration(task.durationMs, toValue(locale));
+    const ms = task.state === 'run' && task.startedAt ? now.value - Date.parse(task.startedAt) : task.durationMs;
+    return ms === undefined ? '' : formatDuration(ms, toValue(locale));
   }
 
-  return { panelApi, modelDisplay, subagentEffort, isCancelling, stateLabel, durationLabel };
+  return { panelApi, modelDisplay, subagentEffort, taskKey, isCancelling, stateLabel, durationLabel };
 }

@@ -41,6 +41,13 @@ describe('task state mapping', () => {
     });
   });
 
+  it('keeps which attempt a suspended subagent waits for and when it starts', () => {
+    const { outcome: _outcome, ...running } = subagentTask;
+    expect(
+      toSessionTask({ ...running, status: 'running', phase: 'suspended', attempt: 2, retry_at: '2026-10-28T00:00:30.000Z' }),
+    ).toMatchObject({ attempt: 2, retryAt: '2026-10-28T00:00:30.000Z' });
+  });
+
   it('maps a running shell task and keeps its command', () => {
     const { outcome: _outcome, ...running } = subagentTask;
     expect(

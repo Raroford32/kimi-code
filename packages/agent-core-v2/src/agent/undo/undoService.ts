@@ -103,7 +103,7 @@ export class AgentConversationUndoService
           `Conversation undo requires a restored dispatcher (phase '${this.dispatcher.restorePhase}')`,
         );
       }
-      this.runGate.begin();
+      this.runGate.begin(this.agentCtx.agentId);
       const fromTurnId = this.assertUndoAvailable(turns);
       try {
         await this.wire.switchBranch({ turns, fromTurnId });

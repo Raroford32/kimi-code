@@ -202,6 +202,7 @@ export const toolCallItemSchema = z.object({
   input_text: z.string().optional(),
   display: z.unknown().optional(),
   output: z.string().optional(),
+  output_omitted_bytes: z.number().int().nonnegative().optional(),
   media: z.array(mediaSchema).optional(),
   error: z.string().optional(),
   note: z.string().optional(),

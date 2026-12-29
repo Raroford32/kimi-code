@@ -26,6 +26,8 @@ export function toTaskState(info: AgentTaskInfo): TaskState {
     result_summary: text(subagent?.resultSummary),
     error: info.status === 'failed' ? text(info.stopReason) : undefined,
     state_reason: text(stateReason),
+    attempt: ended ? undefined : subagent?.attempt,
+    retry_at: ended || subagent?.retryAt === undefined ? undefined : new Date(subagent.retryAt).toISOString(),
     model: text(subagent?.model),
     thinking: text(subagent?.thinkingEffort),
   };

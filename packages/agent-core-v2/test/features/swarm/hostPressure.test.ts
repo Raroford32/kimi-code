@@ -1,0 +1,170 @@
+import { until } from '@moonshot-ai/testkit/fixtures';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { IConfigService } from '#/app/config/config';
+import { HostPressureService } from '#/features/swarm/app/hostPressureService';
+import { openHostReader, type HostReading } from '#/features/swarm/app/hostReader';
+import type { SwarmConfig } from '#/features/swarm/configSection';
+
+import { stubLog } from '../../_base/log/stubs';
+
+const GB = 1024 ** 3;
+const MB = 1024 ** 2;
+const CALM: HostReading = {
+  liveHeapPercent: 6,
+  heapCollections: 1,
+  memory: [{ availableBytes: 12 * GB, totalBytes: 16 * GB }],
+  loopDelayMs: 1,
+};
+
+describe('host pressure', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function host(initialConfig: SwarmConfig = {}) {
+    let config = initialConfig;
+    let reading = CALM;
+    let open = 0;
+    const service = new HostPressureService(
+      { get: () => config } as unknown as IConfigService,
+      stubLog(),
+      () => {
+        open += 1;
+        return { read: () => reading, dispose: () => { open -= 1; } };
+      },
+    );
+    const told: boolean[] = [];
+    return {
+      service,
+      told,
+      watch: () => service.watch((high) => told.push(high)),
+      readers: () => open,
+      configure: (next: SwarmConfig) => { config = next; },
+      async reads(change: Partial<HostReading>): Promise<boolean[]> {
+        reading = { ...CALM, heapCollections: reading.heapCollections, ...change };
+        told.length = 0;
+        await vi.advanceTimersByTimeAsync(1000);
+        return [...told];
+      },
+    };
+  }
+
+  const memory = (availableBytes: number, totalBytes = 16 * GB) => ({ memory: [{ availableBytes, totalBytes }] });
+
+  it.each([
+    { what: 'the live heap', high: { liveHeapPercent: 70, heapCollections: 2 }, between: { liveHeapPercent: 65, heapCollections: 3 }, over: { liveHeapPercent: 59, heapCollections: 4 } },
+    { what: 'free memory', high: memory(1.5 * GB), between: memory(2 * GB), over: memory(2.5 * GB) },
+    { what: 'free memory on a large machine', high: memory(3.9 * GB, 512 * GB), between: memory(5 * GB, 512 * GB), over: memory(6.1 * GB, 512 * GB) },
+    { what: 'the event loop', high: { loopDelayMs: 250 }, between: { loopDelayMs: 150 }, over: { loopDelayMs: 99 } },
+  ])('of $what begins at its limit and ends only well before it', async ({ high, between, over }) => {
+    const { watch, reads } = host();
+    watch();
+    expect(await reads(between)).toEqual([]);
+    expect(await reads(high)).toEqual([true]);
+    expect(await reads(between)).toEqual([true]);
+    expect(await reads(over)).toEqual([false]);
+    expect(await reads(between)).toEqual([]);
+  });
+
+  it('does not come from a heap full of garbage or from memory under the tightest of several limits that still has room', async () => {
+    const { watch, reads } = host();
+    watch();
+    expect(await reads({ liveHeapPercent: undefined, heapCollections: 0 })).toEqual([]);
+    expect(await reads({ memory: [{ availableBytes: 40 * GB, totalBytes: 64 * GB }, { availableBytes: 300 * MB, totalBytes: 2 * GB }] })).toEqual([]);
+    expect(await reads({ memory: [{ availableBytes: 40 * GB, totalBytes: 64 * GB }, { availableBytes: 200 * MB, totalBytes: 2 * GB }] })).toEqual([true]);
+  });
+
+  it('is confirmed by each reading, but for the heap only by a new collection', async () => {
+    const { watch, reads } = host();
+    watch();
+    expect(await reads({ liveHeapPercent: 80, heapCollections: 2 })).toEqual([true]);
+    expect(await reads({ liveHeapPercent: 80, heapCollections: 2 })).toEqual([]);
+    expect(await reads({ liveHeapPercent: 80, heapCollections: 3 })).toEqual([true]);
+    expect(await reads({ liveHeapPercent: 80, heapCollections: 3, loopDelayMs: 900 })).toEqual([true]);
+    expect(await reads({ liveHeapPercent: 80, heapCollections: 3, loopDelayMs: 900 })).toEqual([true]);
+    expect(await reads({ liveHeapPercent: 80, heapCollections: 3 })).toEqual([]);
+    expect(await reads({ liveHeapPercent: 20, heapCollections: 4 })).toEqual([false]);
+  });
+
+  it.each([
+    { off: { maxHeapPercent: 0 }, reading: { liveHeapPercent: 99, heapCollections: 2 } },
+    { off: { minAvailableMemoryMb: 0 }, reading: memory(0) },
+    { off: { maxLoopDelayMs: 0 }, reading: { loopDelayMs: 60_000 } },
+  ])('is not looked for when $off', async ({ off, reading }) => {
+    const { watch, reads } = host(off);
+    watch();
+    expect(await reads(reading)).toEqual([]);
+  });
+
+  it('follows the limits the user set', async () => {
+    const { watch, reads } = host({ maxHeapPercent: 40, minAvailableMemoryMb: 6000, maxLoopDelayMs: 50 });
+    watch();
+    expect(await reads({ liveHeapPercent: 41, heapCollections: 2 })).toEqual([true]);
+    expect(await reads({ liveHeapPercent: 10, heapCollections: 3 })).toEqual([false]);
+    expect(await reads(memory(5999 * MB))).toEqual([true]);
+    expect(await reads(memory(9001 * MB))).toEqual([false]);
+    expect(await reads({ loopDelayMs: 51 })).toEqual([true]);
+  });
+
+  it('ends at once when the user raises the limit that a running swarm waits for', async () => {
+    const { watch, reads, configure } = host();
+    watch();
+    expect(await reads({ loopDelayMs: 300 })).toEqual([true]);
+    configure({ maxLoopDelayMs: 1000 });
+    expect(await reads({ loopDelayMs: 300 })).toEqual([false]);
+    configure({ maxLoopDelayMs: 200 });
+    expect(await reads({ loopDelayMs: 300 })).toEqual([true]);
+    configure({ maxLoopDelayMs: 0 });
+    expect(await reads({ loopDelayMs: 300 })).toEqual([false]);
+  });
+
+  it('is read only while a swarm runs, and a swarm that starts under pressure is told at once', async () => {
+    const { service, watch, reads, readers, told } = host();
+    expect([readers(), vi.getTimerCount()]).toEqual([0, 0]);
+    const first = watch();
+    expect([readers(), vi.getTimerCount()]).toEqual([1, 1]);
+    await reads({ loopDelayMs: 500 });
+    const second: boolean[] = [];
+    const other = service.watch((high) => second.push(high));
+    expect(second).toEqual([true]);
+    first.dispose();
+    told.length = 0;
+    await reads({ loopDelayMs: 500 });
+    expect([told, second, readers()]).toEqual([[], [true, true], 1]);
+    other.dispose();
+    expect([readers(), vi.getTimerCount()]).toEqual([0, 0]);
+  });
+});
+
+describe('the readings of this machine', () => {
+  it('see a blocked event loop, the memory that is left, and only the part of the heap that a full collection left behind', async () => {
+    const reader = openHostReader();
+    try {
+      reader.read();
+      const blockedUntil = performance.now() + 250;
+      while (performance.now() < blockedUntil);
+      await until('the blocked event loop to be measured', () => reader.read().loopDelayMs > 50, { intervalMs: 1 });
+      expect(reader.read().memory.length > 0).toBe(process.platform !== 'darwin');
+
+      const fill = (): unknown[] => Array.from({ length: 200_000 }, (_, index) => ({ index, text: String(index) }));
+      const garbage: unknown[] = [];
+      await until('a full collection', () => {
+        garbage.push(fill());
+        if (garbage.length > 20) garbage.length = 0;
+        return reader.read().heapCollections > 0;
+      }, { intervalMs: 1 });
+      const { liveHeapPercent } = reader.read();
+      expect(liveHeapPercent).toBeGreaterThan(0);
+      expect(liveHeapPercent).toBeLessThan(100);
+      garbage.push(fill());
+      expect(reader.read().liveHeapPercent).toBe(liveHeapPercent);
+    } finally {
+      reader.dispose();
+    }
+  });
+});

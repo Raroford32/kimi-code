@@ -1257,6 +1257,7 @@ GET /api/v1/sessions/{session_id}/agents/{agent_id}/turns response 200<code=0>.d
 GET /api/v1/sessions/{session_id}/agents/{agent_id}/turns response 200<code=0>.data.turns[].items[]<tool_call>.note: string optional
 GET /api/v1/sessions/{session_id}/agents/{agent_id}/turns response 200<code=0>.data.turns[].items[]<tool_call>.outcome: enum "completed"|"failed"|"interrupted" optional
 GET /api/v1/sessions/{session_id}/agents/{agent_id}/turns response 200<code=0>.data.turns[].items[]<tool_call>.output: string optional
+GET /api/v1/sessions/{session_id}/agents/{agent_id}/turns response 200<code=0>.data.turns[].items[]<tool_call>.output_omitted_bytes: integer minimum=0 maximum=9007199254740991 optional
 GET /api/v1/sessions/{session_id}/agents/{agent_id}/turns response 200<code=0>.data.turns[].items[]<tool_call>.stage: enum "awaiting_approval"|"executing"|"input" optional
 GET /api/v1/sessions/{session_id}/agents/{agent_id}/turns response 200<code=0>.data.turns[].items[]<tool_call>.started_at: any
 GET /api/v1/sessions/{session_id}/agents/{agent_id}/turns response 200<code=0>.data.turns[].items[]<tool_call>.status: enum "ended"|"running"
@@ -5668,6 +5669,7 @@ ws server message item.item<tool_call>.name: string
 ws server message item.item<tool_call>.note: string optional
 ws server message item.item<tool_call>.outcome: enum "completed"|"failed"|"interrupted" optional
 ws server message item.item<tool_call>.output: string optional
+ws server message item.item<tool_call>.output_omitted_bytes: integer minimum=0 maximum=9007199254740991 optional
 ws server message item.item<tool_call>.stage: enum "awaiting_approval"|"executing"|"input" optional
 ws server message item.item<tool_call>.started_at: string
 ws server message item.item<tool_call>.status: enum "ended"|"running"
@@ -5774,6 +5776,7 @@ ws server message item_updated.set.name: string optional
 ws server message item_updated.set.note: string optional
 ws server message item_updated.set.outcome: enum "completed"|"failed"|"interrupted" optional
 ws server message item_updated.set.output: string optional
+ws server message item_updated.set.output_omitted_bytes: integer minimum=0 maximum=9007199254740991 optional
 ws server message item_updated.set.stage: enum "awaiting_approval"|"executing"|"input" optional
 ws server message item_updated.set.started_at: string optional
 ws server message item_updated.set.status: enum "ended"|"running" optional
@@ -5888,25 +5891,7 @@ ws server message queue: object
 ws server message response.code: integer minimum=-9007199254740991 maximum=9007199254740991
 ws server message response.msg: string optional
 ws server message response.request_id: string
-ws server message response.task.child_agent_id: string optional
-ws server message response.task.command: string optional
-ws server message response.task.description: string optional
-ws server message response.task.detached: boolean
-ws server message response.task.ended_at: string optional
-ws server message response.task.error: string optional
-ws server message response.task.kind: enum "other"|"shell"|"subagent"
-ws server message response.task.model: string optional
-ws server message response.task.outcome: enum "completed"|"failed"|"killed"|"lost"|"timed_out" optional
-ws server message response.task.parent_tool_call_id: string optional
-ws server message response.task.phase: enum "suspended"|"working" optional
-ws server message response.task.result_summary: string optional
-ws server message response.task.started_at: string optional
-ws server message response.task.state_reason: string optional
-ws server message response.task.status: enum "ended"|"running"
-ws server message response.task.swarm_index: integer minimum=0 maximum=9007199254740991 optional
-ws server message response.task.task_id: string minLength=1
-ws server message response.task.thinking: string optional
-ws server message response.task: object optional
+ws server message response.task: shape 4bcbad28 optional
 ws server message response.type: const "response"
 ws server message response: object
 ws server message session_event: oneOf
@@ -6169,6 +6154,7 @@ ws server message session_event<workspace>.workspace.visibility[]: enum "acp"|"c
 ws server message session_event<workspace>.workspace: object
 ws server message session_event<workspace>: object
 ws server message task.agent_id: string minLength=1
+ws server message task.attempt: integer maximum=9007199254740991 exclusiveMinimum=0 optional
 ws server message task.child_agent_id: string optional
 ws server message task.command: string optional
 ws server message task.description: string optional
@@ -6182,6 +6168,7 @@ ws server message task.outcome: enum "completed"|"failed"|"killed"|"lost"|"timed
 ws server message task.parent_tool_call_id: string optional
 ws server message task.phase: enum "suspended"|"working" optional
 ws server message task.result_summary: string optional
+ws server message task.retry_at: string optional
 ws server message task.session_id: string minLength=1
 ws server message task.started_at: string optional
 ws server message task.state_reason: string optional
@@ -6192,27 +6179,11 @@ ws server message task.thinking: string optional
 ws server message task.type: const "task"
 ws server message task: object
 ws server message task_list.agent_id: string minLength=1
+ws server message task_list.ended_members: array optional
+ws server message task_list.ended_members[]: shape 4bcbad28
 ws server message task_list.session_id: string minLength=1
 ws server message task_list.tasks: array
-ws server message task_list.tasks[].child_agent_id: string optional
-ws server message task_list.tasks[].command: string optional
-ws server message task_list.tasks[].description: string optional
-ws server message task_list.tasks[].detached: boolean
-ws server message task_list.tasks[].ended_at: string optional
-ws server message task_list.tasks[].error: string optional
-ws server message task_list.tasks[].kind: enum "other"|"shell"|"subagent"
-ws server message task_list.tasks[].model: string optional
-ws server message task_list.tasks[].outcome: enum "completed"|"failed"|"killed"|"lost"|"timed_out" optional
-ws server message task_list.tasks[].parent_tool_call_id: string optional
-ws server message task_list.tasks[].phase: enum "suspended"|"working" optional
-ws server message task_list.tasks[].result_summary: string optional
-ws server message task_list.tasks[].started_at: string optional
-ws server message task_list.tasks[].state_reason: string optional
-ws server message task_list.tasks[].status: enum "ended"|"running"
-ws server message task_list.tasks[].swarm_index: integer minimum=0 maximum=9007199254740991 optional
-ws server message task_list.tasks[].task_id: string minLength=1
-ws server message task_list.tasks[].thinking: string optional
-ws server message task_list.tasks[]: object
+ws server message task_list.tasks[]: shape 4bcbad28
 ws server message task_list.type: const "task.list"
 ws server message task_list: object
 ws server message task_output.agent_id: string minLength=1
@@ -6371,6 +6342,7 @@ ws server message turns.turns[].items[]<tool_call>.name: string
 ws server message turns.turns[].items[]<tool_call>.note: string optional
 ws server message turns.turns[].items[]<tool_call>.outcome: enum "completed"|"failed"|"interrupted" optional
 ws server message turns.turns[].items[]<tool_call>.output: string optional
+ws server message turns.turns[].items[]<tool_call>.output_omitted_bytes: integer minimum=0 maximum=9007199254740991 optional
 ws server message turns.turns[].items[]<tool_call>.stage: enum "awaiting_approval"|"executing"|"input" optional
 ws server message turns.turns[].items[]<tool_call>.started_at: string
 ws server message turns.turns[].items[]<tool_call>.status: enum "ended"|"running"
@@ -6691,6 +6663,26 @@ shape 47a78a33.error_code: string optional
 shape 47a78a33.kind: enum "error"
 shape 47a78a33.message: string
 shape 47a78a33.status: integer minimum=-9007199254740991 maximum=9007199254740991 optional
+shape 4bcbad28.attempt: integer maximum=9007199254740991 exclusiveMinimum=0 optional
+shape 4bcbad28.child_agent_id: string optional
+shape 4bcbad28.command: string optional
+shape 4bcbad28.description: string optional
+shape 4bcbad28.detached: boolean
+shape 4bcbad28.ended_at: string optional
+shape 4bcbad28.error: string optional
+shape 4bcbad28.kind: enum "other"|"shell"|"subagent"
+shape 4bcbad28.model: string optional
+shape 4bcbad28.outcome: enum "completed"|"failed"|"killed"|"lost"|"timed_out" optional
+shape 4bcbad28.parent_tool_call_id: string optional
+shape 4bcbad28.phase: enum "suspended"|"working" optional
+shape 4bcbad28.result_summary: string optional
+shape 4bcbad28.retry_at: string optional
+shape 4bcbad28.started_at: string optional
+shape 4bcbad28.state_reason: string optional
+shape 4bcbad28.status: enum "ended"|"running"
+shape 4bcbad28.swarm_index: integer minimum=0 maximum=9007199254740991 optional
+shape 4bcbad28.task_id: string minLength=1
+shape 4bcbad28.thinking: string optional
 shape 4c612eee.include_local_changes: boolean optional
 shape 4c612eee.source_branch: string minLength=1
 shape 4c612eee.use_remote: boolean optional

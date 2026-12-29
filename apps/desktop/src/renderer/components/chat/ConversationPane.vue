@@ -5,6 +5,7 @@ import { storeToRefs } from 'pinia';
 import { useI18n } from 'vue-i18n';
 import type { ChatTurn, ConversationStatus, OpenMediaRequest, QueuedPromptView, TaskItem, TurnAttachment, UIQuestion } from '../../types';
 import type { QuestionResponse } from '../../api/types';
+import { keepUnchanged } from '../../core/api';
 import { useSidebarTabs } from '../../core/composables';
 import { BottomSheet, ChatPane, JumpToBottomPill, TurnFailedCard } from '../../features';
 import { HostNotice, resolveCompactPhase, WorkspaceIcon } from '../../features/support';
@@ -46,7 +47,7 @@ import { OpenShortcutSettingsKey } from '../../lib/shortcutSettings';
 import { sortBashTasks } from '../../lib/bashTaskOrder';
 import { reviveQuoteBlockLinks } from '../../editor/model';
 import type { AttachmentEntry } from '../../editor/features/attachment';
-import { FetchTurnFileChangesKey, ModelDisplayKey, ResolveAgentModelKey, ResolveAgentTaskIdKey, ResolveAgentTaskStateKey, ResolveDetachableTaskKey, SubagentEffortKey } from '../../client/contracts';
+import { FetchTurnFileChangesKey, ModelDisplayKey, RenderAllRowsKey, ResolveAgentModelKey, ResolveAgentTaskIdKey, ResolveAgentTaskStateKey, ResolveDetachableTaskKey, SubagentEffortKey } from '../../client/contracts';
 import { sessionObservationOptions, toast, turnFileChangesFetcher } from '../../client/client';
 import { track } from '../../lib/track';
 import { useApprovalActions, useComposerAutoFocus, useDebugContextOverlay, useEscInterrupt, useWorkspaceTrust, useWorkspaceViews, useSidebarSessionLists, useSessionActions, useMainComposerEvents, useMessageEdit, usePromptPipeline, usePromptSubmission, useCompactionStatus, useMainTranscript, useTaskViews, useConversationViews, usePendingInteractions, useSessionActivity, useActiveSession } from '../../client/composables';
@@ -117,7 +118,7 @@ const screenshotProps = computed(() => ({
 }));
 const { draftEntry, draftEntryNonce } = storeToRefs(promptStore());
 const { turns, activeModelContext: modelContext } = useMainTranscript();
-const { tasks } = useTaskViews();
+const { tasks, taskLookup } = useTaskViews();
 const {
   goal,
   todos,
@@ -401,28 +402,22 @@ function clearComposerAfterDispatch(expectedSnapshot?: ComposerDocumentSnapshot)
   (dockedComposerRef.value ?? emptyComposerRef.value)?.clearAfterDispatch(expectedSnapshot);
 }
 
-const backgroundTasks = computed(() => tasks.value.filter((t) => t.runInBackground === true));
-const bashTasks = computed(() =>
-  sortBashTasks(
-    backgroundTasks.value.filter(
-      (t) => t.kind === 'bash' || (t.kind === 'tool' && !t.id.startsWith('question-')),
-    ),
+const bashTasks = computed<TaskItem[]>((previous) => keepUnchanged(previous, sortBashTasks(
+  tasks.value.filter(
+    (t) => t.runInBackground === true && (t.kind === 'bash' || (t.kind === 'tool' && !t.id.startsWith('question-'))),
   ),
+)));
+const subagentTasks = computed<TaskItem[]>((previous) =>
+  keepUnchanged(previous, tasks.value.filter((t) => t.runInBackground === true && t.kind === 'subagent')),
 );
-const subagentTasks = computed(() => backgroundTasks.value.filter((t) => t.kind === 'subagent'));
 const bashRunning = computed(() => bashTasks.value.filter((t) => t.state === 'run').length);
 const subagentRunning = computed(() => subagentTasks.value.filter((t) => t.state === 'run').length);
 
 function resolveAgentTaskId(toolCallId: string): string | undefined {
-  const allTasks = tasks.value;
-  const task =
-    allTasks.find((tk) => tk.id === toolCallId) ?? allTasks.find((tk) => tk.parentToolCallId === toolCallId);
+  const { byId, byCall, agentsWithoutCall } = taskLookup.value;
+  const task = byId.get(toolCallId) ?? byCall.get(toolCallId);
   if (task?.agentId) return task.agentId;
-  const unmapped = allTasks.filter(
-    (tk) => tk.kind === 'subagent' && !tk.parentToolCallId && tk.agentId,
-  );
-  if (unmapped.length === 1) return unmapped[0]!.agentId;
-  return undefined;
+  return agentsWithoutCall.length === 1 ? agentsWithoutCall[0] : undefined;
 }
 provide(ResolveAgentTaskIdKey, resolveAgentTaskId);
 const modelDisplay = inject(ModelDisplayKey, undefined);
@@ -433,7 +428,7 @@ function resolveAgentModel(
 ): { display?: string; effort?: string } | undefined {
   const target = agentId ?? resolveAgentTaskId(toolCallId);
   if (target === undefined) return undefined;
-  const task = tasks.value.find((tk) => tk.agentId === target || tk.id === target);
+  const task = taskLookup.value.byId.get(target);
   const display = modelDisplay?.(task?.model);
   const effort = subagentEffort?.(task?.thinkingEffort);
   if (display === undefined && effort === undefined) return undefined;
@@ -444,18 +439,13 @@ function resolveAgentTaskState(
   toolCallId: string,
   agentId: string | undefined,
 ): TaskItem['state'] | undefined {
-  const byCall = tasks.value.find((tk) => tk.parentToolCallId === toolCallId);
-  if (byCall !== undefined) return byCall.state;
-  if (agentId === undefined) return undefined;
-  return tasks.value.find(
-    (tk) => (tk.agentId === agentId || tk.id === agentId) && tk.parentToolCallId === undefined,
-  )?.state;
+  const { byCall, withoutCall } = taskLookup.value;
+  const task = byCall.get(toolCallId) ?? (agentId === undefined ? undefined : withoutCall.get(agentId));
+  return task?.state;
 }
 provide(ResolveAgentTaskStateKey, resolveAgentTaskState);
 function resolveDetachableTask(toolCallId: string): boolean {
-  return tasks.value.some(
-    (tk) => tk.parentToolCallId === toolCallId && tk.state === 'run' && tk.runInBackground !== true,
-  );
+  return taskLookup.value.detachableCalls.has(toolCallId);
 }
 provide(ResolveDetachableTaskKey, resolveDetachableTask);
 provide(FetchTurnFileChangesKey, turnFileChangesFetcher(
@@ -551,6 +541,7 @@ const approvalBusy = computed<boolean>(() => {
 
 const transcriptSearchOpen = ref(false);
 const historySelection = ref(false);
+provide(RenderAllRowsKey, computed(() => transcriptSearchOpen.value || historySelection.value));
 const historyState = new Map<string, unknown>();
 
 const transcriptSearchRef = ref<InstanceType<typeof TranscriptSearch> | null>(null);

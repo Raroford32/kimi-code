@@ -255,6 +255,21 @@ export class AgentTaskRequestService extends Service implements IAgentTaskServic
     return listTasks(tasks.values(), activeOnly, limit);
   }
 
+  endedSwarmMembers(): readonly AgentTaskInfo[] {
+    const runningCalls = new Map<string, number>();
+    for (const handler of this.toolExecutor.handlers()) {
+      const { id, status, timing } = handler.snapshot();
+      if (status === 'running' || status === 'stopping') runningCalls.set(id, timing.total.startedAt);
+    }
+    const members: AgentTaskInfo[] = [];
+    for (const info of this.history.values()) {
+      if (info.kind !== 'agent' || info.swarmIndex === undefined || !TERMINAL_STATUSES.has(info.status)) continue;
+      const callStartedAt = runningCalls.get(info.parentToolCallId ?? '');
+      if (callStartedAt !== undefined && info.startedAt >= callStartedAt) members.push(info);
+    }
+    return members;
+  }
+
   detach(taskId: string, text?: string): AgentTaskInfo | undefined {
     this.toolExecutor.handler(taskId)?.detach(text);
     return this.getTask(taskId);

@@ -1,6 +1,7 @@
 import type { ExecutableTool as CoreExecutableTool } from '@moonshot-ai/core/tool/types';
 
 export {
+  DEFAULT_TOOL_RESULT_LIMITS,
   DEFAULT_TOOL_RESULT_MAX_CHARS,
   DEFAULT_TOOL_RESULT_MAX_RETAINED_CHARS,
   type ToolResultSpill,

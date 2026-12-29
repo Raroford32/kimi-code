@@ -224,12 +224,19 @@ const RESULT_TOOL_FIELD_KEYS: ReadonlySet<string> = new Set([
   'truncated',
 ]);
 
+const progressFields = new WeakMap<object, Readonly<Record<string, unknown>>>();
+
 export function progressToolFields(
   fields: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
-  return Object.fromEntries(
-    Object.entries(fields).filter(([key, value]) => value !== undefined && !RESULT_TOOL_FIELD_KEYS.has(key)),
-  );
+  let progress = progressFields.get(fields);
+  if (progress === undefined) {
+    progress = Object.fromEntries(
+      Object.entries(fields).filter(([key, value]) => value !== undefined && !RESULT_TOOL_FIELD_KEYS.has(key)),
+    );
+    progressFields.set(fields, progress);
+  }
+  return progress;
 }
 
 export function writeSettledOpenFields(

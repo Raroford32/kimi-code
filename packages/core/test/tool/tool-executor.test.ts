@@ -1649,6 +1649,31 @@ describe('task primitive stop grace and execution-scoped resources', () => {
     expect(repeated).toEqual(once);
   });
 
+  it('hands out one fields object until a field changes, and leaves the ones it handed out as they were', async () => {
+    const tool = defineTool('stable-fields', {
+      execute: async (context) => {
+        await Promise.resolve();
+        context.set({ step: 'copy' });
+        for (const text of ['a', 'b']) context.write(text);
+        context.set({ step: 'copy' });
+        context.write('c');
+        context.set({ step: 'check' });
+        context.write('d');
+        return { content: textToolContent('done') };
+      },
+    });
+    const handler = new ToolExecutor([tool]).execute(toolCall('stable-fields-1', 'stable-fields'), undefined);
+    const atOutput: object[] = [];
+    handler.observe((event) => {
+      if (event.type === 'output') atOutput.push(handler.snapshot().fields);
+    });
+    expect((await handler.wait()).outcome.type).toBe('success');
+
+    expect(atOutput).toEqual([{ step: 'copy' }, { step: 'copy' }, { step: 'copy' }, { step: 'check' }]);
+    expect(new Set(atOutput).size).toBe(2);
+    expect(handler.fields()).toBe(atOutput.at(-1));
+  });
+
   it('settles a tool without stopping within the grace period as stopped', async () => {
     vi.useFakeTimers();
     try {

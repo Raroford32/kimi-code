@@ -35,6 +35,14 @@ import { isUntitled } from './promptMetadata';
 
 const META_KEY = 'state.json';
 
+// Not part of the session summary, so the read model does not change with them.
+const UNLISTED_FIELDS: ReadonlySet<string> = new Set(['agents', 'snapshot']);
+
+interface AgentRegistrations {
+  readonly agents: Map<string, AgentMeta>;
+  readonly saved: Promise<void>;
+}
+
 const pendingWrites = new Set<Promise<void>>();
 
 export async function drainSessionMetadataWrites(): Promise<void> {
@@ -68,6 +76,8 @@ export class SessionMetadata extends Service implements ISessionMetadata {
   );
   private readonly scope: string;
   private updateQueue: Promise<void> = Promise.resolve();
+  private waitingRegistrations: AgentRegistrations | undefined;
+  private unsaved = false;
   private lockGeneration = 0;
   private refreshedGeneration = -1;
   private pendingPromptMetadata?: {
@@ -150,6 +160,7 @@ export class SessionMetadata extends Service implements ISessionMetadata {
         ...promptMetadataPatch(stored, pending.lastPrompt, pending.title),
         updatedAt: Math.max(stored.updatedAt, pending.updatedAt),
       };
+      this.unsaved = false;
     }
     this.refreshedGeneration = generation;
   }
@@ -170,7 +181,9 @@ export class SessionMetadata extends Service implements ISessionMetadata {
     this.assertWriteLock(this.refreshedGeneration);
     const pending = this.pendingPromptMetadata;
     if (next !== this.data) this.data = next;
+    this.unsaved = true;
     await this.store.set(this.scope, META_KEY, encodeSessionMeta(next));
+    this.unsaved = false;
     if (this.pendingPromptMetadata === pending) this.pendingPromptMetadata = undefined;
   }
 
@@ -182,10 +195,11 @@ export class SessionMetadata extends Service implements ISessionMetadata {
       patch.updatedAt ?? (opts?.touchUpdatedAt === false ? this.data.updatedAt : Date.now());
     await this.saveMetadata(normalizeSessionDirs({ ...this.data, ...patch, updatedAt }));
     if (this.disposed) return false;
-    this.mirrorToReadModel();
-    this._onDidChangeMetadata.fire({
-      changed: Object.keys(patch) as (keyof SessionMeta)[],
-    });
+    const changed = Object.keys(patch) as (keyof SessionMeta)[];
+    if (opts?.touchUpdatedAt !== false || changed.some((field) => !UNLISTED_FIELDS.has(field))) {
+      this.mirrorToReadModel();
+    }
+    this._onDidChangeMetadata.fire({ changed });
     return true;
   }
 
@@ -278,25 +292,46 @@ export class SessionMetadata extends Service implements ISessionMetadata {
     );
   }
 
-  async registerAgent(agentId: string, meta: AgentMeta): Promise<void> {
-    return this.enqueueUpdate(async () => {
+  registerAgent(agentId: string, meta: AgentMeta): Promise<void> {
+    const waiting = this.waitingRegistrations ?? this.enqueueRegistrations();
+    waiting.agents.set(agentId, meta);
+    return waiting.saved;
+  }
+
+  // Every write saves the whole document. Registrations that queue up while one is running therefore share the next one.
+  private enqueueRegistrations(): AgentRegistrations {
+    const agents = new Map<string, AgentMeta>();
+    const close = (): void => {
+      if (this.waitingRegistrations === registrations) this.waitingRegistrations = undefined;
+    };
+    const saved = this.enqueueUpdate(async () => {
+      close();
       await this.applyUpdate(
-        { agents: { ...this.data.agents, [agentId]: meta } },
+        { agents: { ...this.data.agents, ...Object.fromEntries(agents) } },
         { touchUpdatedAt: false },
       );
     }, {
       shouldWrite: () => {
-        const existing = this.data.agents?.[agentId];
-        if (existing !== undefined && agentMetaEquals(existing, meta)) return false;
+        const changed = [...agents].filter(([agentId, meta]) => {
+          const existing = this.data.agents?.[agentId];
+          return this.unsaved || existing === undefined || !agentMetaEquals(existing, meta);
+        });
+        if (changed.length === 0) return false;
         if (this.admission.isLockLeaseSuspended(this.ctx.sessionId)) return false;
         if (this.sessionLocks.tryHold(this.ctx.sessionId)) return true;
-        this.log.warn(
-          'session metadata agent registration skipped; session is in use by another client',
-          { sessionId: this.ctx.sessionId, agentId },
-        );
+        for (const [agentId] of changed) {
+          this.log.warn(
+            'session metadata agent registration skipped; session is in use by another client',
+            { sessionId: this.ctx.sessionId, agentId },
+          );
+        }
         return false;
       },
+      onSettled: close,
     });
+    const registrations: AgentRegistrations = { agents, saved: saved.then(() => undefined) };
+    this.waitingRegistrations = registrations;
+    return registrations;
   }
 
   async unregisterAgent(agentId: string): Promise<void> {
@@ -317,21 +352,31 @@ export class SessionMetadata extends Service implements ISessionMetadata {
 
   private enqueueUpdate<T>(
     work: () => Promise<T>,
-    options?: { readonly shouldWrite?: () => boolean; readonly onDisposed?: () => never },
+    options?: {
+      readonly shouldWrite?: () => boolean;
+      readonly onDisposed?: () => never;
+      readonly onSettled?: () => void;
+    },
   ): Promise<T | undefined> {
+    // A registration must not overtake this update by joining a write that is queued before it.
+    this.waitingRegistrations = undefined;
     const write = async () => {
-      await this.ready;
-      if (this.disposed) return options?.onDisposed?.();
-      if (this.admission.isLockLeaseSuspended(this.ctx.sessionId)) return undefined;
-      if (options?.shouldWrite?.() === false) return;
-      this.sessionLocks.hold(this.ctx.sessionId);
-      const lease = this.sessionLocks.lease(this.ctx.sessionId);
       try {
-        if (this.refreshedGeneration !== this.lockGeneration) await this.refreshMetadata();
+        await this.ready;
         if (this.disposed) return options?.onDisposed?.();
-        return await work();
+        if (this.admission.isLockLeaseSuspended(this.ctx.sessionId)) return undefined;
+        if (options?.shouldWrite?.() === false) return undefined;
+        this.sessionLocks.hold(this.ctx.sessionId);
+        const lease = this.sessionLocks.lease(this.ctx.sessionId);
+        try {
+          if (this.refreshedGeneration !== this.lockGeneration) await this.refreshMetadata();
+          if (this.disposed) return options?.onDisposed?.();
+          return await work();
+        } finally {
+          lease.release();
+        }
       } finally {
-        lease.release();
+        options?.onSettled?.();
       }
     };
     const run = this.updateQueue.then(write, write);

@@ -427,6 +427,10 @@ class FakeTaskService implements IAgentTaskService {
     };
   }
 
+  endedSwarmMembers(): readonly AgentTaskInfo[] {
+    return [];
+  }
+
   detach(taskId: string): AgentTaskInfo | undefined {
     const entry = this.entries.get(taskId);
     if (entry === undefined) return undefined;

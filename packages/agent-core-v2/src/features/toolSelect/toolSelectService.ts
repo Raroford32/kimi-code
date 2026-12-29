@@ -55,6 +55,7 @@ import {
   type ToolSelectCapabilities,
 } from './toolSelect';
 import {
+  haveSameParameters,
   ToolSelectInitialized,
   ToolSelectToolsChanged,
   toolSelectKey,
@@ -404,15 +405,7 @@ export class AgentToolSelectService extends Service implements IAgentToolSelectS
   private activeTools(origin: ToolSelectTool['origin']): readonly ToolSelectTool[] {
     return this.toolRegistry.list()
       .filter((info) => this.toolPolicy.isToolSupported(info.name, info.source))
-      .map((info) => normalizeTool(info, origin))
-      .toSorted((left, right) => left.name.localeCompare(right.name));
-  }
-
-  private liveTools(origin: ToolSelectTool['origin']): readonly ToolSelectTool[] {
-    const live = this.toolRegistry.list();
-    return live
-      .map((info) => normalizeTool(info, origin))
-      .toSorted((left, right) => left.name.localeCompare(right.name));
+      .map((info) => normalizeTool(info, origin));
   }
 
   private async publishDeferredInitialization(): Promise<void> {
@@ -427,7 +420,7 @@ export class AgentToolSelectService extends Service implements IAgentToolSelectS
   private async reconcile(signal: AbortSignal | undefined, publishInitialization: boolean): Promise<void> {
     signal?.throwIfAborted();
     const state = this.modelState();
-    const live = this.liveTools('initial');
+    const live = this.toolRegistry.list();
     if (state.initial === undefined) {
       const tools = this.activeTools('initial');
       if (publishInitialization) {
@@ -447,16 +440,13 @@ export class AgentToolSelectService extends Service implements IAgentToolSelectS
     }
     const current = state.current;
     const currentByName = new Map(current.map((tool) => [tool.name, tool]));
-    const active = this.activeTools('initial');
-    const activeNames = new Set(active.map((tool) => tool.name));
-    const replaced = active.flatMap((tool) => {
-      const previous = currentByName.get(tool.name);
+    const active = live.filter((info) => this.toolPolicy.isToolSupported(info.name, info.source));
+    const activeNames = new Set(active.map((info) => info.name));
+    const replaced = active.flatMap((info) => {
+      const previous = currentByName.get(info.name);
       if (previous === undefined) return [];
-      if (
-        previous.source === tool.source &&
-        toolSelectParametersSignature(previous) === toolSelectParametersSignature(tool)
-      ) return [];
-      const next = { ...tool, origin: previous.origin };
+      if (previous.source === info.source && haveSameParameters(previous, info)) return [];
+      const next = normalizeTool(info, previous.origin);
       if (!this.isDynamicallyLoadable(previous) || !this.isDynamicallyLoadable(next)) return [];
       return [{ removed: previous, added: next }];
     });
@@ -471,8 +461,7 @@ export class AgentToolSelectService extends Service implements IAgentToolSelectS
       ...replaced.map((change) => change.removed),
     ];
     const added = [
-      ...active.flatMap((tool) =>
-        currentByName.has(tool.name) ? [] : [{ ...tool, origin: 'runtime' as const }]),
+      ...active.flatMap((info) => (currentByName.has(info.name) ? [] : [normalizeTool(info, 'runtime')])),
       ...replaced.map((change) => change.added),
     ];
     if (added.length > 0 || removed.length > 0) {
@@ -488,15 +477,13 @@ export class AgentToolSelectService extends Service implements IAgentToolSelectS
     this.notifyUpdatedTools(live, signal);
   }
 
-  private notifyUpdatedTools(live: readonly ToolSelectTool[], signal?: AbortSignal): void {
-    const liveByName = new Map(live.map((tool) => [tool.name, tool]));
+  private notifyUpdatedTools(live: readonly ToolInfo[], signal?: AbortSignal): void {
+    const liveByName = new Map(live.map((info) => [info.name, info]));
     for (const active of this.modelState().current) {
       const next = liveByName.get(active.name);
-      if (next === undefined) continue;
-      const parametersSignature = toolSelectParametersSignature(next);
-      if (parametersSignature === toolSelectParametersSignature(active)) continue;
+      if (next === undefined || haveSameParameters(next, active)) continue;
       if (!this.toolPolicy.isToolActive(active.name, active.source)) continue;
-      const signature = JSON.stringify([active.name, parametersSignature]);
+      const signature = JSON.stringify([active.name, toolSelectParametersSignature(next)]);
       if (this.notifiedUpdates.has(signature)) continue;
       signal?.throwIfAborted();
       const content = `Tool "${active.name}" has an update, but the update is not applied in this session. ` +
@@ -579,11 +566,17 @@ export class AgentToolSelectService extends Service implements IAgentToolSelectS
   private readonly failedSelectionAttempts = new Map<string, number>();
 
   private consecutiveFailures = 0;
+  private selectionPolicy: string | undefined;
+  private selectionTools: readonly ToolSelectTool[] | undefined;
   private selectionEnvironment: string | undefined;
 
   private resetFailuresIfToolsChanged(registryInfos: readonly ToolSelectTool[]): void {
+    const policy = this.toolPolicy.getPolicyFingerprint();
+    if (policy === this.selectionPolicy && registryInfos === this.selectionTools) return;
+    this.selectionPolicy = policy;
+    this.selectionTools = registryInfos;
     const environment = JSON.stringify([
-      this.toolPolicy.getPolicyFingerprint(),
+      policy,
       registryInfos
         .map((info) => [
           info.name,

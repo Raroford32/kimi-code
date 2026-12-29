@@ -20,6 +20,7 @@ export const AgentTaskConfigSchema = z.object({
   keepAliveOnExit: z.boolean().optional(),
   bashTaskTimeoutS: z.number().int().min(0).optional(),
   killGracePeriodMs: z.number().int().min(0).optional(),
+  commandMinAvailableMemoryMb: z.number().int().min(0).optional(),
   printWaitCeilingS: z.number().int().min(1).optional(),
   printBackgroundMode: PrintBackgroundModeSchema.optional(),
   printMaxTurns: z.number().int().min(1).optional(),
@@ -43,6 +44,7 @@ export function resolvePrintBackgroundMode(config: IConfigService): PrintBackgro
 
 export const KEEP_ALIVE_ON_EXIT_ENV = 'KIMI_CODE_BACKGROUND_KEEP_ALIVE_ON_EXIT';
 export const BASH_TASK_TIMEOUT_S_ENV = 'KIMI_CODE_BACKGROUND_BASH_TASK_TIMEOUT_S';
+export const COMMAND_MIN_AVAILABLE_MEMORY_MB_ENV = 'KIMI_CODE_COMMAND_MIN_AVAILABLE_MEMORY_MB';
 export const PRINT_WAIT_CEILING_S_ENV = 'KIMI_CODE_BACKGROUND_PRINT_WAIT_CEILING_S';
 export const PRINT_BACKGROUND_MODE_ENV = 'KIMI_CODE_BACKGROUND_PRINT_BACKGROUND_MODE';
 export const PRINT_MAX_TURNS_ENV = 'KIMI_CODE_BACKGROUND_PRINT_MAX_TURNS';
@@ -69,6 +71,7 @@ function parsePrintBackgroundMode(raw: string): PrintBackgroundMode | undefined 
 export const taskEnvBindings: EnvBindings<AgentTaskConfig> = envBindings(AgentTaskConfigSchema, {
   keepAliveOnExit: { env: KEEP_ALIVE_ON_EXIT_ENV, parse: parseBooleanEnv },
   bashTaskTimeoutS: { env: BASH_TASK_TIMEOUT_S_ENV, parse: parseNonNegativeInt },
+  commandMinAvailableMemoryMb: { env: COMMAND_MIN_AVAILABLE_MEMORY_MB_ENV, parse: parseNonNegativeInt },
   printWaitCeilingS: { env: PRINT_WAIT_CEILING_S_ENV, parse: parsePositiveInt },
   printBackgroundMode: { env: PRINT_BACKGROUND_MODE_ENV, parse: parsePrintBackgroundMode },
   printMaxTurns: { env: PRINT_MAX_TURNS_ENV, parse: parsePositiveInt },

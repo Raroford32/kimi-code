@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type {
+import {
   CascadeEngine,
-  CascadeHistoryEntry,
-  UnitStateChange,
+  type CascadeHistoryEntry,
+  type UnitStateChange,
 } from '#/_base/di/cascadeEngine';
 import { SyncDescriptor } from '#/_base/di/descriptors';
 import { CascadeConflictError } from '#/_base/di/errors';
@@ -598,6 +598,45 @@ describe('cascade engine — cross-scope orchestration (D9)', () => {
     parent.unprovide(IRoot);
     expect(events).toEqual(['-mid', '-mid', '-root']);
     expect(childB.cascade.stateOf(IMid)).toBe('Pending');
+    parent.dispose();
+  });
+
+  it('a change in one scope costs the same however many sibling scopes are alive', () => {
+    const scopesRechecked = (siblings: number): number => {
+      const parent = makeContainer();
+      parent.provide(IRoot, new SyncDescriptor(Root));
+      for (let i = 0; i < siblings; i += 1) {
+        parent.createChild(new ServiceCollection()).provide(IMid, new SyncDescriptor(Mid));
+      }
+      const child = parent.createChild(new ServiceCollection());
+      const recheck = vi.spyOn(CascadeEngine.prototype, '_recheckForCascade');
+      try {
+        child.provide(IMid, new SyncDescriptor(Mid));
+        expect(child.cascade.stateOf(IMid)).toBe('Active');
+        return recheck.mock.calls.length;
+      } finally {
+        recheck.mockRestore();
+        parent.dispose();
+      }
+    };
+
+    expect(scopesRechecked(200)).toBe(scopesRechecked(0));
+  });
+
+  it('a change anywhere wakes a unit whose dependency was created directly in the meantime', () => {
+    const parent = makeContainer(false);
+    parent.provide(IMid, new SyncDescriptor(Mid));
+    const waiting = parent.createChild(new ServiceCollection());
+    waiting.provide(ILeaf, new SyncDescriptor(Leaf));
+    const sibling = parent.createChild(new ServiceCollection());
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    parent.invokeFunction((a) => a.get(IMid));
+    expect(waiting.cascade.stateOf(ILeaf)).toBe('Pending');
+
+    sibling.provide(IExtra, new SyncDescriptor(Extra));
+
+    expect(waiting.cascade.stateOf(ILeaf)).toBe('Active');
+    vi.restoreAllMocks();
     parent.dispose();
   });
 

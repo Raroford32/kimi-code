@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type TestContext } from 'vitest';
 import { appendContext } from '../../agent/contextMemory/stubs';
 import { createControlledPromise } from '@antfu/utils';
 import { call, say, type FakeModel, type ModelRequest } from '@moonshot-ai/testkit/model';
@@ -633,6 +633,28 @@ describe('progressive tool disclosure end-to-end', () => {
     expect(alpha.calls).toBe(1);
     expect(inlineTool.calls).toBe(0);
     expect(updatedInlineTool.calls).toBe(1);
+  });
+
+  it('neither copies nor serializes the schema of an unchanged tool for a request, and still notices one changed in place', async () => {
+    const toolSelect = ctx.get(IAgentToolSelectService);
+    const request = async () => {
+      await toolSelect.prepareForRequest();
+      toolSelect.loadableToolsAnnouncement({ kind: 'snapshot', revision: 0, tools: [] }, false);
+    };
+    alpha.parameters['title'] = 'Alpha input';
+    await request();
+    const copy = vi.spyOn(globalThis, 'structuredClone');
+    const serialize = vi.spyOn(JSON, 'stringify');
+    onTestFinished(() => { vi.restoreAllMocks(); });
+
+    await request();
+    const serialized = serialize.mock.results.filter(({ value }) => String(value).includes('Alpha input'));
+    expect({ copied: copy.mock.calls.length, serialized: serialized.length }).toEqual({ copied: 0, serialized: 0 });
+
+    alpha.parameters['required'] = ['query'];
+    await request();
+    const known = ctx.get(IAgentStateService).get(toolSelectKey).current.find((tool) => tool.name === MCP_ALPHA);
+    expect(known?.parameters).toEqual({ ...alpha.parameters, required: ['query'] });
   });
 
   it('loads and dispatches a user tool registered through the domain service', async () => {

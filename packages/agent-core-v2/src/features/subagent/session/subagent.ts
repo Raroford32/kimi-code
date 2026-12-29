@@ -18,6 +18,8 @@ export type AgentRunRequest =
 export interface RunAgentOptions {
   readonly signal: AbortSignal;
   readonly onReady?: () => void;
+  readonly onModelAnswered?: () => void;
+  readonly onModelRefused?: (retryAfterMs: number | undefined) => void;
 }
 
 export interface AgentRunCompletion {

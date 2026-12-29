@@ -511,15 +511,33 @@ export class ConfigService extends Disposable implements IConfigService {
   }
 
   private freshEffective(domain?: string): ResolvedConfig {
-    const effective: ResolvedConfig = { ...this.validated };
-    this.applySectionEnvBindings(effective, false);
-    this.applyEnvOverlay(effective, false);
+    const only = domain === undefined ? undefined : this.sectionsBehind(domain);
+    const effective: ResolvedConfig = {};
+    for (const key of only ?? Object.keys(this.validated)) {
+      if (Object.hasOwn(this.validated, key)) effective[key] = this.validated[key];
+    }
+    this.applySectionEnvBindings(effective, false, only);
+    this.applyEnvOverlay(effective, false, only);
     for (const [key, fallback] of this.sectionFallbacks) {
       if (domain !== undefined && domain !== key) continue;
       const value = fallback.provide(effective[key]);
       if (value !== undefined) effective[key] = value;
     }
     return effective;
+  }
+
+  /** The sections that decide the value of `domain`: itself and those that overlays connect it with. */
+  private sectionsBehind(domain: string): ReadonlySet<string> | undefined {
+    const overlays = this.registry.listEffectiveOverlays();
+    const sections = new Set([domain]);
+    for (let known = 0; known < sections.size; ) {
+      known = sections.size;
+      for (const { domains } of overlays) {
+        if (domains === undefined) return undefined;
+        if (domains.some((name) => sections.has(name))) for (const name of domains) sections.add(name);
+      }
+    }
+    return sections;
   }
 
   diagnostics(): readonly ConfigDiagnostic[] {
@@ -879,10 +897,14 @@ export class ConfigService extends Disposable implements IConfigService {
     return names;
   }
 
-  private applySectionEnvBindings(effective: ResolvedConfig, reportErrors: boolean): void {
+  private applySectionEnvBindings(
+    effective: ResolvedConfig,
+    reportErrors: boolean,
+    only?: ReadonlySet<string>,
+  ): void {
     const getEnv = (name: string): string | undefined => this.bootstrap.getEnv(name);
     for (const section of this.registry.listSections()) {
-      if (section.env === undefined) continue;
+      if (section.env === undefined || only?.has(section.domain) === false) continue;
       const base = effective[section.domain];
       const envValues = this.sectionEnvNames(section).map(getEnv);
       const resolved = this.envSectionResolutions.get(section);
@@ -922,11 +944,16 @@ export class ConfigService extends Disposable implements IConfigService {
     }
   }
 
-  private applyEnvOverlay(effective: ResolvedConfig, reportErrors = true): void {
+  private applyEnvOverlay(
+    effective: ResolvedConfig,
+    reportErrors = true,
+    only?: ReadonlySet<string>,
+  ): void {
     const getEnv = (name: string): string | undefined => this.bootstrap.getEnv(name);
     const validate = (domain: string, value: unknown): unknown =>
       this.registry.validate(domain, value);
     for (const overlay of this.registry.listEffectiveOverlays()) {
+      if (only !== undefined && overlay.domains?.some((name) => only.has(name)) === false) continue;
       try {
         overlay.apply(effective, getEnv, validate);
       } catch (error) {

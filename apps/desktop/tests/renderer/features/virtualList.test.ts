@@ -171,3 +171,141 @@ describe('VirtualList', () => {
     expect(scroller.querySelector('.virtual-list, .virtual-space')).toBeNull();
   });
 });
+
+describe('VirtualList with measured rows', () => {
+  const GUESS = 20;
+  const rowHeight = (index: number): number => heights.get(index) ?? SIZE;
+  const heights = new Map<number, number>();
+  const options = reactive({ count: 1_000, full: false });
+  let resized: ((entries: ResizeObserverEntry[]) => void)[] = [];
+
+  function mountMeasured(): void {
+    app!.unmount();
+    app = createApp(defineComponent(() => () => h(VirtualList<number>, {
+      items: Array.from({ length: options.count }, (_, i) => i),
+      itemKey: (item: number) => `k${item}`,
+      itemSize: GUESS,
+      measured: true,
+      full: options.full,
+      scrollRoot: '.scroll-root',
+    }, {
+      default: ({ item }: { item: number }) => h('button', { class: 'row', 'data-key': `k${item}`, style: { height: `${rowHeight(item)}px` } }, String(item)),
+    })));
+    app.mount(scroller);
+  }
+
+  function heightOf(el: Element): number {
+    return parseFloat((el as HTMLElement).style.height);
+  }
+
+  function topOf(key: string): number {
+    let top = -rawTop;
+    for (const child of list().children) {
+      if (child === row(key)) return top;
+      top += heightOf(child);
+    }
+    throw new Error(`${key} is not mounted`);
+  }
+
+  const total = (): number => [...list().children].reduce((sum, child) => sum + heightOf(child), 0);
+
+  beforeEach(async () => {
+    heights.clear();
+    options.count = 1_000;
+    options.full = false;
+    resized = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: (entries: ResizeObserverEntry[]) => void) { resized.push(callback); }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    });
+    mountMeasured();
+    await nextTick();
+    await nextTick();
+  });
+
+  function reportResize(key: string): Promise<void> {
+    for (const callback of resized) callback([{ target: row(key)! } as unknown as ResizeObserverEntry]);
+    return nextTick();
+  }
+
+  it('takes the height of its rows from the page instead of the guess', () => {
+    expect(rows().length).toBeLessThan(40);
+    expect(total()).toBe(1_000 * SIZE);
+  });
+
+  it('keeps both ends of the list and the rows next to the focused one in the page, so that Tab reaches every row', async () => {
+    await scrollTo(400 * SIZE);
+    expect(rows()[0]).toBe('k0');
+    expect(rows().at(-1)).toBe('k999');
+    expect(rows()).toContain('k400');
+    expect(rows().length).toBeLessThan(40);
+    row('k400')!.focus();
+    row('k400')!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    await Promise.resolve();
+    await scrollTo(0);
+    const mounted = rows();
+    const focused = mounted.indexOf('k400');
+    expect(mounted.slice(focused - 1, focused + 2)).toEqual(['k399', 'k400', 'k401']);
+    expect(document.activeElement).toBe(row('k400'));
+  });
+
+  it('does not drop the row that is about to get the focus from one far outside the visible part', async () => {
+    await scrollTo(400 * SIZE);
+    row('k400')!.focus();
+    row('k400')!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    await Promise.resolve();
+    await scrollTo(0);
+    const next = row('k401')!;
+    const between = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(document.body);
+    row('k400')!.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: next }));
+    await nextTick();
+    expect(next.isConnected).toBe(true);
+    between.mockRestore();
+    next.focus();
+    await nextTick();
+    await nextTick();
+    expect(document.activeElement).toBe(next);
+    expect(rows()).toContain('k402');
+  });
+
+  it('keeps what the reader looks at in place when a row above it grows, and gives the row its own height for good', async () => {
+    await scrollTo(100 * SIZE);
+    const before = topOf('k101');
+    heights.set(95, 300);
+    row('k95')!.style.height = '300px';
+    await reportResize('k95');
+    expect(topOf('k101')).toBe(before);
+    expect(total()).toBe(999 * SIZE + 300);
+    await scrollTo(500 * SIZE);
+    expect(row('k95')).toBeNull();
+    expect(total()).toBe(999 * SIZE + 300);
+  });
+
+  it('forgets the heights it knew when a new font size changes all rows', async () => {
+    await scrollTo(20 * SIZE);
+    const mounted = rows();
+    for (let i = 0; i < 1_000; i++) heights.set(i, 48);
+    for (const key of mounted) row(key)!.style.height = '48px';
+    for (const callback of resized) callback(mounted.map((key) => ({ target: row(key)! }) as unknown as ResizeObserverEntry));
+    await nextTick();
+    await nextTick();
+    expect(total()).toBe(1_000 * 48);
+  });
+
+  it('renders every row on demand without replacing the ones on screen', async () => {
+    options.count = 200;
+    await nextTick();
+    const first = row('k0');
+    options.full = true;
+    await nextTick();
+    expect(rows()).toHaveLength(200);
+    expect(row('k0')).toBe(first);
+    expect(list().querySelector('.virtual-space')).toBeNull();
+    options.full = false;
+    await nextTick();
+    expect(rows().length).toBeLessThan(40);
+    expect(row('k0')).toBe(first);
+  });
+});

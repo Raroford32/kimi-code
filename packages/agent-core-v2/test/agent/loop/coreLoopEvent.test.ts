@@ -63,6 +63,37 @@ describe('CoreLoopEvent', () => {
       bus.dispose();
     }
   });
+
+  it('checks an event only against the listeners of its core event type', () => {
+    const typeReads = (otherListeners: number): number => {
+      const bus = new EventBusService();
+      const agent = stubAgentContext('main');
+      bus.activateAgent(agent);
+      const heard: string[] = [];
+      for (let index = 0; index < otherListeners; index += 1) {
+        onCoreLoopEvent(bus, 'llm.retry', () => heard.push('retry'));
+        onCoreTurnLifecycle(bus, { onStarted: () => heard.push('started') });
+      }
+      onCoreLoopEvent(bus, 'llm.delta.part', () => heard.push('delta'));
+      let reads = 0;
+      const delta = Object.defineProperty(
+        { turnId: 0, step: 1, block: 0, part: { type: 'text', text: 'a' } },
+        'type',
+        {
+          get: () => {
+            reads += 1;
+            return 'llm.delta.part';
+          },
+        },
+      ) as unknown as LoopEmitted;
+      bus.publish(new CoreLoopEvent({ agentId: 'main', event: delta }), agent);
+      expect(heard).toEqual(['delta']);
+      bus.dispose();
+      return reads;
+    };
+
+    expect(typeReads(100)).toBe(typeReads(0));
+  });
 });
 
 describe('onCoreTurnLifecycle', () => {

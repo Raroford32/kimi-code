@@ -68,6 +68,8 @@ import { LocalEnvironment } from '#/environment/localEnvironment';
 import { IAgentCronService } from '#/features/cron/cronService';
 import { IGoalDeadlineScheduler } from '#/features/goal/goalDeadlineScheduler';
 import { GoalDeadlineSchedulerService } from '#/features/goal/goalDeadlineSchedulerService';
+import { ICommandAdmissionService } from '#/app/commandAdmission/commandAdmission';
+import { IHostPressureService } from '#/features/swarm/app/hostPressure';
 import { IAgentGoalService } from '#/features/goal/goalService';
 import type { CreateGoalInput, GoalSnapshot, GoalToolResult } from '#/features/goal/types';
 import type { ApprovalRequest, ApprovalResponse } from '#/features/interaction/approval';
@@ -1166,6 +1168,10 @@ class PersistenceAppendLogStore implements IAppendLogStore {
     return false;
   }
 
+  pendingCount(): number {
+    return 0;
+  }
+
   unflushedCount(): number {
     return 0;
   }
@@ -1343,6 +1349,8 @@ export class AgentTestContext {
             }]),
           );
           reg.defineDescriptor(IGoalDeadlineScheduler, new SyncDescriptor(GoalDeadlineSchedulerService));
+          reg.defineInstance(IHostPressureService, { _serviceBrand: undefined, watch: () => toDisposable(() => {}) });
+          reg.defineInstance(ICommandAdmissionService, { _serviceBrand: undefined, admit: async () => ({ started: () => {}, movedToBackground: () => {}, ended: () => undefined }) });
           reg.defineInstance(IManagedPolicyOptions, {
             _serviceBrand: undefined,
             rootDir: `${TEST_HOME_DIR}/managed-policy`,

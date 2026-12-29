@@ -78,6 +78,28 @@ describe('sessionTasksToAppTasks', () => {
     expect(rows[0]?.suspendedReason).toBe('approval');
     expect(rows[1]?.suspendedReason).toBeUndefined();
   });
+
+  it('tells when a suspended subagent tries again, and only while it is running', () => {
+    const waiting = { phase: 'suspended', attempt: 3, retryAt: '2026-01-01T00:01:00.000Z' } as const;
+    const rows = sessionTasksToAppTasks([task('agent-1', 'subagent', 'running', waiting), task('agent-2', 'subagent', 'failed', waiting)], 's1');
+    expect(rows.map(({ attempt, retryAt }) => ({ attempt, retryAt }))).toEqual([
+      { attempt: 3, retryAt: '2026-01-01T00:01:00.000Z' },
+      { attempt: undefined, retryAt: undefined },
+    ]);
+  });
+
+  it('gives the reason a subagent failed, but does not mix how a command ended into its output', () => {
+    const rows = sessionTasksToAppTasks([
+      task('agent-1', 'subagent', 'failed', { error: 'Context window exceeded' }),
+      task('shell-1', 'shell', 'failed', { error: 'exit code 1' }),
+    ], 's1');
+    expect(rows.map((row) => row.text)).toEqual(['Context window exceeded', undefined]);
+  });
+
+  it('does not call a subagent failed when only its end is known', () => {
+    const [row] = sessionTasksToAppTasks([task('agent-1', 'subagent', 'ended', { agentId: 'a1' })], 's1');
+    expect(row).toMatchObject({ status: 'ended', subagentPhase: 'ended' });
+  });
 });
 
 describe('subagentDisplayName', () => {

@@ -11,7 +11,6 @@ import { sessionRuntimeStore } from '../../../src/renderer/client/stores/session
 import { sessionsStore } from '../../../src/renderer/client/stores/sessions';
 import { tasksStore } from '../../../src/renderer/client/stores/tasks';
 import { createFakeKimiWebApi } from '../../../src/renderer/client/testing/fakeKimiWebApi';
-import { createKimiI18n } from '../../../src/renderer/i18n';
 
 const AT = '2026-01-01T00:00:00.000Z';
 const SID = 's1';
@@ -74,20 +73,17 @@ describe('useTaskViews', () => {
     const { mainConversations } = useConversations();
     mainConversations.activate(SID, 'main');
     mainConversations.handleFrame(SID, 'main', { type: 'turns', turns: [turnWithBash('build', 'pnpm build')], has_more: false });
-    for (const task of tasks) tasksStore().upsertTask(SID, 'main', task);
+    for (const task of tasks) tasksStore().upsertTasks(SID, 'main', [task]);
     useSideChat().restoreSideChatTarget(SID, { agentId: 'agent-btw', seq: 1 });
     const { activeAppTasks, tasks: rows, findBashCommandForTask } = useTaskViews();
 
     expect(activeAppTasks.value.map((task) => task.id)).toEqual(['build']);
-    expect(rows.value).toMatchObject([{ id: 'build', kind: 'bash', state: 'done', meta: '$ pnpm build', timing: 'tasks.timingDone' }]);
+    expect(rows.value).toMatchObject([{ id: 'build', kind: 'bash', state: 'done', meta: '$ pnpm build', durationMs: 5_000 }]);
     expect(findBashCommandForTask(activeAppTasks.value[0]!)).toBe('pnpm build');
     expect(useTaskViews()).toBe(useTaskViews());
   });
 
-  it('tells what each subagent was asked and how long it has been working', () => {
-    vi.useFakeTimers({ now: new Date('2026-01-01T00:02:05.000Z') });
-    const i18n = createKimiI18n({ locale: 'en' });
-    setKimiClientDeps({ t: (key, params) => i18n.global.t(key, params ?? {}) });
+  it('tells what each subagent was asked, since when it works and how long it took', () => {
     sessionsStore().setActiveSessionId(SID);
     const { mainConversations } = useConversations();
     mainConversations.activate(SID, 'main');
@@ -102,19 +98,19 @@ describe('useTaskViews', () => {
     });
     for (const task of [
       subagent('one', { parentToolCallId: 'call-one' }),
-      subagent('linux', { parentToolCallId: 'call-swarm', swarmIndex: 1, state: 'completed', endedAt: '2026-01-01T00:01:10.000Z' }),
-      subagent('windows', { parentToolCallId: 'call-swarm', swarmIndex: 0, state: 'failed', startedAt: undefined }),
+      subagent('linux', { parentToolCallId: 'call-swarm', swarmIndex: 2, state: 'completed', endedAt: '2026-01-01T00:01:10.000Z' }),
+      subagent('windows', { parentToolCallId: 'call-swarm', swarmIndex: 1, state: 'failed', startedAt: undefined }),
       subagent('unknown', { parentToolCallId: 'call-empty', state: 'killed', startedAt: undefined }),
       subagent('loose'),
-    ]) tasksStore().upsertTask(SID, 'main', task);
+    ]) tasksStore().upsertTasks(SID, 'main', [task]);
     const { tasks: rows, swarmMembersByToolCallId } = useTaskViews();
 
-    expect(rows.value.map(({ id, meta, state, timing }) => ({ id, meta, state, timing }))).toEqual([
-      { id: 'one', meta: 'Read the changelog', state: 'run', timing: 'Running · 2:05' },
-      { id: 'linux', meta: 'Check Linux', state: 'done', timing: 'Done · 1m 10s' },
-      { id: 'windows', meta: 'Check Windows', state: 'fail', timing: 'failed' },
-      { id: 'unknown', meta: undefined, state: 'cancelled', timing: 'cancelled' },
-      { id: 'loose', meta: undefined, state: 'run', timing: 'Running · 2:05' },
+    expect(rows.value.map(({ id, meta, state, startedAt, durationMs }) => ({ id, meta, state, startedAt, durationMs }))).toEqual([
+      { id: 'one', meta: 'Read the changelog', state: 'run', startedAt: AT, durationMs: undefined },
+      { id: 'linux', meta: 'Check Linux', state: 'done', startedAt: AT, durationMs: 70_000 },
+      { id: 'windows', meta: 'Check Windows', state: 'fail', startedAt: undefined, durationMs: undefined },
+      { id: 'unknown', meta: undefined, state: 'cancelled', startedAt: undefined, durationMs: undefined },
+      { id: 'loose', meta: undefined, state: 'run', startedAt: AT, durationMs: undefined },
     ]);
     expect([...swarmMembersByToolCallId.value].map(([call, members]) => [call, members.map((member) => member.id)])).toEqual([
       ['call-one', ['one']],
@@ -123,9 +119,84 @@ describe('useTaskViews', () => {
     ]);
   });
 
+  it.each([
+    {
+      call: 'only new members',
+      input: { items: ['Check Windows', 'Check Linux'] },
+      members: [[1, 'agent-1'], [2, 'agent-2']],
+      asked: ['Check Windows', 'Check Linux'],
+    },
+    {
+      call: 'only resumed members',
+      input: { resume_agent_ids: { 'agent-7': 'Finish the audit', 'agent-3': 'Fix the tests' } },
+      members: [[1, 'agent-7'], [2, 'agent-3']],
+      asked: ['Finish the audit', 'Fix the tests'],
+    },
+    {
+      call: 'resumed members before new ones',
+      input: { items: ['Check Windows', 'Check Linux'], resume_agent_ids: { 'agent-7': 'Finish the audit' } },
+      members: [[1, 'agent-7'], [2, 'agent-8'], [3, 'agent-9']],
+      asked: ['Finish the audit', 'Check Windows', 'Check Linux'],
+    },
+  ] as const)('shows every swarm member its own task in a call with $call', ({ input, members, asked }) => {
+    sessionsStore().setActiveSessionId(SID);
+    const { mainConversations } = useConversations();
+    mainConversations.activate(SID, 'main');
+    mainConversations.handleFrame(SID, 'main', { type: 'turns', turns: [turnWithAgents([{ id: 'call-swarm', name: 'AgentSwarm', input }])], has_more: false });
+    for (const [swarmIndex, agentId] of members) {
+      tasksStore().upsertTasks(SID, 'main', [subagent(agentId, { agentId, parentToolCallId: 'call-swarm', swarmIndex })]);
+    }
+    expect(useTaskViews().tasks.value.map((row) => row.meta)).toEqual(asked);
+  });
+
+  it('rebuilds only what a changed member touches: its own row and the list of its own swarm', () => {
+    sessionsStore().setActiveSessionId(SID);
+    const member = (call: string, index: number, extra: Partial<SessionTask> = {}) =>
+      subagent(`${call}-${index}`, { parentToolCallId: call, swarmIndex: index, ...extra });
+    tasksStore().upsertTasks(SID, 'main', [
+      ...Array.from({ length: 500 }, (_, i) => member('finished', i + 1, { state: 'completed', endedAt: AT })),
+      ...Array.from({ length: 500 }, (_, i) => member('running', i + 1)),
+    ]);
+    const { activeAppTasks, tasks: rows, swarmMembersByToolCallId } = useTaskViews();
+    const before = { tasks: activeAppTasks.value, rows: rows.value, swarms: swarmMembersByToolCallId.value };
+
+    tasksStore().upsertTasks(SID, 'main', [member('running', 7, { state: 'completed', endedAt: AT })]);
+    const changed = <T extends { id: string }>(next: readonly T[], previous: readonly T[]) => next.filter((row, i) => row !== previous[i]).map((row) => row.id);
+    expect(changed(activeAppTasks.value, before.tasks)).toEqual(['running-7']);
+    expect(changed(rows.value, before.rows)).toEqual(['running-7']);
+    expect(changed(swarmMembersByToolCallId.value.get('running')!, before.swarms.get('running')!)).toEqual(['running-7']);
+    expect(swarmMembersByToolCallId.value.get('finished')).toBe(before.swarms.get('finished'));
+  });
+
+  it('does not rebuild any row while time passes', async () => {
+    vi.useFakeTimers();
+    sessionsStore().setActiveSessionId(SID);
+    tasksStore().upsertTasks(SID, 'main', [subagent('one'), subagent('two', { state: 'completed', endedAt: AT })]);
+    const { tasks: rows } = useTaskViews();
+    const before = rows.value;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(rows.value).toBe(before);
+  });
+
+  it('finds the newest task of an agent, the task of a call and the calls that can move to the background', () => {
+    sessionsStore().setActiveSessionId(SID);
+    tasksStore().upsertTasks(SID, 'main', [
+      subagent('one', { agentId: 'agent-1', parentToolCallId: 'call-agent', state: 'completed', endedAt: AT }),
+      subagent('loose', { agentId: 'agent-2' }),
+      subagent('one', { agentId: 'agent-1', parentToolCallId: 'call-swarm', swarmIndex: 1 }),
+      { taskId: 'build', kind: 'shell', state: 'running', detached: true, parentToolCallId: 'call-bash' },
+    ]);
+    const { byId, byCall, detachableCalls, withoutCall, agentsWithoutCall } = useTaskViews().taskLookup.value;
+    expect(byId.get('agent-1')?.parentToolCallId).toBe('call-swarm');
+    expect(byCall.get('call-agent')?.state).toBe('done');
+    expect([...detachableCalls]).toEqual(['call-swarm']);
+    expect(withoutCall.get('agent-2')?.id).toBe('loose');
+    expect(agentsWithoutCall).toEqual(['agent-2']);
+  });
+
   it('lists running subagents before the conversation that started them has been read', () => {
     sessionsStore().setActiveSessionId(SID);
-    tasksStore().upsertTask(SID, 'main', subagent('early', { parentToolCallId: 'call-one' }));
+    tasksStore().upsertTasks(SID, 'main', [subagent('early', { parentToolCallId: 'call-one' })]);
     expect(useTaskViews().tasks.value).toMatchObject([{ id: 'early', name: 'early', state: 'run', meta: undefined }]);
   });
 
@@ -134,12 +205,12 @@ describe('useTaskViews', () => {
     sessionsStore().setActiveSessionId(SID);
     const { tasks: rows } = useTaskViews();
     const numbers = () => Object.fromEntries(rows.value.map((row) => [row.id, row.swarmIndex]));
-    tasksStore().upsertTask(SID, 'main', subagent('second', { detached: true, startedAt: '2026-01-01T00:00:30.000Z' }));
-    tasksStore().upsertTask(SID, 'main', subagent('first', { detached: true, startedAt: '2026-01-01T00:00:10.000Z' }));
-    tasksStore().upsertTask(SID, 'main', subagent('inline'));
+    tasksStore().upsertTasks(SID, 'main', [subagent('second', { detached: true, startedAt: '2026-01-01T00:00:30.000Z' })]);
+    tasksStore().upsertTasks(SID, 'main', [subagent('first', { detached: true, startedAt: '2026-01-01T00:00:10.000Z' })]);
+    tasksStore().upsertTasks(SID, 'main', [subagent('inline')]);
     expect(numbers()).toEqual({ first: 0, second: 1, inline: undefined });
 
-    tasksStore().upsertTask(SID, 'main', subagent('earlier-but-late-news', { detached: true, startedAt: '2026-01-01T00:00:05.000Z' }));
+    tasksStore().upsertTasks(SID, 'main', [subagent('earlier-but-late-news', { detached: true, startedAt: '2026-01-01T00:00:05.000Z' })]);
     expect(numbers()).toEqual({ first: 0, second: 1, inline: undefined, 'earlier-but-late-news': 2 });
   });
 });

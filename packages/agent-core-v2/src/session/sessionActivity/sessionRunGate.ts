@@ -4,9 +4,10 @@ import type { SessionLockLease } from '#/persistence/interface/sessionLock';
 export interface ISessionRunGate {
   readonly _serviceBrand: undefined;
 
-  begin(): void;
-  acquire(): SessionLockLease;
-  tryAcquire(): SessionLockLease | undefined;
+  /** Each entry checks that no other process changed the session. For a subagent that means its own journal and the main one, otherwise every loaded one. */
+  begin(agentId?: string): void;
+  acquire(agentId?: string): SessionLockLease;
+  tryAcquire(agentId?: string): SessionLockLease | undefined;
   inFlightCount(): number;
 }
 

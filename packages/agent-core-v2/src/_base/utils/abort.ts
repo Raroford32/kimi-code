@@ -1,5 +1,5 @@
-export function abortError(message = 'Aborted'): Error {
-  const error = new Error(message);
+export function abortError(message = 'Aborted', options?: ErrorOptions): Error {
+  const error = new Error(message, options);
   error.name = 'AbortError';
   return error;
 }
@@ -23,6 +23,11 @@ export function userCancellationReason(): UserCancellationError {
 
 export function isUserCancellation(value: unknown): value is UserCancellationError {
   return value instanceof UserCancellationError;
+}
+
+/** Also true when the user ended what the work belonged to, such as a goal, which does not cancel the turn itself. */
+export function isStoppedByUser(reason: unknown): boolean {
+  return isUserCancellation(reason) || (reason instanceof Error && isUserCancellation(reason.cause));
 }
 
 export { abortedToolOutput } from '@moonshot-ai/core/utils/abort';

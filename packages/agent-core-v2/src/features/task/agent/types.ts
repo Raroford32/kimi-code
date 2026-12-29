@@ -46,6 +46,8 @@ export interface SubagentTaskInfo extends AgentTaskInfoBase {
   readonly stopCode?: string;
   readonly swarmIndex?: number;
   readonly stateReason?: string;
+  readonly attempt?: number;
+  readonly retryAt?: number;
   readonly resultSummary?: string;
 }
 

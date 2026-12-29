@@ -152,6 +152,8 @@ kimi
 | `KIMI_DISABLE_TELEMETRY` | 关闭匿名遥测上报 | `1`、`true`、`yes`、`y`（不区分大小写） |
 | `KIMI_CODE_PASSWORD` | 为 `kimi web` 本地服务设置并列鉴权密码；绑到非本机地址时建议设置，见 [安全注意](../guides/web.md#安全注意) | 任意非空字符串；未设置时仅 token 有效 |
 | `KIMI_CODE_SESSION_IDLE_RECLAIM_MS` | `kimi web` 会话空闲多久（毫秒）后从内存卸载；之后访问会自动恢复（默认 `1800000`；`0` 表示不卸载） | 非负整数；非法值会立即失败 |
+| `KIMI_CODE_SERVER_MAX_HEAP_MB` | `kimi web` 服务自身数据（会话、运行中的 Agent 等）最多使用多少内存（MB）。如果服务因为 [内存用尽](../guides/web.md#服务内存用尽了怎么办) 而停止，可以调大。默认是机器内存的一半；在容器或 systemd 单元里，是其内存上限的一半。通过 `NODE_OPTIONS` 设置的上限会取代默认值，这个变量又优先于两者。`0` 表示沿用 Node.js 的默认值（最多约 4 GB）。Agent 运行的命令不受影响 | 非负整数；非法值会立即失败 |
+| `KIMI_CODE_SERVER_COMMAND_PRIORITY` | 在 Linux 和 macOS 上，`kimi web` 里 Agent 运行的命令是否给服务让路。`low`（默认）时命令仍会用满空闲的 CPU 核心，但服务优先获得 CPU；在 Linux 上内存用尽时，系统也会先结束命令，再轮到服务。`normal` 时两者同等对待 | `low` 或 `normal`；非法值会立即失败 |
 | `KIMI_CODE_BACKGROUND_KEEP_ALIVE_ON_EXIT` | 会话关闭或退出时是否保留本机上仍在运行的后台 `Bash` 命令，优先级高于 `config.toml`。默认会停止它们 | 真值：`1`/`true`/`yes`/`on`；假值：`0`/`false`/`no`/`off` |
 | `KIMI_CODE_BACKGROUND_BASH_TASK_TIMEOUT_S` | 后台 `Bash` 任务的默认超时（秒），也用于前台命令转入后台后的重新计时，优先级高于 `[task] bash_task_timeout_s`；`0` 或未设置表示无超时 | 非负整数；非法值被忽略 |
 | `KIMI_CODE_BACKGROUND_PRINT_BACKGROUND_MODE` | `kimi -p` 主轮次结束后仍有后台任务待处理时的行为，优先级高于 `[task] print_background_mode` | `exit`、`drain` 或 `steer`；非法值被忽略 |
@@ -161,11 +163,20 @@ kimi
 | `KIMI_IMAGE_READ_BYTE_BUDGET` | 图片以内嵌方式发送时的单图字节预算，优先级高于 `config.toml` 的 `[image] read_byte_budget`（默认 `512000`） | 正整数；非法值被忽略 |
 | `KIMI_CODE_PLUGIN_MARKETPLACE_URL` | 覆盖 `/plugins` 加载的 marketplace JSON；默认根据 managed provider 配置或 `KIMI_CODE_BASE_URL` 派生 `${baseURL}/plugins/marketplace` | 也接受 `http://`、`file://` URL 和本地路径 |
 | `KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY` | 限制 AgentSwarm 可同时运行的 subagent 数量；不设置表示不限制 | 正整数；非法值会立即失败 |
-| `KIMI_CODE_SUBAGENT_SCOPE_CACHE_SIZE` | 保留在内存中的已完成 subagent scope 数量，超出后最旧的会被驱逐，恢复时从持久化状态按需重建（默认 `32`；`0` 或负数 = 不驱逐） | 整数；非法值会立即失败 |
-| `KIMI_CODE_SUBAGENT_SCOPE_EVICT_TIMEOUT_MS` | 单个 subagent scope 驱逐允许的最长时间（毫秒），超时后驱逐队列跳过它继续后续驱逐（默认 `15000`） | 正整数；非法值会立即失败 |
+| `KIMI_CODE_SUBAGENT_SCOPE_CACHE_SIZE` | 每个会话在内存中保留多少个空闲 subagent，便于快速恢复。超出后先释放最久未使用的，需要时再从磁盘加载。不设置时没有固定数量：只要本进程的存活数据低于 400 MB（可用堆的一半更小时，以一半为准），空闲 subagent 就会保留，所有会话合并计算。存活数据再多，垃圾回收就会让服务端明显停顿（`0` 或负数 = 不释放）。正在运行、已挂起或在客户端中打开的 subagent 不会被释放 | 整数；非法值会立即失败 |
+| `KIMI_CODE_SUBAGENT_SCOPE_EVICT_TIMEOUT_MS` | 释放单个空闲 subagent（包括保存其日志）允许的最长时间（毫秒），超时后改为释放另一个。超时的那个会继续保存，不会丢失数据（默认 `15000`） | 正整数；非法值会立即失败 |
 | `KIMI_SUBAGENT_TIMEOUT_MS` | 单个 `Agent` subagent 可运行的最长时间（毫秒），优先级高于 `config.toml` 的 `[subagent] timeout_ms` | 正整数；非法值回退到配置或默认值 |
 | `KIMI_CODE_SWARM` | 新建会话默认进入 swarm mode（含 `kimi -p`）；仍可在会话内通过 `/swarm off` 关闭 | 真值：`1`/`true`/`yes`/`on`；假值：`0`/`false`/`no`/`off`；未设置或其他值保持关闭 |
 | `KIMI_CODE_SWARM_TIMEOUT_MS` | `AgentSwarm` subagent 可运行的最长时间（毫秒），优先级高于 `config.toml` 的 `[swarm] timeout_ms` | 正整数；非法值回退到配置或默认值 |
+| `KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS` | 一次 `AgentSwarm` 调用最多包含的 subagent 数量，优先级高于 `[swarm] max_subagents`（默认 `1000`） | 正整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_LAUNCH_INTERVAL_MS` | swarm 两次启动 subagent 之间的固定间隔（毫秒），优先级高于 `[swarm] launch_interval_ms`（不设置则自动调整；`0` 表示第 1 个之后全部同时启动） | 非负整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_RETRY_MAX_DELAY_MS` | swarm 中被限流的 subagent 重试前的最长等待时间（毫秒），优先级高于 `[swarm] retry_max_delay_ms`（默认 `60000`；`0` 表示不设上限） | 非负整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_RETRY_BUDGET_MS` | swarm 的 subagent 持续被供应商拒绝多久（毫秒）后视为失败，优先级高于 `[swarm] retry_budget_ms`（默认 `0`，一直重试到成功） | 非负整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_STOP_GRACE_MS` | swarm 等待被停止的 subagent 结束的时间（毫秒），优先级高于 `[swarm] stop_grace_ms`（默认 `15000`；`0` 表示一直等待） | 非负整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_MAX_HEAP_PERCENT` | Kimi Code 保存的数据达到其可用内存上限的百分之多少时，swarm 的新 subagent 先等待，优先级高于 `[swarm] max_heap_percent`（默认 `70`；`0` 表示关闭） | `0` 到 `100` 的整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_MIN_AVAILABLE_MEMORY_MB` | 空闲内存（MB）低于此值时，swarm 的新 subagent 先等待，优先级高于 `[swarm] min_available_memory_mb`（默认为内存的 10%，最多 `4096`；`0` 表示关闭） | 非负整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_MAX_LOOP_DELAY_MS` | Kimi Code 的平均响应延迟（毫秒）超过此值时，swarm 的新 subagent 先等待，优先级高于 `[swarm] max_loop_delay_ms`（默认 `250`；`0` 表示关闭） | 非负整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_COMMAND_MIN_AVAILABLE_MEMORY_MB` | 新的 `Bash` 命令启动后需要保留的空闲内存（MB），仅在 Linux 上生效；会占用更多内存的命令[等其他命令结束后再启动](../reference/tools.md#shell)。优先级高于 `[task] command_min_available_memory_mb`（默认为内存的 15%，最多 `6144`；`0` 表示命令从不等待，也不等待 CPU） | 非负整数；非法值被忽略 |
 | `KIMI_CODE_IDENTITY_NAME` | Agent 在系统提示词中的自称，优先级高于 `config.toml` 的 `[identity] name`，不写回配置文件 | 任意非空字符串；空值视为未设置 |
 | `KIMI_CODE_IDENTITY_SLUG` | 协议标识（`User-Agent` 产品名、MCP 客户端名），优先级高于 `[identity] slug`；未设置时由名称派生 | 任意非空字符串；会转小写并将连续非字母数字字符折叠为 `-` |
 | `KIMI_CODE_BUILTIN_PRODUCT_SKILLS` | 是否向模型提供介绍 Kimi Code 自身的内置 Skills，优先级高于 `config.toml` 的 `builtin_product_skills` | 真值：`1`/`true`/`yes`/`on`；假值：`0`/`false`/`no`/`off` |

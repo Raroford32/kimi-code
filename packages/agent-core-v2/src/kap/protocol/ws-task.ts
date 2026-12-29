@@ -19,6 +19,8 @@ export const taskStateSchema = z.object({
   result_summary: z.string().optional(),
   error: z.string().optional(),
   state_reason: z.string().optional(),
+  attempt: z.number().int().positive().optional(),
+  retry_at: isoDateTimeSchema.optional(),
   model: z.string().optional(),
   thinking: z.string().optional(),
 });
@@ -37,6 +39,7 @@ export const taskListMessageSchema = z.object({
   session_id: z.string().min(1),
   agent_id: z.string().min(1),
   tasks: z.array(taskStateSchema),
+  ended_members: z.array(taskStateSchema).optional(),
 });
 export type TaskListMessage = z.infer<typeof taskListMessageSchema>;
 

@@ -10,6 +10,10 @@ interface WaitProgress {
 export function toolStatusText(fields: Readonly<Record<string, unknown>>): string | undefined {
   const { status, wait } = fields;
   if (typeof status !== 'string' || status.length === 0) return undefined;
+  const startWaitMs = fields['bash.start_wait_ms'];
+  if (typeof startWaitMs === 'number') {
+    return t({ en: status, zh: startWaitMs === 0 ? '正在等待其他命令，内存和 CPU 有余量后自动启动。' : `已等待其他命令 ${formatGoalElapsed(startWaitMs)}。` });
+  }
   if (!isWaitProgress(wait)) return status;
   const elapsed = formatGoalElapsed(wait.elapsedS * 1000);
   const timeout = formatGoalElapsed(wait.timeoutS * 1000);

@@ -84,13 +84,26 @@ describe('ScrollArea overscroll', () => {
   });
 });
 
+function componentCss(): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const sfc = readFileSync(resolve(here, '../../src/renderer/ui/components/ui/ScrollArea.vue'), 'utf8');
+  return Array.from(sfc.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g), (match) => match[1]).join('\n');
+}
+
+describe('ScrollArea in a box that only has a maximum height', () => {
+  it('sizes the viewport by the area itself, because a percentage of a maximum height is no limit', () => {
+    const ruleOf = (selector: string): string => new RegExp(`(?:^|\\n)\\${selector} \\{([^}]*)\\}`).exec(componentCss())![1]!;
+    expect(ruleOf('.ui-scroll-area')).toMatch(/display: flex;\s*flex-direction: column;/);
+    expect(ruleOf('.ui-scroll-area__viewport')).toMatch(/flex: 1 1 auto;[\s\S]*min-height: 0;/);
+    expect(ruleOf('.ui-scroll-area__viewport')).not.toMatch(/(?<!min-)height: \d+%/);
+  });
+});
+
 describe('ScrollArea focus styles', () => {
   it('keeps the viewport keyboard-scrollable without painting a focus ring on Shift or focus-visible', () => {
     const el = mount();
     expect(el.getAttribute('tabindex')).toBe('0');
-    const here = dirname(fileURLToPath(import.meta.url));
-    const sfc = readFileSync(resolve(here, '../../src/renderer/ui/components/ui/ScrollArea.vue'), 'utf8');
-    const css = Array.from(sfc.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g), (match) => match[1]).join('\n');
+    const css = componentCss();
     expect(css).toMatch(/\.ui-scroll-area__viewport:focus,\s*\.ui-scroll-area__viewport:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
     expect(css).not.toContain('outline: 2px solid var(--color-accent)');
   });

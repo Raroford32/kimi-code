@@ -19,6 +19,10 @@
 | | `long_session.reopen.*` | 另建 1 轮和 200 轮的会话。重启服务 12 次，每次先打开一个预热会话，再像应用那样用 WebSocket 订阅依次打开三个会话（每次换一个先后顺序），等到第一页回合。每次重启里，400 轮和 200 轮会话各减去同一次打开 1 轮会话的耗时，取中位数，再除以多出的轮数，得到每轮的成本 | 400 轮的每轮成本是 200 轮的 `REOPEN_GROWTH_LIMIT` 倍以上 |
 | | `long_session.rss.growth` | 第 30 轮和最后一轮服务进程 RSS 的比值，Windows 上不量 | 不报警 |
 | | `long_session.size.*` | 400 轮会话 `wire.jsonl` 的字节数和行数，最后一个请求的字节数 | 不报警 |
+| `swarm.perf.ts` | `swarm.member_cost.growth` | 只在 Linux 上量。同一个服务里依次跑 16、16、128、128、128、128 人的 swarm，第一个用来预热。每个成员平均用掉的主线程 CPU 时间，第一个 128 人的除以第二个 16 人的 | `MEMBER_COST_LIMIT` 倍以上 |
+| | `swarm.kept_memory.growth` | 每个 swarm 结束后强制回收一次，第四个 128 人 swarm 之后的堆除以第一个之后的。空闲子代理固定只留 32 个：产品默认按可用内存决定留多少，会盖住真正的泄漏 | `KEPT_MEMORY_LIMIT` 倍以上 |
+| | `swarm.small.*`、`swarm.large.*`、`swarm.last.*` | 每个成员的主线程毫秒数、`healthz` 的 p99、整个 swarm 的耗时、回收后的堆，分别取第二个 16 人、第一个和最后一个 128 人的 swarm | 不报警 |
+| | `swarm.health.over_800_ms`、`swarm.rss.peak` | 超过 800 ms 才答复的探测次数、服务进程 RSS 的峰值 | 不报警 |
 
 长会话把上下文窗口调到 8,000,000，免得自动压缩改变每轮的工作量；会话存储用产品默认的读模型。轮数是 `long-session.perf.ts` 里的常量 `TURNS`，两个上限都是在 400 轮下定的，改了轮数要重新校准：
 
@@ -46,7 +50,36 @@
 - 重开只用第二轮的数据。第一轮每次只重启 6 次，比值在 0.90 到 1.19 之间跳；改成 12 次以后，在 0.934 到 0.968 之间。1.24 也高于第一轮的每一个比值。
 - 原始毫秒数随机器差很多，例如没有回归时 `--version` 的中位数从 0.67 秒到 1.0 秒。同一次运行里的比值很稳，这是只按比值报警的依据。
 
+`swarm.perf.ts` 的 `MEMBER_COST_LIMIT` 和 `KEPT_MEMORY_LIMIT` 还没有按这条规则校准，现在的 1.3 只是占位。校准之前，这两项报警不能当作回归的证据。
+
 改了量法、轮数（`TURNS`）、重开的重启次数（`REOPEN_ROUNDS`）或每晚的启动轮数（`PERF_STARTUP_ROUNDS`），比值的分布会变，要照这个办法重新校准：在 Linux runner 上跑这套测试，看没有回归时的比值，再植入回归，看它报不报。
+
+## 单独跑一次 swarm 负载
+
+`swarm.perf.ts` 只看两个比值。要看一个版本能撑住多大的 swarm、什么会拖垮它，用同目录的 `swarm-load.ts`。它起真实的 `kimi web`，假模型、探测和客户端都在服务进程之外，每种负载写一份 JSON：
+
+```sh
+pnpm exec tsx tests/scenarios/perf/swarm-load.ts --out /tmp/swarm/before --entry /path/to/other/dist/main.mjs 127 logs
+pnpm exec tsx tests/scenarios/perf/swarm-load.ts --out /tmp/swarm/after 127 logs
+pnpm exec tsx tests/scenarios/perf/swarm-load.ts --compare /tmp/swarm/before /tmp/swarm/after
+```
+
+- 不写负载名就跑全部，要几个小时。不传 `--entry` 就用当前构建的 `apps/kimi-code/dist/main.mjs`。`--members <人数>` 改大小，`--env 名称=值` 给服务加环境变量，可以重复。中途按 Ctrl-C，它先停掉服务和假模型再退出，不写这一份结果。
+
+| 负载 | 内容 |
+|---|---|
+| `32`、`127`、`256`、`512`、`1000` | 这么多成员，每人 10 次模型请求，32 人里有一人打印 8 MiB 日志 |
+| `rounds`、`resume` | 连续四轮 127 个新成员；48 个成员，再恢复两次 |
+| `parent-failure`、`cancel`、`reconnect`、`rate-limit` | 40 个成员，中途取消目标、取消回合、断开页面 4 秒，或者让模型连续三分钟回 429 |
+| `histories` | 127 个成员，每人 45 次请求，上下文涨到约 560 KB |
+| `logs`、`logs-2g` | 127 个成员，每人用约 90 秒打印 8 MiB 日志；后一种放进 2 GiB 的内存 cgroup |
+| `memory-2g` | 127 个成员放进 2 GiB 的内存 cgroup |
+| `compilers` | 127 个成员，每人 3 条命令，每条占 4 秒 CPU 和 300 MiB 内存，和服务一起放进 4 GiB 的内存 cgroup |
+| `compilers-1000` | 1,000 个成员，每人 1 条同样的命令，和服务一起放进 8 GiB 的内存 cgroup |
+
+- 带内存上限的负载要 cgroup v2，还要 root 或免密 `sudo`。进程会被内核杀掉，所以别把上限设得接近本机内存。
+- `--cpu-profile` 录整段主线程，`--cpu-slices` 每 20 秒存一段，服务崩溃也留得下前面的。`--heap-snapshot` 在成员全部启动后和结束后各存一份堆快照，会让服务停几秒，别和延迟一起看。
+- 每个大小只跑一次时，差几成可能只是噪声。要下结论，两边各跑两次以上。
 
 ## 本地运行
 
@@ -69,4 +102,4 @@ pnpm exec vitest run --config tests/scenarios/perf/vitest.config.ts
 - `PERF_RELEASE_ENTRY` 是要比的正式版 `dist/main.mjs` 的绝对路径，版本号从它上两层的 `package.json` 读。指向当前构建自己的 `apps/kimi-code/dist/main.mjs`，就是同一个构建自己和自己比，可以看本机的噪声。
 - `PERF_STARTUP_ROUNDS` 默认 5，每晚 15。长会话固定跑 `TURNS` 轮，不能用环境变量改。
 - 设了 `PERF_METRICS_DIR`，每个文件再写一份 schema 1 的指标文件，`commit` 取 `GITHUB_SHA`，没有就取本地的 `git rev-parse HEAD`。
-- 只跑一个文件，就在命令后面加 `startup` 或 `long-session`。
+- 只跑一个文件，就在命令后面加 `startup`、`long-session` 或 `swarm`。`swarm` 不需要 `PERF_RELEASE_ENTRY`。

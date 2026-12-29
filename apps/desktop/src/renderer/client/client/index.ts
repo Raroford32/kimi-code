@@ -1,7 +1,6 @@
 export * from './types';
 export * from './attachmentsToContent';
 export * from './sideChatDrafts';
-export * from './useTaskClock';
 export * from './useSideChat';
 export * from './useModelProviderState';
 export type { ChatGateVerdict } from '../lib/chatGate';

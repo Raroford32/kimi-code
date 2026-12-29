@@ -19,6 +19,7 @@ import type { IHostProcessService } from '#/os/interface/hostProcess';
 import { IAgentEnvironmentService } from '#/agent/environmentBinding/agentEnvironment';
 import type { Environment } from '#/environment/environment';
 import { ISessionSkillCatalog } from '#/features/skill/session/skillCatalog';
+import { ISessionContext } from '#/session/sessionContext/sessionContext';
 import { ISessionWorkspaceContext } from '#/session/workspaceContext/workspaceContext';
 import {
   type PathClass,
@@ -37,7 +38,7 @@ import {
   DEFAULT_TIMEOUT_MS,
   MAX_OUTPUT_BYTES,
   shouldRetryRipgrepEagain,
-  type RunRgResult,
+  type RunRgOutcome,
 } from '#/os/backends/node-local/tools/runRg';
 import {
   anchorPattern,
@@ -50,12 +51,12 @@ import {
   findIgnoredPaths,
   gitignoreAppliesWithoutRepository,
   ignoredPathsNotice,
-  isIgnoredDirectory,
   prepareSearchToolContext,
   relativizeIfUnder,
   rgFileFilterArgs,
   type RgFileFilter,
   rgSearchCwd,
+  searchNamedDirectory,
   withPinnedSearchEnvironment,
 } from '../searchShared';
 import GREP_DESCRIPTION from './grep.md?raw';
@@ -90,6 +91,7 @@ export class GrepTool implements IGrepTool {
     @ISessionSkillCatalog private readonly skillCatalog?: ISessionSkillCatalog,
     @IOAuthService private readonly auth?: IOAuthService,
     @IAgentPermissionRulesService private readonly permissionRules?: IAgentPermissionRulesService,
+    @ISessionContext private readonly session?: ISessionContext,
   ) {}
 
   async prepare({ args }: ToolPrepareContext<GrepInput>): Promise<ToolPreparation<GrepPrepared>> {
@@ -203,77 +205,58 @@ export class GrepTool implements IGrepTool {
         args.include_ignored !== true &&
         (await gitignoreAppliesWithoutRepository(fs, target.directory, workspace, pathClass)),
     };
-    const filter: RgFileFilter = {
-      ...requested,
-      includeIgnored:
-        requested.includeIgnored ||
-        (!target.isFile && (await isIgnoredDirectory(fs, processService, rgPath, requested, workspace, pathClass, signal))),
-    };
-
-    let runResult: RunRgResult;
-    try {
-      const firstRun = await runRgWithoutDenied(
-        processService,
-        buildRgArgs(rgPath, args, filter, target.operand),
-        signal,
-        target.cwd,
-        outputFilter,
-      );
-      if (firstRun.kind === 'aborted') {
-        return failedToolReturn('Grep aborted');
-      }
-      runResult = firstRun;
-
-      if (shouldRetryRipgrepEagain(runResult)) {
-        const retryRun = await runRgWithoutDenied(
+    const runSearch = async (filter: RgFileFilter, runSignal: AbortSignal): Promise<GrepRun> => {
+      const start = (singleThreaded: boolean) =>
+        runRgWithoutDenied(
           processService,
-          buildRgArgs(rgPath, args, filter, target.operand, true),
-          signal,
+          buildRgArgs(rgPath, args, filter, target.operand, singleThreaded),
+          runSignal,
           target.cwd,
           outputFilter,
         );
-        if (retryRun.kind === 'aborted') {
-          return failedToolReturn('Grep aborted');
-        }
-        runResult = retryRun;
+      let run = await start(false);
+      if (run.kind === 'result' && shouldRetryRipgrepEagain(run)) run = await start(true);
+      if (run.kind === 'aborted') return { run, stdoutText: '', listed: [] };
+
+      const isCut = run.bufferTruncated || run.timedOut;
+      let skippedPaths: string | undefined;
+      if (run.exitCode !== 0 && run.exitCode !== 1 && !isCut) {
+        skippedPaths = target.isFile ? undefined : describeSkippedPaths(run.stderrText);
+        if (skippedPaths === undefined) return { run, stdoutText: '', listed: undefined };
       }
+      const stdoutText = isCut ? omitIncompleteTrailingRecord(run.stdoutText, mode) : run.stdoutText;
+      const listed = parseRipgrepOutput(stdoutText, mode);
+      const ignored = target.isFile
+        ? undefined
+        : await findIgnoredPaths(processService, rgPath, filter, recordPaths(listed), runSignal);
+      return { run, stdoutText, listed, ignored, skippedPaths };
+    };
+
+    let found: GrepRun;
+    try {
+      found = target.isFile
+        ? await runSearch(requested, signal)
+        : await searchNamedDirectory(
+            { environment, rgPath, filter: requested, workspace, pathClass, signal, session: this.session },
+            runSearch,
+            ({ listed = [], ignored }) => (ignored === undefined ? [] : recordPaths(listed).filter((path) => !ignored.has(path))),
+          );
     } catch (error) {
       return failedToolReturn(formatSpawnError(error, environment));
     }
-
-    const { exitCode, stderrText, bufferTruncated, stderrTruncated, timedOut } = runResult;
-    let { stdoutText } = runResult;
-
-    let skippedPaths: string | undefined;
-    if (exitCode !== 0 && exitCode !== 1 && !timedOut && !bufferTruncated) {
-      skippedPaths = target.isFile ? undefined : describeSkippedPaths(stderrText);
-      if (skippedPaths === undefined) {
-        return failedToolReturn(formatRipgrepError(exitCode, stderrText, stderrTruncated));
-      }
+    const { run: runResult, stdoutText, listed, ignored, skippedPaths } = found;
+    if (runResult.kind === 'aborted') {
+      return failedToolReturn('Grep aborted');
     }
-
-    if (bufferTruncated || timedOut) {
-      stdoutText = omitIncompleteTrailingRecord(stdoutText, mode);
+    const { bufferTruncated, timedOut } = runResult;
+    if (listed === undefined) {
+      return failedToolReturn(formatRipgrepError(runResult.exitCode, runResult.stderrText, runResult.stderrTruncated));
     }
     if (timedOut && stdoutText.trim() === '') {
       return failedToolReturn(
         `Grep timed out after ${String(DEFAULT_TIMEOUT_MS / 1000)}s. Try a more specific path or pattern.`,
       );
     }
-    if (signal.aborted) {
-      return failedToolReturn('Grep aborted');
-    }
-
-    const listed = parseRipgrepOutput(stdoutText, mode);
-    const ignored = target.isFile
-      ? undefined
-      : await findIgnoredPaths(
-          processService,
-          rgPath,
-          filter,
-          listed.flatMap((line) => (line.kind === 'record' ? [line.filePath] : [])),
-          signal,
-        );
     if (signal.aborted) {
       return failedToolReturn('Grep aborted');
     }
@@ -397,6 +380,15 @@ export class GrepTool implements IGrepTool {
     entries.sort((a, b) => b.mtime - a.mtime || comparePaths(a.path, b.path));
     return entries.map((entry) => entry.line);
   }
+}
+
+interface GrepRun {
+  readonly run: RunRgOutcome;
+  readonly stdoutText: string;
+  /** Undefined when ripgrep rejected the search. */
+  readonly listed: readonly ParsedGrepLine[] | undefined;
+  readonly ignored?: ReadonlySet<string>;
+  readonly skippedPaths?: string;
 }
 
 interface SearchTarget {
@@ -601,6 +593,10 @@ function parseRipgrepOutput(text: string, mode: GrepMode): ParsedGrepLine[] {
     cursor = lineEnd >= 0 ? lineEnd + 1 : text.length;
   }
   return records;
+}
+
+function recordPaths(lines: readonly ParsedGrepLine[]): string[] {
+  return lines.flatMap((line) => (line.kind === 'record' ? [line.filePath] : []));
 }
 
 // ripgrep reports a match in a binary file as a sentence, without the NUL that ends other paths.

@@ -61,6 +61,8 @@ export const ResolveDetachableTaskKey: InjectionKey<(toolCallId: string) => bool
 export const ResolveSwarmMembersKey: InjectionKey<(toolCallId: string) => SwarmMember[] | undefined> =
   Symbol('resolveSwarmMembers');
 
+export const RenderAllRowsKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol('renderAllRows');
+
 export const ModelDisplayKey: InjectionKey<(alias: string | undefined) => string | undefined> =
   Symbol('modelDisplay');
 

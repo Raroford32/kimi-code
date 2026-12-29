@@ -105,7 +105,7 @@ test('a rate-limited swarm member is queued again and finishes', async ({ agent,
     say('Found one problem in this file.'),
   );
   const suspended = agent.once('subagent.suspended');
-  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.now() });
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'], now: Date.now() });
 
   await agent.rpc.prompt({ input: [{ type: 'text', text: 'Review both files.' }] });
   const ended = agent.untilTurnEnd();
@@ -140,3 +140,19 @@ test('a swarm member rejected with 403 is not queued again when the message ment
   expect(clientEvents(agent, 'subagent.suspended')).toEqual([]);
   expect(clientReasons(agent)).toEqual([message, message]);
 });
+
+for (const type of ['exceeded_current_quota_error', 'insufficient_quota']) {
+  test(`swarm members of an account without quota (${type}) are not queued again`, async ({ agent, model }) => {
+    const message = 'You exceeded your current quota, please check your plan and billing details.';
+    await agent.rpc.enterSwarm({ trigger: 'manual' });
+    model.script(swarm(), say('Reported.'));
+    model.lane('subagent').script(httpError(429, { message, type }), httpError(429, { message, type }));
+
+    await ask(agent, 'Review both files.');
+
+    const result = model.requests('main').at(-1)!.texts('tool').at(-1)!;
+    expect(result.split(`outcome="failed">${message}</subagent>`)).toHaveLength(3);
+    expect(clientEvents(agent, 'subagent.suspended')).toEqual([]);
+    expect(clientReasons(agent)).toEqual([message, message]);
+  });
+}

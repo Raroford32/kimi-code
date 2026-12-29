@@ -5,6 +5,7 @@ import type { Environment } from '#/environment/environment';
 import {
   DEFAULT_TIMEOUT_MS,
   MAX_OUTPUT_BYTES,
+  type RunRgOutcome,
   shouldRetryRipgrepEagain,
 } from '#/os/backends/node-local/tools/runRg';
 import type { IHostEnvironment } from '#/os/interface/hostEnvironment';
@@ -13,6 +14,7 @@ import { isHostFsNotFound } from '#/os/interface/hostFsErrors';
 import type { IHostProcessService } from '#/os/interface/hostProcess';
 import { IAgentEnvironmentService } from '#/agent/environmentBinding/agentEnvironment';
 import { ISessionSkillCatalog } from '#/features/skill/session/skillCatalog';
+import { ISessionContext } from '#/session/sessionContext/sessionContext';
 import { ISessionWorkspaceContext } from '#/session/workspaceContext/workspaceContext';
 import { ITelemetryService } from '#/app/telemetry/telemetry';
 import { IOAuthService } from '#/features/auth/auth';
@@ -48,12 +50,12 @@ import {
   findIgnoredPaths,
   gitignoreAppliesWithoutRepository,
   ignoredPathsNotice,
-  isIgnoredDirectory,
   prepareSearchToolContext,
   relativizeIfUnder,
   rgFileFilterArgs,
   type RgFileFilter,
   rgSearchCwd,
+  searchNamedDirectory,
   withPinnedSearchEnvironment,
 } from '../searchShared';
 import globDescription from './glob.md?raw';
@@ -83,6 +85,7 @@ export class GlobTool implements IGlobTool {
     @ISessionSkillCatalog private readonly skillCatalog?: ISessionSkillCatalog,
     @IOAuthService private readonly auth?: IOAuthService,
     @IAgentPermissionRulesService private readonly permissionRules?: IAgentPermissionRulesService,
+    @ISessionContext private readonly session?: ISessionContext,
   ) {}
 
   get description(): string {
@@ -227,36 +230,31 @@ export class GlobTool implements IGlobTool {
         args.include_ignored !== true &&
         (await gitignoreAppliesWithoutRepository(fs, named.directory, workspace, env.pathClass)),
     };
-    const filter: RgFileFilter = {
-      ...requested,
-      includeIgnored:
-        requested.includeIgnored ||
-        (await isIgnoredDirectory(fs, processService, rgPath, requested, workspace, env.pathClass, signal)),
+    const runSearch = async (filter: RgFileFilter, runSignal: AbortSignal): Promise<GlobRun> => {
+      const start = async (singleThreaded: boolean) => {
+        const rgArgs = buildRgArgs(rgPath, filter, singleThreaded, outputFilter !== undefined);
+        const listing = await runRgWithoutDenied(processService, rgArgs, runSignal, searchCwd, outputFilter);
+        return listing.kind === 'aborted' ? listing : { ...listing, stdoutText: listing.stdoutText.replaceAll('\0', '\n') };
+      };
+      let run = await start(false);
+      if (run.kind === 'result' && shouldRetryRipgrepEagain(run)) run = await start(true);
+      if (run.kind === 'aborted') return { run, listed: [] };
+      const listed = splitCompletePaths(run.stdoutText, run.bufferTruncated || run.timedOut);
+      return { run, listed, ignored: await findIgnoredPaths(processService, rgPath, filter, listed, runSignal) };
     };
-    const listFiles = async (singleThreaded: boolean) => {
-      const rgArgs = buildRgArgs(rgPath, filter, singleThreaded, outputFilter !== undefined);
-      const listing = await runRgWithoutDenied(processService, rgArgs, signal, searchCwd, outputFilter);
-      return listing.kind === 'aborted' ? listing : { ...listing, stdoutText: listing.stdoutText.replaceAll('\0', '\n') };
-    };
-    let run;
+    let found: GlobRun;
     try {
-      run = await listFiles(false);
+      found = await searchNamedDirectory(
+        { environment, rgPath, filter: requested, workspace, pathClass: env.pathClass, signal, session: this.session },
+        runSearch,
+        ({ listed, ignored }) => (ignored === undefined ? [] : listed.filter((path) => !ignored.has(path))),
+      );
     } catch (error) {
       return { isError: true, output: formatSpawnError(error, environment) };
     }
+    const { run, listed, ignored } = found;
     if (run.kind === 'aborted') {
       return { isError: true, output: 'Glob aborted' };
-    }
-
-    if (shouldRetryRipgrepEagain(run)) {
-      try {
-        run = await listFiles(true);
-      } catch (error) {
-        return { isError: true, output: formatSpawnError(error, environment) };
-      }
-      if (run.kind === 'aborted') {
-        return { isError: true, output: 'Glob aborted' };
-      }
     }
 
     const { exitCode, stdoutText, stderrText, bufferTruncated, timedOut } = run;
@@ -274,11 +272,6 @@ export class GlobTool implements IGlobTool {
       return { isError: true, output: 'Glob aborted' };
     }
 
-    const listed = splitCompletePaths(stdoutText, bufferTruncated || timedOut);
-    const ignored = await findIgnoredPaths(processService, rgPath, filter, listed, signal);
-    if (signal.aborted) {
-      return { isError: true, output: 'Glob aborted' };
-    }
     const rawPaths = listed.filter((p) => ignored?.has(p) !== true).map((p) => resolve(named.directory, p));
 
     const kept: string[] = [];
@@ -380,6 +373,11 @@ export class GlobTool implements IGlobTool {
   }
 }
 
+interface GlobRun {
+  readonly run: RunRgOutcome;
+  readonly listed: readonly string[];
+  readonly ignored?: ReadonlySet<string>;
+}
 
 function buildRgArgs(rgPath: string, filter: RgFileFilter, singleThreaded: boolean, nullSeparated: boolean): string[] {
   const cmd: string[] = [rgPath];
