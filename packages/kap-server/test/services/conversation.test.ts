@@ -15,6 +15,7 @@ import {
   ISessionManager,
   ISessionMetadata,
   ISessionStateService,
+  ISessionSubagentScopeCacheService,
   makeAgentScopeContext,
   type AgentContext,
   type IAgentScopeHandle,
@@ -2896,7 +2897,12 @@ describe('conversations of a session', () => {
       return agent;
     };
     const metadata = { read: async () => ({ agents: Object.fromEntries(ids.map((id) => [id, {}])) }) };
-    const services = new Map<unknown, unknown>([[IAgentLifecycleService, lifecycle], [ISessionMetadata, metadata], [ISessionStateService, { has: () => false }]]);
+    const services = new Map<unknown, unknown>([
+      [IAgentLifecycleService, lifecycle],
+      [ISessionMetadata, metadata],
+      [ISessionStateService, { has: () => false }],
+      [ISessionSubagentScopeCacheService, { lookedUp: () => {}, restored: () => {} }],
+    ]);
     const session = { id: 's1', accessor: { get: (id: unknown) => services.get(id) } };
     const manager = { list: () => [session], get: () => session, resume: async () => session };
     const core = { accessor: { get: (id: unknown) => (id === ISessionManager ? manager : undefined) } } as unknown as Scope;
