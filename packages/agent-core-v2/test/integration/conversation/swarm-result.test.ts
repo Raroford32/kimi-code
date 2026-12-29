@@ -96,11 +96,10 @@ it('after a large swarm the model sees every subagent, and one Read returns the 
   expect(rows.map(({ attributes }) => [attributes['agent_id'], attributes['item'], attributes['outcome']])).toEqual(
     lineCounts.map((_, index) => [`agent-${index}`, `src/module-${index}.ts`, index === 5 ? 'failed' : 'completed']),
   );
-  for (const [index, { attributes, report }] of rows.entries()) {
+  expect(rows.map(({ report }) => report)).toEqual(rows.map(({ attributes, report }, index) => {
     const full = index === 5 ? 'Subagent timed out.' : reportOf(index, lineCounts[index]!);
-    if (attributes['truncated'] === undefined) expect(report).toBe(full);
-    else expect(full.startsWith(report.slice(0, -1))).toBe(true);
-  }
+    return attributes['truncated'] === undefined ? full : `${full.slice(0, report.length - 1)}…`;
+  }));
   const cut = rows.filter(({ attributes }) => attributes['truncated'] === 'true');
   expect(cut).toHaveLength(lineCounts.filter((lines, index) => lines === 90 && index !== 5).length);
   expect(Math.min(...cut.map(({ report }) => report.length))).toBeGreaterThan(1500);

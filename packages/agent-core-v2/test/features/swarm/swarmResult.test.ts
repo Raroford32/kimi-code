@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { clipSwarmResult, renderSwarmResult, type SwarmMemberResult } from '#/features/swarm/tools/agent-swarm/swarmResult';
@@ -52,14 +52,13 @@ describe('a clipped swarm result', () => {
       const smallest = clipSwarmResult(members, 0, '/tasks/output.log').length;
       expect(clipped.length).toBeLessThanOrEqual(Math.max(maxChars, smallest));
       const lines = full.split('\n');
-      for (const [index, { attributes, report }] of rows.entries()) {
-        if (attributes['truncated'] === undefined) {
-          expect(report).toBe(fullRows[index]!.report);
-          continue;
-        }
-        const [first, last] = attributes['lines']!.split('-').map(Number) as [number, number];
-        expect(lines.slice(first - 1, last).join('\n')).toBe(fullRows[index]!.source);
-      }
+      const linesAt = (range: string): string => {
+        const [first, last] = range.split('-').map(Number) as [number, number];
+        return lines.slice(first - 1, last).join('\n');
+      };
+      expect(rows.map(({ attributes, report }) => (attributes['truncated'] === undefined ? report : linesAt(attributes['lines']!)))).toEqual(
+        fullRows.map(({ report, source }, index) => (rows[index]!.attributes['truncated'] === undefined ? report : source)),
+      );
     }), { seed: 1027, numRuns: 300 });
   });
 

@@ -23,10 +23,11 @@ afterEach(() => {
 });
 
 it('sends the first state at once, about four a second after that, and always the last one', () => {
-  for (let completed = 0; completed <= TOTAL; completed += 1) {
-    reporter.report(progressAt(completed));
-    if (completed === 0) expect(published).toHaveLength(1);
+  reporter.report(progressAt(0));
+  expect(published).toHaveLength(1);
+  for (let completed = 1; completed <= TOTAL; completed += 1) {
     vi.advanceTimersByTime(2);
+    reporter.report(progressAt(completed));
   }
   expect(published.length).toBeLessThanOrEqual(1 + (TOTAL + 1) * 2 / 250 + 1);
   expect(published.length).toBeGreaterThan(5);
