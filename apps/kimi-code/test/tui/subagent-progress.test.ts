@@ -156,6 +156,26 @@ describe('the panel of agents that work through a list', () => {
     expect(live.screen()).toMatch(/Review files ─ moonshot-v1 · high/);
   });
 
+  it('says what the swarm waits for until it goes on', async () => {
+    const live = await runMembers();
+    const report = (wait: Record<string, unknown>): void => {
+      const swarmProgress = { total: 2, queued: 0, running: 1, suspended: 0, completed: 1, failed: 0, aborted: 0, ...wait };
+      live.emit({ type: 'tool.updated', turnId: 1, toolCallId: 's1', status: 'running', detached: false, fields: { 'swarm.progress': swarmProgress } });
+    };
+    expect(live.screen()).toContain('Working…  ━');
+
+    report({ wait_reason: 'rate_limit', next_attempt_at: new Date(Date.now() + 30_000).toISOString() });
+    expect(live.screen()).toContain('Working… rate limited · next try in 30s  ━');
+    await settle(10_000);
+    expect(live.screen()).toContain('Working… rate limited · next try in 20s  ━');
+
+    report({ wait_reason: 'host_pressure' });
+    expect(live.screen()).toContain('Working… machine busy  ━');
+
+    report({});
+    expect(live.screen()).toContain('Working…  ━');
+  });
+
   it('marks only the unfinished members as stopped when the user stops the turn', async () => {
     const live = await runMembers();
     live.emit(interrupt);

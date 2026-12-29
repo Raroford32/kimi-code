@@ -25,6 +25,17 @@ export interface TaskStarted {
   readonly info: AgentTaskInfo;
 }
 
+export interface TaskUpdatedPayload {
+  readonly agentId: string;
+  readonly info: AgentTaskInfo;
+}
+
+export class TaskUpdated extends AgentEvent2<TaskUpdatedPayload> {
+  static override readonly type = 'task.updated';
+  static override readonly observable = true;
+}
+export interface TaskUpdated extends TaskUpdatedPayload {}
+
 const taskTerminatedSchema = z.object({
   agentId: z.string(),
   info: allowMissing(z.custom<AgentTaskInfo>()),
@@ -55,6 +66,9 @@ export const taskKey = defineState('task', (): TaskModelState => new Map()).repl
   schema: z.custom<TaskModelState>(),
 })
   .on(TaskStarted, (s, e) => {
+    s.set(e.info.taskId, e.info);
+  })
+  .on(TaskUpdated, (s, e) => {
     s.set(e.info.taskId, e.info);
   })
   .on(TaskTerminated, (s, e, ctx) => {

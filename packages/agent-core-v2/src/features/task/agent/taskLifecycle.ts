@@ -6,7 +6,7 @@ import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { IEventDispatcher } from '#/state/eventDispatcher';
 
 import { agentTaskInfo } from './handler';
-import { TaskStarted, TaskTerminated } from './taskOps';
+import { TaskStarted, TaskTerminated, TaskUpdated } from './taskOps';
 import { createTaskCompletionEntry, INLINE_OUTPUT_BYTES } from './taskOutput';
 import type { AgentTaskInfo } from './types';
 import { IAgentToolExecutorService, type AgentToolExecutionHandler } from '#/agent/toolExecutor/toolExecutor';
@@ -48,6 +48,10 @@ export class AgentTaskLifecycleBridge extends Service {
       agentId: this.agentId,
       info: { ...info, status: 'running', endedAt: null },
     }));
+  }
+
+  updated(info: AgentTaskInfo): void {
+    void this.dispatcher.dispatch(new TaskUpdated({ agentId: this.agentId, info }));
   }
 
   terminated(info: AgentTaskInfo): void {

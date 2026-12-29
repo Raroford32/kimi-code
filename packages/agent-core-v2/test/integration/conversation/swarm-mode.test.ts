@@ -126,7 +126,7 @@ it('a swarm runs one subagent per item, reports each of them, and can continue t
 });
 
 it('a swarm call that cannot work starts no subagent', async () => {
-  await open();
+  await open({ initialConfig: { swarm: { maxSubagents: 128 } } });
   await session.rpc.enterSwarm({ trigger: 'manual' });
   const many = Array.from({ length: 129 }, (_, index) => `src/${index}.ts`);
 
@@ -286,7 +286,8 @@ it.each([false, true])('the model sees the same AgentSwarm tool whether swarm mo
   expect(offered).toEqual([offered[0], offered[0], offered[0]]);
   expect(offered[0]?.description).toContain('{{item}}');
   expect(offered[0]?.description).not.toContain('Available models');
-  expect(offered[0]?.parameters).toMatchObject({ properties: { subagent_type: { type: 'string' }, model: { type: 'string' } } });
+  expect(offered[0]?.description).toContain('AgentSwarm supports up to 1000 subagents');
+  expect(offered[0]?.parameters).toMatchObject({ properties: { subagent_type: { type: 'string' }, model: { type: 'string' }, items: { maxItems: 1000 } } });
   expect(model().requests('main').at(-1)!.rawBody).not.toContain('has an update, but the update is not applied');
 });
 

@@ -4,10 +4,10 @@ import {
   IEventBus,
   type IDisposable,
 } from '@moonshot-ai/agent-core-v2';
-import { TaskStarted, TaskTerminatedNotice } from '@moonshot-ai/agent-core-v2/features/task/agent/taskOps';
+import { TaskStarted, TaskTerminatedNotice, TaskUpdated } from '@moonshot-ai/agent-core-v2/features/task/agent/taskOps';
 import type { AgentTaskInfo } from '@moonshot-ai/agent-core-v2/features/task/agent/types';
 
-import type { TaskState } from '../../../protocol/ws-task';
+import type { TaskListMessage, TaskState } from '../../../protocol/ws-task';
 import { optionalService } from './agentState';
 import { toTaskState } from './taskState';
 
@@ -36,6 +36,14 @@ export class SessionTaskFeed implements IDisposable {
     return (tasks?.list(true) ?? []).map(toTaskState);
   }
 
+  endedMembers(agentId: string): Pick<TaskListMessage, 'ended_members'> {
+    const handle = this.agents.handleOf(agentId);
+    const tasks = handle === undefined ? undefined : optionalService(handle, IAgentTaskService);
+    const members = tasks?.endedSwarmMembers() ?? [];
+    if (members.length === 0) return {};
+    return { ended_members: members.map((info) => ({ ...toTaskState(info), result_summary: undefined })) };
+  }
+
   dispose(): void {
     for (const watch of this.lifecycleWatches) watch.dispose();
     for (const watch of this.agentWatches.values()) watch.dispose();
@@ -57,11 +65,12 @@ export class SessionTaskFeed implements IDisposable {
       );
     }
     if (bus !== undefined) {
-      const onSwarmTask = (event: TaskStarted | TaskTerminatedNotice): void => {
+      const onSwarmTask = (event: TaskStarted | TaskUpdated | TaskTerminatedNotice): void => {
         if (event.agentId === agentId && isSwarmTask(event.info)) this.onChange(agentId, event.info);
       };
       subscriptions.push(
         bus.subscribe(TaskStarted, onSwarmTask),
+        bus.subscribe(TaskUpdated, onSwarmTask),
         bus.subscribe(TaskTerminatedNotice, onSwarmTask),
       );
     }

@@ -4,9 +4,8 @@ import { createDecorator } from '#/_base/di/instantiation';
 import { type NativeAgentTool } from '#/agent/toolExecutor/toolExecutor';
 
 export const PROMPT_TEMPLATE_PLACEHOLDER = '{{item}}';
-export const MAX_AGENT_SWARM_SUBAGENTS = 128;
 
-export const AgentSwarmToolInputSchema = z
+export const agentSwarmToolInputSchema = (maxSubagents: number) => z
   .object({
     description: z
       .string()
@@ -31,7 +30,7 @@ export const AgentSwarmToolInputSchema = z
       ),
     items: z
       .array(z.string().trim().min(1))
-      .max(MAX_AGENT_SWARM_SUBAGENTS)
+      .max(maxSubagents)
       .optional()
       .describe(
         `Values used to fill ${PROMPT_TEMPLATE_PLACEHOLDER}. Each item launches one new subagent.`,
@@ -51,7 +50,7 @@ export const AgentSwarmToolInputSchema = z
   })
   .strict();
 
-export type AgentSwarmToolInput = z.infer<typeof AgentSwarmToolInputSchema>;
+export type AgentSwarmToolInput = z.infer<ReturnType<typeof agentSwarmToolInputSchema>>;
 
 export const SWARM_RESUME_ONLY_WITH_MODEL_UNAVAILABLE =
   'Cannot set model when resuming existing agents without items. Resumed subagents keep their existing model.';

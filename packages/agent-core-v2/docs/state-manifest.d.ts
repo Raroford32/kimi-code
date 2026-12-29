@@ -1356,7 +1356,7 @@ export interface AgentStateSnapshot {
   // replayable · durable — folds: SwarmModeEnter, SwarmModeExit
   'swarm': 'manual' | 'task' | 'tool' | null;
   // src/features/task/agent/taskOps.ts
-  // replayable · durable — folds: TaskStarted, TaskTerminated
+  // replayable · durable — folds: TaskStarted, TaskUpdated, TaskTerminated
   'task': /* TaskModelState — packages/agent-core-v2/src/features/task/agent/taskOps.ts */ Map<string, /* AgentTaskInfo — packages/agent-core-v2/src/features/task/agent/types.ts */ /* QuestionTaskInfo — packages/agent-core-v2/src/features/task/agent/types.ts */ {
     readonly kind: 'question';
     readonly questionCount: number;
@@ -1399,6 +1399,8 @@ export interface AgentStateSnapshot {
     readonly stopCode?: string;
     readonly swarmIndex?: number;
     readonly stateReason?: string;
+    readonly attempt?: number;
+    readonly retryAt?: number;
     readonly resultSummary?: string;
     readonly taskId: string;
     readonly description: string;

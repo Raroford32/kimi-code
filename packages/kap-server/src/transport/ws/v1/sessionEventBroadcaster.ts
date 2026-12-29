@@ -573,6 +573,7 @@ export class SessionEventBroadcaster {
           session_id: state.sessionId,
           agent_id: agentId,
           tasks: tasks.running(agentId),
+          ...tasks.endedMembers(agentId),
         },
         ...(state.agents?.snapshot(agentId) ?? []),
       ];

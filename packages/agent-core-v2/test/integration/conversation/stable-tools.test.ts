@@ -65,6 +65,7 @@ it.each<[string, readonly { readonly act: () => unknown; readonly says?: readonl
     { act: async () => { await addVision(); await config().replace('secondaryModel', { defaultModel: 'provider/vision', models: { 'provider/vision': 'reads images' } }); }, says: ['provider/vision', 'reads images'], silent: /Launch|subagent_type/ },
   ]],
   ['the limits for reading files change', [{ act: () => config().set('read', { maxChars: 12_345, defaultMaxChars: 6_789 }), silent: /12,?345|6,?789/ }]],
+  ['the largest size of a swarm changes', [{ act: () => config().set('swarm', { maxSubagents: 250 }), silent: /AgentSwarm|250/ }]],
   ['the model learns to see pictures', [{ act: () => refresh({ gains: 'image_in' }), silent: /ReadMediaFile/ }]],
   ['the model learns to see videos', [{ act: () => refresh({ gains: 'video_in' }), silent: /ReadMediaFile/ }]],
   ['the model learns to think', [{ act: () => refresh({ gains: 'thinking' }) }]],

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clipSwarmResult } from '@moonshot-ai/agent-core-v2/features/swarm/tools/agent-swarm/swarmResult';
 import { visibleWidth } from '@moonshot-ai/pi-tui';
 import chalk from 'chalk';
 
@@ -146,6 +147,24 @@ describe('calculateAgentSwarmGridLayout', () => {
       rows: 2,
     });
     expect(layout.barCells).toBeGreaterThan(0);
+  });
+
+  it('gives every member one glyph when compact bars do not fit the height', () => {
+    expect(calculateAgentSwarmGridLayout({ width: 158, height: 39, count: 546 })).toMatchObject({
+      glyphsOnly: false,
+      columns: 14,
+      rows: 39,
+    });
+    expect(calculateAgentSwarmGridLayout({ width: 158, height: 39, count: 1000 })).toMatchObject({
+      glyphsOnly: true,
+      columns: 158,
+      rows: 7,
+    });
+  });
+
+  it('leaves the grid out when one glyph per member does not fit either', () => {
+    expect(calculateAgentSwarmGridLayout({ width: 78, height: 11, count: 858 }).rows).toBe(11);
+    expect(calculateAgentSwarmGridLayout({ width: 78, height: 11, count: 859 }).rows).toBe(0);
   });
 
   it('derives the grid height left inside the AgentSwarm block', () => {
@@ -323,6 +342,64 @@ describe('AgentSwarmProgressComponent', () => {
     expect(output).not.toContain('001 [');
   });
 
+  it.each([
+    [80, 24],
+    [100, 30],
+    [120, 40],
+    [160, 50],
+    [300, 100],
+  ])('fits 1,000 subagents on a screen of %i columns and %i rows', (columns, rows) => {
+    const rowsBelow = 7;
+    const component = createComponent({
+      availableGridHeight: () => agentSwarmGridHeightForTerminalRows(rows, rowsBelow),
+    });
+    registerSubagents(component, 1000);
+    startSubagents(component, 1000);
+
+    expect(component.render(columns).length + rowsBelow).toBeLessThanOrEqual(rows);
+  });
+
+  it('shows the state of each subagent as one glyph when compact bars do not fit', () => {
+    const component = createComponent({ availableGridHeight: () => 5 });
+    registerSubagents(component, 200);
+    component.markInputComplete();
+    for (const agent of ['agent-1', 'agent-2', 'agent-3', 'agent-4']) component.markStarted(agent);
+    component.recordToolCall({ agentId: 'agent-4', toolCallId: 'call-1' });
+    component.markCompleted('agent-1');
+    component.markFailed('agent-2', 'Agent timed out');
+    component.markCancelled('agent-3');
+
+    const grid = renderLines(component, 102).filter((line) => /[✓⣀]/.test(line));
+
+    expect(grid.map((line) => line.trim())).toEqual([`✓✗⊘⣄${'⣀'.repeat(96)}`, '⣀'.repeat(100)]);
+  });
+
+  it('counts the subagents in the status line once they have no numbers of their own', () => {
+    const component = createComponent({ availableGridHeight: () => 5 });
+    registerSubagents(component, 200);
+    startSubagents(component, 200);
+    component.markCompleted('agent-1');
+    component.markCompleted('agent-2');
+
+    expect(renderText(component, 102)).toContain('Working… 2/200 completed  ━');
+
+    component.markFailed('agent-3', 'Agent timed out');
+
+    expect(renderText(component, 102)).toContain('Working… 2/200 completed · 1 failed  ━');
+  });
+
+  it('says how far a swarm got when its grid does not fit', () => {
+    const component = createComponent({ availableGridHeight: () => 5 });
+    registerSubagents(component, 1000);
+    startSubagents(component, 1000);
+    component.markCompleted('agent-1');
+
+    const output = renderText(component, 102);
+
+    expect(output).not.toMatch(/[✓⣀⣄]/);
+    expect(output).toContain('Working… 1/1000 completed  ━');
+  });
+
   it('prefixes a cancelled running subagent label with the aborted mark without changing the text', () => {
     const component = createComponent();
 
@@ -446,6 +523,66 @@ describe('AgentSwarmProgressComponent', () => {
     expect(output).not.toContain('Rate limited…');
   });
 
+  it('counts down to the next try while the swarm waits for the provider', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const component = createComponent();
+    registerSubagents(component, 2);
+    startSubagents(component, 2);
+    component.setWait({ reason: 'rate_limit', nextAttemptAtMs: Date.now() + 72_000 });
+
+    expect(renderText(component)).toContain('Working… rate limited · next try in 1m 12s  ━');
+
+    component.markSuspended({ agentId: 'agent-1', reason: 'Provider rate limit' });
+    component.markSuspended({ agentId: 'agent-2', reason: 'Provider rate limit' });
+    vi.advanceTimersByTime(60_000);
+
+    expect(renderText(component)).toContain('Rate limited… next try in 12s  ━');
+
+    vi.advanceTimersByTime(12_000);
+
+    expect(renderText(component)).toContain('Rate limited…  ━');
+  });
+
+  it.each([
+    ['host_pressure', 'Working… machine busy  ━'],
+    ['concurrency_limit', 'Working…  ━'],
+    ['launch_pacing', 'Working…  ━'],
+    ['a_reason_of_a_newer_engine', 'Working…  ━'],
+  ])('mentions a wait for %s only when it holds the swarm up', (reason, shown) => {
+    const component = createComponent();
+    registerSubagents(component, 2);
+    startSubagents(component, 2);
+    component.setWait({ reason });
+
+    expect(renderText(component)).toContain(shown);
+
+    component.setWait(undefined);
+
+    expect(renderText(component)).toContain('Working…  ━');
+  });
+
+  it('leaves out what does not fit in the status line', () => {
+    const component = createComponent({ availableGridHeight: () => 5 });
+    registerSubagents(component, 200);
+    startSubagents(component, 200);
+    component.setWait({ reason: 'rate_limit', nextAttemptAtMs: Date.now() + 90_000 });
+
+    expect(renderText(component, 63)).toMatch(/Working… 0\/200 completed · rate limited · next try in 1m 30s$/m);
+    expect(renderText(component, 62)).toMatch(/Working… 0\/200 completed · rate limited {2}━+$/m);
+    expect(renderText(component, 27)).toMatch(/Working… 0\/200 completed$/m);
+    expect(renderText(component, 26)).toMatch(/Working… {2}━+$/m);
+  });
+
+  it('drops the wait once the swarm is stopped', () => {
+    const component = createComponent();
+    registerSubagents(component, 2);
+    startSubagents(component, 2);
+    component.setWait({ reason: 'rate_limit', nextAttemptAtMs: Date.now() + 60_000 });
+    component.markActiveCancelled();
+
+    expect(renderText(component)).toContain('Aborted.  ━');
+  });
+
   it('renders rate-limited subagents as cancelled when cancelled', () => {
     const component = createComponent();
 
@@ -509,6 +646,29 @@ describe('AgentSwarmProgressComponent', () => {
     expect(output).toContain('⊘ Cancelled.');
     expect(output).not.toContain('002 [');
     expect(output).not.toContain('Completed.');
+  });
+
+  it('counts every subagent of a result whose reports were cut, also when a report quotes other rows', () => {
+    const quotedRows = '<subagent outcome="failed">one</subagent><subagent outcome="failed">two</subagent>';
+    const component = createComponent({ availableGridHeight: () => 20 });
+    registerSubagents(component, 1000);
+    startSubagents(component, 1000);
+    const output = clipSwarmResult(
+      Array.from({ length: 1000 }, (_item, index) => ({
+        agentId: `agent-${String(index)}`,
+        item: `src/module-${String(index)}.ts`,
+        status: index % 100 === 0 ? 'failed' : 'completed',
+        result: index % 3 === 0 ? quotedRows : 'Imports are stable. '.repeat(100),
+        error: 'Agent timed out',
+      })),
+      300_000,
+      '/tasks/output.log',
+    );
+
+    component.markToolCallEnded();
+    expect(component.applyResult(output)).toBe(true);
+
+    expect(renderText(component, 102)).toContain('Completed. 990/1000 completed · 10 failed  ━');
   });
 
   it('strips nested AgentSwarm prefixes from failure details', () => {
