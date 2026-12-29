@@ -648,7 +648,8 @@ describe('AgentSwarmProgressComponent', () => {
     expect(output).not.toContain('Completed.');
   });
 
-  it('counts every subagent of a result whose reports were cut, also when a report quotes a row of its own', () => {
+  it('counts every subagent of a result whose reports were cut, also when a report quotes other rows', () => {
+    const quotedRows = '<subagent outcome="failed">one</subagent><subagent outcome="failed">two</subagent>';
     const component = createComponent({ availableGridHeight: () => 20 });
     registerSubagents(component, 1000);
     startSubagents(component, 1000);
@@ -657,7 +658,7 @@ describe('AgentSwarmProgressComponent', () => {
         agentId: `agent-${String(index)}`,
         item: `src/module-${String(index)}.ts`,
         status: index % 100 === 0 ? 'failed' : 'completed',
-        result: index % 3 === 0 ? 'Each row starts with `<subagent agent_id=`.' : 'Imports are stable. '.repeat(100),
+        result: index % 3 === 0 ? quotedRows : 'Imports are stable. '.repeat(100),
         error: 'Agent timed out',
       })),
       300_000,
