@@ -1,6 +1,5 @@
-import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
-
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { growthPerTurn } from '../../_base/eventLoop';
 import { appendContext } from '../../agent/contextMemory/stubs';
 
 import { IAgentToolPolicyService } from '#/agent/toolPolicy/toolPolicy';
@@ -1181,12 +1180,7 @@ describe('AgentLifecycleService', () => {
     const svc = ix.get(IAgentLifecycleService);
     const started = Promise.all(Array.from({ length: 20 }, () => svc.create({})));
 
-    const builtPerTurn: number[] = [];
-    while (svc.list().length < 20) {
-      const before = svc.list().length;
-      await yieldToEventLoop();
-      builtPerTurn.push(svc.list().length - before);
-    }
+    const builtPerTurn = await growthPerTurn(() => svc.list().length, 20);
     await started;
 
     expect(Math.max(...builtPerTurn)).toBe(1);
@@ -1195,10 +1189,11 @@ describe('AgentLifecycleService', () => {
   it('agents still waiting to be built when the session closes are rejected and leave nothing behind', async () => {
     const child = disposables.add(ix.createChild(new ServiceCollection()));
     const svc = child.createInstance(AgentLifecycleService);
-    const started = Array.from({ length: 5 }, () => svc.create({}));
-    while (svc.list().length < 2) await yieldToEventLoop();
+    disposables.add(svc.onDidCreate(() => {
+      if (svc.list().length === 2) child.dispose();
+    }));
 
-    child.dispose();
+    const started = Array.from({ length: 5 }, () => svc.create({}));
     const outcomes = await Promise.allSettled(started);
 
     expect(outcomes.filter(({ status }) => status === 'rejected').length).toBeGreaterThanOrEqual(3);

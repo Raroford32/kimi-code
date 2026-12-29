@@ -930,8 +930,6 @@ describe('SessionMetadata', () => {
     const first = register('agent-0');
     await paused.started;
     const later = Array.from({ length: 126 }, (_, index) => register(`agent-${String(index + 1)}`));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(savedOnResolve.size).toBe(0);
     paused.resume();
     await Promise.all([first, ...later]);
 

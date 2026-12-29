@@ -7,7 +7,6 @@ import { IAgentEnvironmentBindingService } from '#/agent/environmentBinding/envi
 import { IAgentMcpService } from '#/features/mcp/agent/mcp';
 import { IAgentToolActivationService } from '#/agent/toolActivation/toolActivation';
 import { IEventBus, ISessionEventBus } from '#/app/event/eventBus';
-import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import { createControlledPromise } from '@antfu/utils';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
@@ -115,6 +114,7 @@ import { ISessionWorkdir } from '#/session/workdir/workdir';
 import { ISessionWorkspaceContext } from '#/session/workspaceContext/workspaceContext';
 import { IEventDispatcher } from '#/state/eventDispatcher';
 import { EventDispatcherService } from '#/state/eventDispatcherService';
+import { growthPerTurn } from '../../../_base/eventLoop';
 import { stubToolExecutorEvents } from '../../../agent/toolExecutor/stubs';
 import { ScopedAppendLogStore } from '../../../session/scopedAppendLogStore';
 import { AGENT_WIRE_RECORD_KEY } from '#/wire/record';
@@ -890,6 +890,7 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
   let heap: Emitter<HeapReading>;
 
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setImmediate', 'clearImmediate'] });
     disposables = new DisposableStore();
     ix = disposables.add(new TestInstantiationService());
     ix.setScopedServices({ [LifecycleScope.Agent]: scopeCacheTestAgentServices });
@@ -932,6 +933,7 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
 
   afterEach(() => {
     disposables.dispose();
+    vi.useRealTimers();
   });
 
   function startCache(env: Record<string, string> = {}): void {
@@ -1004,7 +1006,7 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
   }
 
   async function evictionsSettled(): Promise<void> {
-    for (let turn = 0; turn < 20; turn += 1) await yieldToEventLoop();
+    await vi.runAllTimersAsync();
   }
 
   it('skips a running subagent without letting it jam the eviction queue', async () => {
@@ -1150,6 +1152,7 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
   });
 
   it('times out a hung remove, keeps tracking the closing scope, and keeps the queue moving', async () => {
+    vi.useRealTimers();
     startCache({ [SUBAGENT_SCOPE_EVICT_TIMEOUT_ENV]: '25' });
     removeAgent.mockImplementation((context: AgentContext) => {
       if (context.agentId === 'agent-1') {
@@ -1230,7 +1233,7 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
     await vi.waitFor(() => {
       expect(removeAgent).toHaveBeenCalledTimes(2);
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await evictionsSettled();
     expect(removeAgent.mock.calls.map((call) => call[0].agentId)).toEqual(['agent-a', 'agent-c']);
     expect(handles.has('agent-b')).toBe(true);
   });
@@ -1295,15 +1298,17 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
   });
 
   it('evicts another subagent in place of one that keeps saving, and keeps the slow one once there is room', async () => {
+    vi.useFakeTimers({ toFake: ['setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout'] });
     startCache({ [SUBAGENT_SCOPE_CACHE_SIZE_ENV]: '2', [SUBAGENT_SCOPE_EVICT_TIMEOUT_ENV]: '25' });
     const saved = createControlledPromise<void>();
     handles.set('slow', loopHandle('slow', idleLoop, () => saved));
     for (const agentId of ['agent-1', 'agent-2']) handles.set(agentId, idleHandle(agentId));
 
     finish('slow', 'agent-1', 'agent-2');
-    await vi.waitFor(() => {
-      expect([...handles.keys()]).toEqual(['slow', 'agent-2']);
-    });
+    await vi.advanceTimersByTimeAsync(24);
+    expect([...handles.keys()]).toEqual(['slow', 'agent-1', 'agent-2']);
+    await evictionsSettled();
+    expect([...handles.keys()]).toEqual(['slow', 'agent-2']);
 
     saved.resolve();
     await evictionsSettled();
@@ -1388,14 +1393,11 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
   });
 
   it('starts one eviction per turn of the event loop', async () => {
+    vi.useRealTimers();
     startCache();
     finishIdle(41);
 
-    const evictedPerTurn: number[] = [];
-    for (let before = 0; removeAgent.mock.calls.length < 40; before = removeAgent.mock.calls.length) {
-      await yieldToEventLoop();
-      evictedPerTurn.push(removeAgent.mock.calls.length - before);
-    }
+    const evictedPerTurn = await growthPerTurn(() => removeAgent.mock.calls.length, 40);
 
     expect(Math.max(...evictedPerTurn)).toBe(1);
   });

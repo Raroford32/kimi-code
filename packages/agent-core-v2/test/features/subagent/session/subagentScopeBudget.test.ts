@@ -40,6 +40,7 @@ describe('the idle subagents a process keeps loaded', () => {
   let released: string[];
 
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setImmediate', 'clearImmediate'] });
     disposables = new DisposableStore();
     released = [];
     kernel.freeBytes = 64 * GB;
@@ -62,6 +63,7 @@ describe('the idle subagents a process keeps loaded', () => {
 
   afterEach(() => {
     disposables.dispose();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -87,7 +89,7 @@ describe('the idle subagents a process keeps loaded', () => {
     });
     (runInNewContext('gc') as () => void)();
     await collected;
-    for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    await vi.runAllTimersAsync();
   }
 
   it('stay when cached files fill the container, and go when data does', async () => {

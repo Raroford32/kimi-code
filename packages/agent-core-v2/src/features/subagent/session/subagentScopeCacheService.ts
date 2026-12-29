@@ -1,5 +1,3 @@
-import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
-
 import { Disposable, toDisposable, type IDisposable } from '#/_base/di/lifecycle';
 import type { IAgentScopeHandle } from '#/_base/di/scope';
 import { ISessionEventBus } from '#/app/event/eventBus';
@@ -172,7 +170,9 @@ export class SessionSubagentScopeCacheService
       return false;
     }
     // Whoever is taking this agent into use right now does so without giving up the event loop, so by the next turn it holds the agent or runs in it.
-    await yieldToEventLoop();
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
     if (!needed() || !this.evictable(scope)) return false;
     const unsaved = handle.accessor.get(IWireService)?.unsavedRecords?.() ?? 0;
     if (unsaved > 0) {
@@ -195,7 +195,7 @@ export class SessionSubagentScopeCacheService
 function isBusy(handle: IAgentScopeHandle): boolean {
   const snapshot = handle.accessor.get(IAgentLoopService).snapshot();
   if (snapshot.state === 'running' || snapshot.hasPendingRequests) return true;
-  if (handle.accessor.get(IAgentFullCompactionService)?.busy === true) return true;
+  if (handle.accessor.get(IAgentFullCompactionService)?.busy) return true;
   return handle.accessor.get(IAgentToolExecutorService).handlers().some((handler) => {
     const status = handler.snapshot().status;
     return status === 'running' || status === 'stopping';
