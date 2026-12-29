@@ -8,7 +8,8 @@ import type { ToolOutput, ToolOutputSnapshot, ToolOutputStore } from './types';
 const RETAIN_BYTES = 1024 * 1024;
 const DEFAULT_PREVIEW_BYTES = 32 * 1024;
 const FOLLOW_INTERVAL_MS = 50;
-const FOLLOW_QUIET_INTERVAL_MS = 250;
+const FOLLOW_MAX_INTERVAL_MS = 250;
+const FOLLOW_INTERVAL_PER_PRINTING_COMMAND_MS = 1;
 const FOLLOW_CHUNK_BYTES = 256 * 1024;
 
 interface RestoredOutput {
@@ -221,6 +222,19 @@ interface FileFollower {
   stopped: boolean;
 }
 
+const printingFollowers = new Set<FileFollower>();
+
+function nextPollDelay(follower: FileFollower, previousOffset: number | undefined): number {
+  if (follower.offset === undefined) return FOLLOW_INTERVAL_MS;
+  if (follower.offset === previousOffset) {
+    printingFollowers.delete(follower);
+    return Math.min(follower.pollDelayMs * 2, FOLLOW_MAX_INTERVAL_MS);
+  }
+  printingFollowers.add(follower);
+  const shared = printingFollowers.size * FOLLOW_INTERVAL_PER_PRINTING_COMMAND_MS;
+  return Math.min(Math.max(FOLLOW_INTERVAL_MS, shared), FOLLOW_MAX_INTERVAL_MS);
+}
+
 export class ExternalFileBody extends FileBody {
   private readonly followers = new Set<FileFollower>();
   private followersClosed = false;
@@ -256,8 +270,7 @@ export class ExternalFileBody extends FileBody {
     if (this.followersClosed) await this.finishFollower(follower);
     else await this.pump(follower, false).catch(() => {});
     if (follower.stopped) return;
-    const quiet = follower.offset !== undefined && follower.offset === offset;
-    follower.pollDelayMs = quiet ? Math.min(follower.pollDelayMs * 2, FOLLOW_QUIET_INTERVAL_MS) : FOLLOW_INTERVAL_MS;
+    follower.pollDelayMs = nextPollDelay(follower, offset);
     follower.timer = setTimeout(() => {
       void this.pollFollower(follower);
     }, follower.pollDelayMs);
@@ -291,6 +304,7 @@ export class ExternalFileBody extends FileBody {
     if (follower.stopped) return;
     follower.stopped = true;
     if (follower.timer !== undefined) clearTimeout(follower.timer);
+    printingFollowers.delete(follower);
     this.followers.delete(follower);
     const file = follower.file;
     follower.file = undefined;
@@ -299,9 +313,10 @@ export class ExternalFileBody extends FileBody {
 
   private async pump(follower: FileFollower, flushDecoder: boolean, force = false): Promise<void> {
     if (follower.stopped) return;
+    const untilEnd = force || flushDecoder;
     while (follower.pumping !== undefined) {
       await follower.pumping;
-      if (follower.stopped || (!force && !flushDecoder)) return;
+      if (follower.stopped || !untilEnd) return;
     }
     const run = (async () => {
       if (follower.offset === undefined) {
@@ -334,15 +349,17 @@ export class ExternalFileBody extends FileBody {
         }
         if (size <= follower.offset) break;
         const length = Math.min(size - follower.offset, FOLLOW_CHUNK_BYTES);
-        const buffer = Buffer.alloc(length);
+        const buffer = Buffer.allocUnsafe(length);
         const { bytesRead } = await file.read(buffer, 0, length, follower.offset);
         if (follower.stopped) return;
         if (bytesRead === 0) break;
         follower.offset += bytesRead;
         const text = follower.decoder.write(buffer.subarray(0, bytesRead));
-        if (text.length === 0) continue;
-        follower.listener(text, follower.emitOffset);
-        follower.emitOffset += Buffer.byteLength(text);
+        if (text.length > 0) {
+          follower.listener(text, follower.emitOffset);
+          follower.emitOffset += Buffer.byteLength(text);
+        }
+        if (!untilEnd && follower.offset >= size) break;
       }
       if (!flushDecoder) return;
       const rest = follower.decoder.end();
