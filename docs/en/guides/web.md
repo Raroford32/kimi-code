@@ -109,6 +109,19 @@ Run `kimi web rotate-token` to generate a new token, then open the new banner UR
 
 Make sure you started with `--host` (bare is fine), and use the LAN URL from the banner (like `http://192.168.x.x:58627/#token=...`). If it still fails, check that the machine's firewall allows the port, and that both devices are really on the same network segment — guest Wi-Fi, VPNs, and switching to a 4G/5G hotspot all isolate devices.
 
+### The server ran out of memory
+
+`kimi web` prints why the server stopped and which setting helps. The reason is also in `~/.kimi-code/logs/kimi-code.log`. Your sessions are saved: run `kimi web` again and open the session to continue. If a swarm was cut off, ask the agent to resume its subagents.
+
+What helps depends on the reason it prints:
+
+- **The server reached its limit**: raise [`KIMI_CODE_SERVER_MAX_HEAP_MB`](../configuration/env-vars.md#environment-switches), for example `KIMI_CODE_SERVER_MAX_HEAP_MB=24000 kimi web`.
+- **The machine ran out of memory**: close other programs, or run fewer subagents at once with [`KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY`](../configuration/env-vars.md#environment-switches).
+
+::: warning Note
+If systemd runs `kimi web`, add `OOMPolicy=continue` to the `[Service]` section of the unit. On Linux, the system ends the commands of agents before the server when memory runs out, but by default systemd then stops the whole service.
+:::
+
 ## Next steps
 
 - [Print mode](../reference/kimi-command.md#print-mode) — one-shot runs, structured JSONL output, and exit codes
