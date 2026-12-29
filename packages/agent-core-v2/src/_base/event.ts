@@ -41,6 +41,7 @@ export class EventSubscription implements IDisposable, IDisposableDebugLabel {
 
 export class Emitter<T> {
   protected _listeners: Set<ListenerEntry<T>> | undefined;
+  private _snapshot: readonly ListenerEntry<T>[] | undefined;
   private _disposed = false;
   private _event: Event<T> | undefined;
 
@@ -54,12 +55,14 @@ export class Emitter<T> {
       this._listeners ??= new Set();
       const entry: ListenerEntry<T> = { listener, thisArg };
       this._listeners.add(entry);
+      this._snapshot = undefined;
 
       const subscription = new EventSubscription(this.debugName, () => {
         if (this._disposed) {
           return;
         }
         this._listeners?.delete(entry);
+        this._snapshot = undefined;
       });
 
       if (disposables !== undefined) {
@@ -78,12 +81,16 @@ export class Emitter<T> {
     return this._listeners?.size ?? 0;
   }
 
+  /** The listeners at this moment. The array is replaced on a change, never edited, so a running delivery can keep iterating it. */
+  protected snapshot(): readonly ListenerEntry<T>[] {
+    return (this._snapshot ??= this._listeners === undefined ? [] : Array.from(this._listeners));
+  }
+
   fire(value: T): void {
     if (this._disposed || this._listeners === undefined) {
       return;
     }
-    const snapshot = Array.from(this._listeners);
-    for (const entry of snapshot) {
+    for (const entry of this.snapshot()) {
       safelyCallListener(() => {
         entry.listener.call(entry.thisArg, value);
       });
@@ -95,6 +102,7 @@ export class Emitter<T> {
     this._disposed = true;
     this._listeners?.clear();
     this._listeners = undefined;
+    this._snapshot = undefined;
   }
 
   get isDisposed(): boolean {
@@ -116,9 +124,8 @@ export class AsyncEmitter<T extends IWaitUntil> extends Emitter<T> {
     if (this.isDisposed || this._listeners === undefined || signal.aborted) {
       return;
     }
-    const snapshot = Array.from(this._listeners);
     await Promise.all(
-      snapshot.map((entry) =>
+      this.snapshot().map((entry) =>
         this.deliverAsync(
           (event) => {
             entry.listener.call(entry.thisArg, event);

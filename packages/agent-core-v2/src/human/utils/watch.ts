@@ -71,7 +71,8 @@ const CHOKIDAR_EVENTS: Record<string, { action: WatchChangeAction; kind: WatchCh
 
 const NATIVE_RETRY_BASE_MS = 1000;
 const NATIVE_RETRY_MAX_MS = 30000;
-const LISTING_MISSING_RETRY_MS = 250;
+const LISTING_MISSING_RETRY_BASE_MS = 250;
+const LISTING_MISSING_RETRY_MAX_MS = 2000;
 const DARWIN_NATIVE_START_SETTLE_MS = 100;
 
 const NODE_WATCH_RUNTIME: WatchRuntime = {
@@ -105,6 +106,7 @@ interface WatchMachineContext {
   readonly ready: boolean;
   readonly failed?: unknown;
   readonly retryAttempts: number;
+  readonly missingAttempts: number;
   readonly retryDelayMs: number;
   readonly recovering: boolean;
   readonly chokidarDepth?: number;
@@ -331,6 +333,7 @@ const watchMachine = setup({
     ignored: input.options?.ignored ?? DEFAULT_IGNORED,
     ready: false,
     retryAttempts: 0,
+    missingAttempts: 0,
     retryDelayMs: 0,
     recovering: false,
     nativeRecursive: true,
@@ -401,7 +404,7 @@ const watchMachine = setup({
           {
             guard: ({ context }) => context.recovering,
             actions: [
-              assign({ ready: true, recovering: false }),
+              assign({ ready: true, recovering: false, missingAttempts: 0 }),
               emit(({ context }) => invalidation(context.input.path)),
             ],
           },
@@ -435,7 +438,12 @@ const watchMachine = setup({
             actions: assign({
               ready: true,
               recovering: true,
-              retryDelayMs: LISTING_MISSING_RETRY_MS,
+              retryDelayMs: ({ context }) =>
+                Math.min(
+                  LISTING_MISSING_RETRY_BASE_MS * 2 ** context.missingAttempts,
+                  LISTING_MISSING_RETRY_MAX_MS,
+                ),
+              missingAttempts: ({ context }) => context.missingAttempts + 1,
             }),
           },
           {

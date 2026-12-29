@@ -1,4 +1,6 @@
 /* oxlint-disable typescript-eslint/no-unsafe-declaration-merging -- Event2 class+payload-interface declaration merging is the sanctioned event-declaration idiom. */
+import { isDeepStrictEqual } from 'node:util';
+
 import { z } from 'zod';
 
 import { ContextApplyCompaction, ContextClear } from '#/agent/contextMemory/contextEvents';
@@ -8,6 +10,7 @@ import {
   toolDefinitionParametersSignature,
   toolDefinitionSchemaSignature,
   type ToolDisclosure,
+  type ToolInfo,
   type ToolSource,
 } from '#/tool/toolContract';
 
@@ -38,8 +41,16 @@ export function toolSelectSchemaSignature(
   return toolDefinitionSchemaSignature(tool);
 }
 
-export function toolSelectParametersSignature(tool: ToolSelectTool): string {
+export function toolSelectParametersSignature(tool: Pick<ToolInfo, 'parameters'>): string {
   return toolDefinitionParametersSignature(tool);
+}
+
+/** Whether both signatures are equal, without computing them for schemas that are equal as they are. */
+export function haveSameParameters(left: Pick<ToolInfo, 'parameters'>, right: Pick<ToolInfo, 'parameters'>): boolean {
+  return (
+    isDeepStrictEqual(left.parameters, right.parameters) ||
+    toolSelectParametersSignature(left) === toolSelectParametersSignature(right)
+  );
 }
 
 const toolSchema = z.custom<ToolSelectTool>();

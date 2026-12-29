@@ -389,6 +389,19 @@ describe('watch signal mode', () => {
     expect(rig.retries.map((retry) => retry.delayMs)).toEqual([1000, 2000, 4000]);
   });
 
+  it('looks for a missing path less often the longer it is missing, and often again after it appeared', () => {
+    const rig = signalRig({ synchronousFailures: 6, nativeCode: 'ENOENT' });
+    const events: WatchChange[] = [];
+    handle = rig.service.watch('/home/.kimi-code/config.toml', { listing: false });
+    handle.onDidChange((event) => events.push(event));
+
+    for (let index = 0; index < 6; index += 1) rig.retry(index).run();
+    expect(events).toEqual([{ path: '/home/.kimi-code/config.toml', action: 'modified', kind: 'directory' }]);
+    rig.attempt(0).watcher.fail('ENOENT');
+
+    expect(rig.retries.map((retry) => retry.delayMs)).toEqual([250, 500, 1000, 2000, 2000, 2000, 250]);
+  });
+
   it('invalidates again after a native watch is rearmed', () => {
     const rig = signalRig();
     const events: WatchChange[] = [];

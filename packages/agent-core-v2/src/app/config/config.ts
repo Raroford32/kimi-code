@@ -115,6 +115,8 @@ export interface RegisterSectionOptions<T> {
 }
 
 export interface ConfigEffectiveOverlay {
+  /** Every section it reads or writes, so that a read of any other section can skip it. All sections if absent. */
+  readonly domains?: readonly string[];
   apply(
     effective: Record<string, unknown>,
     getEnv: (name: string) => string | undefined,

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'pathe';
 
 import type { ToolReturn } from '@moonshot-ai/core/tool/types';
@@ -7,11 +8,13 @@ import {
 } from '#/agent/environmentBinding/agentEnvironment';
 import { failedToolReturn } from '#/agent/toolExecutor/toolPrepared';
 import { withToolWorkspace } from '#/agent/tools/toolWorkspace';
-import type { Environment } from '#/environment/environment';
+import { LOCAL_ENVIRONMENT_ID, type Environment } from '#/environment/environment';
 import type { ISessionSkillCatalog } from '#/features/skill/session/skillCatalog';
+import type { ISessionContext } from '#/session/sessionContext/sessionContext';
 import type { RgProbe } from '#/os/backends/node-local/tools/rgLocator';
 import { MAX_OUTPUT_BYTES, runRgOnce, type RunRgOutcome } from '#/os/backends/node-local/tools/runRg';
 import type { IHostEnvironment } from '#/os/interface/hostEnvironment';
+import { isHostFsNotFound } from '#/os/interface/hostFsErrors';
 import type { IHostFileSystem } from '#/os/interface/hostFileSystem';
 import type { IHostProcessService } from '#/os/interface/hostProcess';
 import type { ISessionWorkspaceContext } from '#/session/workspaceContext/workspaceContext';
@@ -237,44 +240,148 @@ function isPlainFolderName(segment: string): boolean {
   return !/^\.{0,2}$|[*?[\]{}!\\]/.test(segment) && !VCS_DIRECTORIES_TO_EXCLUDE.some((name) => name === segment.toLowerCase());
 }
 
+export interface DirectorySearch {
+  readonly environment: Environment;
+  readonly rgPath: string;
+  readonly filter: RgFileFilter;
+  readonly workspace: WorkspaceConfig;
+  readonly pathClass: PathClass;
+  readonly signal: AbortSignal;
+  readonly session: ISessionContext | undefined;
+}
+
 /**
- * Whether the caller named a folder that the ignore rules exclude, such as `node_modules/react`, or one
- * where they leave nothing to see, such as `.venv` with its own `*`. Applying them there would only hide
- * what was asked for. Hidden files do not count: a folder with ignored contents often keeps a `.gitkeep`.
+ * Searches a folder with the ignore rules applied, and again without them when the caller named a folder that
+ * they exclude, such as `node_modules/react`, or one where they leave nothing to see, such as `.venv` with its
+ * own `*`. Applying them there would only hide what was asked for. Hidden files do not count: a folder with
+ * ignored contents often keeps a `.gitkeep`.
+ *
+ * `shownPaths` lists the files of a result that the ignore rules allow, relative to `filter.cwd`.
  */
-export async function isIgnoredDirectory(
-  fs: IHostFileSystem,
-  processService: IHostProcessService,
-  rgPath: string,
-  filter: RgFileFilter,
-  workspace: WorkspaceConfig,
-  pathClass: PathClass,
-  signal: AbortSignal,
-): Promise<boolean> {
-  const { searchRoot, cwd } = filter;
-  if (filter.includeIgnored || isWithinDirectory(workspace.workspaceDir, searchRoot, pathClass)) return false;
-  const listsNothing = async (directory: string, directoryCwd: string, args: readonly string[]) => {
+export async function searchNamedDirectory<T>(
+  target: DirectorySearch,
+  search: (filter: RgFileFilter, signal: AbortSignal) => Promise<T>,
+  shownPaths: (found: T) => readonly string[],
+): Promise<T> {
+  const { filter, workspace, pathClass, signal } = target;
+  if (filter.includeIgnored || isWithinDirectory(workspace.workspaceDir, filter.searchRoot, pathClass)) {
+    return search(filter, signal);
+  }
+  const superseded = new AbortController();
+  const withRules = search(filter, AbortSignal.any([signal, superseded.signal]));
+  void withRules.catch(() => undefined);
+  if (await isExcludedDirectory(target)) {
+    superseded.abort();
+    return search({ ...filter, includeIgnored: true }, signal);
+  }
+  const found = await withRules;
+  const isHidden = (path: string) =>
+    relative(filter.searchRoot, resolve(filter.cwd, path)).split('/').some((name) => name.startsWith('.'));
+  if (shownPaths(found).some((path) => !isHidden(path)) || !(await showsNothing(target))) return found;
+  return search({ ...filter, includeIgnored: true }, signal);
+}
+
+/** Whether ripgrep lists a file there, or undefined when it could not tell. */
+async function listsFiles(
+  { environment, rgPath, signal }: DirectorySearch,
+  directory: string,
+  cwd: string,
+  args: readonly string[],
+): Promise<boolean | undefined> {
+  try {
+    const run = await runRgOnce(
+      environment.process!,
+      [rgPath, '--files', '--quiet', ...args, cwd === directory ? '.' : directory],
+      signal,
+      { cwd },
+    );
+    if (run.kind !== 'result' || run.timedOut || run.exitCode > 1) return undefined;
+    return run.exitCode === 0;
+  } catch {
+    return undefined;
+  }
+}
+
+async function showsNothing(target: DirectorySearch): Promise<boolean> {
+  const { searchRoot, cwd } = target.filter;
+  const visible = [...rgFileFilterArgs({ ...target.filter, pattern: undefined }), '--glob', rebasePattern('!.*', searchRoot, cwd)];
+  return (await listsFiles(target, searchRoot, cwd, visible)) === false;
+}
+
+/** The folders that ripgrep entered from above during a session, with the rules that let it. */
+const enteredDirectories = new WeakMap<ISessionContext, Map<string, string>>();
+
+async function isExcludedDirectory(target: DirectorySearch): Promise<boolean> {
+  const { environment, filter, workspace, pathClass, session } = target;
+  const { searchRoot } = filter;
+  const top = await findRulesRoot(environment.fs!, searchRoot, workspace, pathClass);
+  if (top === undefined || top === searchRoot) return false;
+  const rules = session === undefined ? undefined : await readRulesAbove(environment, top, searchRoot);
+  const key = JSON.stringify([target.rgPath, filter.gitignoreWithoutRepository, top, searchRoot]);
+  if (rules !== undefined && enteredDirectories.get(session!)?.get(key) === rules) return false;
+
+  const topCwd = rgSearchCwd(top, pathClass);
+  const [exclusions, only] = [rgFileFilterArgs({ ...filter, searchRoot: top, cwd: topCwd, pattern: undefined }), onlyDirectoryGlobs(relative(top, searchRoot))];
+  const entered = await listsFiles(target, top, topCwd, [...only.flatMap((glob) => ['--glob', rebasePattern(glob, top, topCwd)]), ...exclusions]);
+  if (entered === true && rules !== undefined && (await readRulesAbove(environment, top, searchRoot)) === rules) {
+    const known = enteredDirectories.get(session!) ?? new Map<string, string>();
+    enteredDirectories.set(session!, known.set(key, rules));
+  }
+  return entered === false;
+}
+
+/**
+ * A digest of everything that decides whether ripgrep enters `directory` from `top`: the ignore files above it,
+ * where repositories start, and the user's global excludes. They are read again for every search, because an
+ * edit has to count at once. Undefined when a link is on the way, which ripgrep does not follow, or when the
+ * files are on another host.
+ */
+async function readRulesAbove({ fs, host, identity }: Environment, top: string, directory: string): Promise<string | undefined> {
+  const home = host?.homeDir;
+  if (identity.environmentId !== LOCAL_ENVIRONMENT_ID || home === undefined) return undefined;
+  const contents = new Map<string, Buffer | boolean>();
+  /** False for a missing file and true for one without readable content, such as a folder. */
+  const read = async (path: string): Promise<string | boolean> => {
     try {
-      const run = await runRgOnce(
-        processService,
-        [rgPath, '--files', '--quiet', ...args, directoryCwd === directory ? '.' : directory],
-        signal,
-        { cwd: directoryCwd },
-      );
-      return run.kind === 'result' && run.exitCode === 1 && !run.timedOut;
-    } catch {
-      return false;
+      const content = Buffer.from(await fs!.readBytes(path));
+      contents.set(path, content);
+      return content.toString();
+    } catch (error) {
+      const exists = !isHostFsNotFound(error);
+      contents.set(path, exists);
+      return exists;
     }
   };
-  const isExcluded = async () => {
-    const top = await findRulesRoot(fs, searchRoot, workspace, pathClass);
-    if (top === undefined || top === searchRoot) return false;
-    const topCwd = rgSearchCwd(top, pathClass);
-    const [exclusions, only] = [rgFileFilterArgs({ ...filter, searchRoot: top, cwd: topCwd, pattern: undefined }), onlyDirectoryGlobs(relative(top, searchRoot))];
-    return listsNothing(top, topCwd, [...only.flatMap((glob) => ['--glob', rebasePattern(glob, top, topCwd)]), ...exclusions]);
+  const readRulesIn = async (folder: string) => {
+    const [git] = await Promise.all(['.git', '.jj', '.gitignore', '.ignore', '.rgignore'].map((name) => read(join(folder, name))));
+    if (git === true) await read(join(folder, '.git/info/exclude'));
+    const worktree = typeof git === 'string' ? /^gitdir: ([^\r\n]+)/.exec(git)?.[1] : undefined;
+    if (worktree === undefined) return;
+    const common = await read(resolve(top, worktree, 'commondir'));
+    if (typeof common === 'string') await read(resolve(top, worktree, common.split(/\r?\n/)[0]!, 'info/exclude'));
   };
-  const visible = [...rgFileFilterArgs({ ...filter, pattern: undefined }), '--glob', rebasePattern('!.*', searchRoot, cwd)];
-  return (await Promise.all([listsNothing(searchRoot, cwd, visible), isExcluded()])).includes(true);
+  const readUserExcludes = async () => {
+    const folder = join(process.env['XDG_CONFIG_HOME'] || join(home, '.config'), 'git');
+    const [, ...settings] = await Promise.all([join(folder, 'ignore'), join(folder, 'config'), join(home, '.gitconfig')].map(read));
+    const named = settings.flatMap((text) => (typeof text === 'string' ? [...text.matchAll(/^\s*excludesfile\s*=\s*"?\s*(\S+?)\s*"?\s*$/gim)] : []));
+    await Promise.all(named.map((match) => read(resolve(top, match[1]!.replaceAll('~', () => home)))));
+  };
+  try {
+    const [realTop, realDirectory] = (await Promise.all([fs!.realpath(top), fs!.realpath(directory)])).map((path) => normalize(path));
+    if (realDirectory !== join(realTop!, relative(top, directory))) return undefined;
+    const above: string[] = [];
+    for (let folder = realDirectory!; dirname(folder) !== folder; folder = dirname(folder)) above.push(dirname(folder));
+    await Promise.all([readUserExcludes(), ...above.map(readRulesIn)]);
+  } catch {
+    return undefined;
+  }
+  const digest = createHash('sha256');
+  for (const path of [...contents.keys()].toSorted()) {
+    const content = contents.get(path)!;
+    if (typeof content === 'boolean') digest.update(JSON.stringify([path, content]));
+    else digest.update(JSON.stringify([path, content.length])).update(content);
+  }
+  return digest.digest('base64');
 }
 
 // The closest folder above whose ignore rules decide about `directory`: its repository or a workspace folder.

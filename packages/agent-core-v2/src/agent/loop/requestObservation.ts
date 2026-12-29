@@ -71,6 +71,7 @@ interface ObserverLoopContext {
 
 const CACHE_BREAK_MIN_DROP_TOKENS = 2000;
 const CACHE_BREAK_DROP_RATIO = 0.95;
+const LONG_TEXT_CHARS = 512;
 
 interface RecordedRequestSnapshot {
   readonly toolsHash: string;
@@ -251,12 +252,12 @@ export class AgentLoopRequestObserver implements LoopLlmRunObserver {
         tools: toolsSnapshot.tools,
       }));
     }
-    this.logRequest(request, logInput);
+    const hashes = { toolsHash: toolsSnapshot.hash, systemPromptHash: fingerprint(logInput.systemPrompt) };
+    this.logRequest(request, logInput, hashes);
     observation.recorded = {
-      toolsHash: toolsSnapshot.hash,
-      systemPromptHash: fingerprint(logInput.systemPrompt),
+      ...hashes,
       messageCount: logInput.messages.length,
-      historyHash: fingerprint(JSON.stringify(logInput.messages)),
+      historyHash: historyFingerprint(logInput.messages),
       messages: logInput.messages,
     };
   }
@@ -448,22 +449,21 @@ export class AgentLoopRequestObserver implements LoopLlmRunObserver {
     });
   }
 
-  private logRequest(request: ResolvedRequestContext, input: RequestLogInput): void {
+  private logRequest(
+    request: ResolvedRequestContext,
+    input: RequestLogInput,
+    hashes: Pick<RecordedRequestSnapshot, 'systemPromptHash' | 'toolsHash'>,
+  ): void {
     const logFields: AgentLLMRequestLogFields = input.fields ?? {};
-    const snapshot = llmToolsSnapshotPayload(input.tools);
     const config = {
       provider: request.model.protocol,
       model: request.model.spec.name,
       modelAlias: request.modelAlias,
       thinkingEffort: request.thinkingEffort,
       systemPromptChars: input.systemPrompt.length,
-      toolCount: snapshot.tools.length,
+      toolCount: input.tools.length,
     };
-    const signature = JSON.stringify({
-      ...config,
-      systemPromptHash: fingerprint(input.systemPrompt),
-      toolsHash: snapshot.hash,
-    });
+    const signature = JSON.stringify({ ...config, ...hashes });
     if (signature !== this.states.get(llmRequesterLastConfigLogSignatureKey)) {
       this.states.set(llmRequesterLastConfigLogSignatureKey, signature);
       this.log.info('llm config', { ...logFields, ...config });
@@ -707,10 +707,30 @@ function fingerprint(content: string): string {
   return createHash('sha256').update(content).digest('hex');
 }
 
+/**
+ * Equal exactly when the messages are equal as JSON. Escaping a long text costs about three times as much as
+ * hashing it, so long texts go into the hash as they are, and the JSON holds their lengths. Texts with lone
+ * surrogates stay in the JSON, because UTF-8 would make those all alike.
+ */
+function historyFingerprint(messages: readonly Message[]): string {
+  const hash = createHash('sha256');
+  const json = JSON.stringify(messages, (_key, value: unknown) => {
+    if (typeof value !== 'string' || value.length < LONG_TEXT_CHARS || !isWellFormed(value)) return value;
+    hash.update(value);
+    return `\u0000${String(value.length)}`;
+  });
+  return hash.update(json).digest('hex');
+}
+
+// A standard method that the configured TypeScript library does not declare yet.
+function isWellFormed(text: string): boolean {
+  return (text as string & { isWellFormed(): boolean }).isWellFormed();
+}
+
 function historyPrefixMatches(baseline: MeasuredRequest, messages: readonly Message[]): boolean {
   return (
     baseline.messageCount <= messages.length &&
-    fingerprint(JSON.stringify(messages.slice(0, baseline.messageCount))) === baseline.historyHash
+    historyFingerprint(messages.slice(0, baseline.messageCount)) === baseline.historyHash
   );
 }
 
