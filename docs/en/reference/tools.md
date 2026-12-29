@@ -138,7 +138,9 @@ The panel shows what each subagent works on. The more subagents there are, the l
 
 While swarm mode is on, `AgentSwarm` is auto-approved. Permission rules match it by tool name only; argument patterns such as `AgentSwarm(swarm)` are not supported.
 
-`AgentSwarm` starts one subagent first so later requests can reuse the cached prompt prefix. The second starts as soon as the first receives streaming model output, immediately if the first fails early, or after 10 seconds if the first has not finished. Then one more starts every 700 ms. If the provider rate-limits a request, `AgentSwarm` switches to its retry schedule even during warmup.
+`AgentSwarm` starts one subagent first so later requests can reuse the cached prompt prefix. The second starts as soon as the first receives streaming model output, immediately if the first fails early, or after 10 seconds if the first has not finished. From then on the wait between two starts begins at 700 ms and halves each time a new subagent gets an answer from the model. After a provider rate limit it goes back to 3 seconds and gets shorter again as subagents get answers. A rate-limited subagent is tried again when the provider says so, or otherwise after 3 seconds, doubling with each refusal up to one minute.
+
+While the machine is about to run out of memory or Kimi Code responds slowly, new subagents wait. Subagents that already run go on, and at least one is always running. The [`[swarm]`](../configuration/config-files.md#swarm) section has settings for these limits, for the longest wait before a retry and for a fixed wait between starts.
 
 Set `KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY` to a positive integer to cap how many subagents run at the same time, or leave it unset for no cap. A value that is not a positive integer makes the `AgentSwarm` call fail immediately.
 
