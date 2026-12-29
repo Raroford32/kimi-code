@@ -1396,17 +1396,17 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
       startCache({ [SUBAGENT_SCOPE_CACHE_SIZE_ENV]: '' });
     });
 
-    it('keeps every finished subagent while live data fits in half of the heap', async () => {
-      const agentIds = finishIdle(500);
-      heap.fire({ liveBytes: 1_100 * MB, limitBytes: 2_240 * MB });
+    it('keeps every finished subagent while there is little live data to collect', async () => {
+      const agentIds = finishIdle(250);
+      heap.fire({ liveBytes: 390 * MB, limitBytes: 2_240 * MB });
       await evictionsSettled();
 
       expect([...handles.keys()]).toEqual(agentIds);
     });
 
-    it('releases as many as it takes to get back there, the ones unused for longest first', async () => {
+    it.each([2, 64])('releases as many as it takes to get back there, the ones unused for longest first, also with a heap of %i GB', async (heapGb) => {
       const agentIds = finishIdle(100);
-      heap.fire({ liveBytes: 1_184 * MB, limitBytes: 2_240 * MB });
+      heap.fire({ liveBytes: 464 * MB, limitBytes: heapGb * 1024 * MB });
 
       await vi.waitFor(() => {
         expect([...handles.keys()]).toEqual(agentIds.slice(50));
@@ -1434,7 +1434,7 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
       finish('agent-2');
       otherBus.publish(new SubagentCompleted({ subagentId: 'other-2', resultSummary: 'done' }));
 
-      heap.fire({ liveBytes: 1_122 * MB, limitBytes: 2_240 * MB });
+      heap.fire({ liveBytes: 402 * MB, limitBytes: 2_240 * MB });
 
       await vi.waitFor(() => {
         expect([...handles.keys(), ...other.keys()]).toEqual(['agent-2', 'other-2']);
@@ -1459,7 +1459,7 @@ describe('SessionSubagentScopeCacheService eviction guards', () => {
         expect(handles.size).toBe(0);
       });
 
-      heap.fire({ liveBytes: 700 * MB, limitBytes: 2_240 * MB });
+      heap.fire({ liveBytes: 300 * MB, limitBytes: 2_240 * MB });
       const agentIds = finishIdle(3);
       await evictionsSettled();
       expect([...handles.keys()]).toEqual(agentIds);
