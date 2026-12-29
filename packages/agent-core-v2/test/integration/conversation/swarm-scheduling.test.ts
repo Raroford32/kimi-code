@@ -463,7 +463,7 @@ it('stopping the turn while a subagent is being tried again or its start hook is
   expect(told('subagent.failed')).toEqual([]);
 });
 
-it('cancelling the goal that started a swarm ends its subagents, including one that waits for another try', async () => {
+it('cancelling the goal that started a swarm stops its subagents, including one that waits for another try, and keeps the finished report', async () => {
   await open();
   heldParts(1, 2);
   part(3, held('reject 3', slowDown));
@@ -485,10 +485,10 @@ it('cancelling the goal that started a swarm ends its subagents, including one t
     process.off('unhandledRejection', onUnhandled);
   }
 
-  expect(await ask(say('Stopped.'))).toBe('<system>ERROR: Tool execution failed.</system>\nGoal cancelled');
+  expect(report(await ask(say('Stopped.')))).toEqual(['<summary>completed: 1, aborted: 2</summary>', HINT, stopped(1), fine(2), stopped(3)]);
   expect(timeline()).toEqual([[0, 1], [0, 2], [700, 3]]);
   expect([toldAbout('cancelled'), toldAbout('failed'), unhandled]).toEqual([[1, 3], [], []]);
-  expect(tasksEnded().map(([name]) => name)).toEqual([1, 2, 3]);
+  expect(tasksEnded().map(([name, status]) => [name, status])).toEqual([[1, 'killed'], [2, 'completed'], [3, 'killed']]);
 });
 
 it('after the session is reopened, a swarm continues its own subagents with their model and history under the current permissions', async () => {
