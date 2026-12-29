@@ -655,6 +655,7 @@ export class AgentRunBatch<T> {
     if (this.finished) return;
     this.abandonSuspended();
     this.finished = true;
+    this.controller.abort(error);
     this.cleanup();
     this.reject?.(error);
   }
