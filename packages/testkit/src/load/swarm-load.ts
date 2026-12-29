@@ -46,6 +46,7 @@ export interface SwarmLoadOptions {
   readonly cpuProfileSlices?: { readonly everyMs: number; readonly save: (slice: CpuProfileSlice) => Promise<void> };
   readonly heapSnapshots?: { readonly dir: string; readonly atLaunches: number };
   readonly onProgress?: (line: string) => void;
+  readonly signal?: AbortSignal;
 }
 
 export interface CpuProfileSlice {
@@ -55,7 +56,7 @@ export interface CpuProfileSlice {
   readonly profile: CpuProfile;
 }
 
-export type SwarmEnding = 'finished' | 'interrupted' | 'time-limit' | 'server-exited';
+export type SwarmEnding = 'finished' | 'interrupted' | 'time-limit' | 'stopped' | 'server-exited';
 
 export interface HeapSample {
   readonly at: number;
@@ -183,9 +184,20 @@ export async function runSwarmLoad(options: SwarmLoadOptions): Promise<SwarmLoad
     });
     return await new LoadRun(options, profile, command, home, model, server, cgroup).run();
   } finally {
+    killProcesses(processesWithEnvironment(`KIMI_CODE_HOME=${home.dataDir}`));
     await model.close();
     await home.remove();
     cgroup?.remove();
+  }
+}
+
+function killProcesses(processes: readonly { readonly pid: number }[]): void {
+  for (const { pid } of processes) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      continue;
+    }
   }
 }
 
@@ -340,6 +352,7 @@ class LoadRun {
       await this.maybeSnapshot(members.length);
       if (this.sampler.exitedAt !== undefined) ending = 'server-exited';
       else if (page.endedTurns > endedBefore) ending = 'finished';
+      else if (this.options.signal?.aborted === true) ending = 'stopped';
       else if (epochNow() - runStartedAt > limitMs) ending = 'time-limit';
       else if (await this.interrupted(stats, members.length, reported, plan, page, sessionId, startedAt)) ending = 'interrupted';
       if (epochNow() >= nextLine) {
@@ -456,13 +469,7 @@ class LoadRun {
     }
     const ms = epochNow() - askedAt;
     const after = [...this.sampler.survivors(), ...processesWithEnvironment(`KIMI_CODE_HOME=${this.home.dataDir}`)];
-    for (const { pid } of after) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        continue;
-      }
-    }
+    killProcesses(after);
     if (left.length === 0) left = after.map(({ pid, command }) => `${pid} ${command.slice(0, 160)}`);
     return { ms, problem, left: [...new Set(left)] };
   }

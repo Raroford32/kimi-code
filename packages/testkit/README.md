@@ -393,7 +393,7 @@ The result holds, among other things:
 - `memory.cgroup.events.oom_kill`: every process the kernel killed. `memory.cgroup.kills` names them, but only as far back as the kernel log reaches.
 - `processes.leftAfterShutdown`: commands that outlived the server. The run stops them after listing them.
 
-A server that dies does not fail the run: `ending` is then `server-exited`, and `failure` holds the end of its error output. The [performance suite](../../tests/scenarios/perf/README.md) shows how to run a load from the command line and compare two results.
+A server that dies does not fail the run: `ending` is then `server-exited`, and `failure` holds the end of its error output. Abort `signal` to end a run early: the server stops first, and `ending` is `stopped`. The [performance suite](../../tests/scenarios/perf/README.md) shows how to run a load from the command line and compare two results.
 
 ## Engine behaviors worth knowing
 

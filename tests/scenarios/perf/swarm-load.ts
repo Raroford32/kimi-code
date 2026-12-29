@@ -53,6 +53,9 @@ async function measure(names: readonly string[]): Promise<void> {
   await mkdir(out, { recursive: true });
   const command = values.entry === undefined ? kimiCliCommand('dist') : { entry: resolve(values.entry) };
   const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoPath(), encoding: 'utf8' }).trim();
+  const stop = new AbortController();
+  process.on('SIGINT', () => stop.abort());
+  process.on('SIGTERM', () => stop.abort());
   for (const load of names) {
     const members = values.members === undefined ? LOADS[load]!.members : Number(values.members);
     const name = members === LOADS[load]!.members ? load : `${load}-${members}`;
@@ -65,7 +68,12 @@ async function measure(names: readonly string[]): Promise<void> {
       cpuProfileSlices: values['cpu-slices'] ? { everyMs: SLICE_MS, save: (slice) => writeFile(join(out, `${name}.cpu-${slice.index}.json.gz`), gzipSync(JSON.stringify(slice))) } : undefined,
       heapSnapshots: values['heap-snapshot'] ? { dir: out, atLaunches: members } : undefined,
       onProgress: (line) => process.stderr.write(`${line}\n`),
+      signal: stop.signal,
     });
+    if (result.ending === 'stopped') {
+      process.stderr.write(`${name} was stopped, so there is no result\n`);
+      process.exit(130);
+    }
     await writeFile(join(out, `${name}.json`), `${JSON.stringify({ label: values.label, commit, measuredAt: new Date().toISOString(), ...result }, null, 2)}\n`);
     await writeFile(join(out, `${name}.series.json.gz`), gzipSync(JSON.stringify({ ...series, results })));
     if (cpuProfile !== undefined) {

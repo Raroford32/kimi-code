@@ -197,6 +197,7 @@ process.on('message', (command: LoadModelCommand) => {
   }
   process.send?.({ id: command.id, result } satisfies LoadModelReply);
 });
+process.on('SIGINT', () => undefined);
 process.on('disconnect', () => {
   clearInterval(timer);
   process.exit(0);

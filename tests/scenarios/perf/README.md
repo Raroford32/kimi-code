@@ -64,7 +64,7 @@ pnpm exec tsx tests/scenarios/perf/swarm-load.ts --out /tmp/swarm/after 127 logs
 pnpm exec tsx tests/scenarios/perf/swarm-load.ts --compare /tmp/swarm/before /tmp/swarm/after
 ```
 
-- 不写负载名就跑全部，要几个小时。不传 `--entry` 就用当前构建的 `apps/kimi-code/dist/main.mjs`。`--members <人数>` 改大小，`--env 名称=值` 给服务加环境变量，可以重复。
+- 不写负载名就跑全部，要几个小时。不传 `--entry` 就用当前构建的 `apps/kimi-code/dist/main.mjs`。`--members <人数>` 改大小，`--env 名称=值` 给服务加环境变量，可以重复。中途按 Ctrl-C，它先停掉服务和假模型再退出，不写这一份结果。
 
 | 负载 | 内容 |
 |---|---|
