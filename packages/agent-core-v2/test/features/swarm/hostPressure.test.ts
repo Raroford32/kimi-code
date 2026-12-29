@@ -128,7 +128,7 @@ describe('host pressure', () => {
 });
 
 describe('the readings of this machine', () => {
-  it('see a blocked event loop, a full collection and the memory that is left', async () => {
+  it('see a blocked event loop, the memory that is left, and only the part of the heap that a full collection left behind', async () => {
     const reader = openHostReader();
     try {
       reader.read();
@@ -145,15 +145,18 @@ describe('the readings of this machine', () => {
         expect(blocked.memory.length).toBeGreaterThan(0);
       }
 
+      const fill = (): unknown[] => Array.from({ length: 200_000 }, (_, index) => ({ index, text: String(index) }));
       const garbage: unknown[] = [];
       await until('a full collection', () => {
-        garbage.push(Array.from({ length: 200_000 }, (_, index) => ({ index, text: String(index) })));
+        garbage.push(fill());
         if (garbage.length > 20) garbage.length = 0;
         return reader.read().heapCollections > 0;
       }, { intervalMs: 1 });
       const { liveHeapPercent } = reader.read();
       expect(liveHeapPercent).toBeGreaterThan(0);
       expect(liveHeapPercent).toBeLessThan(100);
+      garbage.push(fill());
+      expect(reader.read().liveHeapPercent).toBe(liveHeapPercent);
     } finally {
       reader.dispose();
     }
