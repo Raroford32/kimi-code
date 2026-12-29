@@ -1,4 +1,4 @@
-import { serveProcessStarter } from '@moonshot-ai/agent-core-v2/os/backends/node-local/processStarterHost';
+import { serveProcessStarter } from '@moonshot-ai/agent-core-v2/host-process';
 
 import { START_COMMANDS_COMMAND } from '#/constant/names';
 

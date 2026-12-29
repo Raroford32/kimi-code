@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { formatEntry } from '@moonshot-ai/agent-core-v2/_base/log/formatter';
+import { formatEntry } from '@moonshot-ai/agent-core-v2/host-process';
 
 import { getDataDir } from '#/utils/paths';
 

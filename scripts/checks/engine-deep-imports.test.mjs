@@ -30,6 +30,7 @@ await test('only internal paths of the engine are deep imports', () => {
   assert.equal(isDeepImport('@moonshot-ai/agent-core-v2/remote'), false);
   assert.equal(isDeepImport('@moonshot-ai/agent-core-v2/remote/server'), false);
   assert.equal(isDeepImport('@moonshot-ai/agent-core-v2/package.json'), false);
+  assert.equal(isDeepImport('@moonshot-ai/agent-core-v2/host-process'), false);
   assert.equal(isDeepImport('@moonshot-ai/agent-core-v2/remote/client'), true);
   assert.equal(isDeepImport('@moonshot-ai/agent-core-v2/protocol'), false);
   assert.equal(isDeepImport('@moonshot-ai/agent-core-v2/protocol/error-codes'), false);

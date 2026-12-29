@@ -1,6 +1,6 @@
 import { totalmem } from 'node:os';
 
-import { cgroupMemory } from '@moonshot-ai/agent-core-v2/_base/utils/processMemory';
+import { cgroupMemory } from '@moonshot-ai/agent-core-v2/host-process';
 
 export const SERVER_MAX_HEAP_ENV = 'KIMI_CODE_SERVER_MAX_HEAP_MB';
 

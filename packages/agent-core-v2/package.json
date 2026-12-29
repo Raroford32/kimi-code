@@ -43,6 +43,10 @@
       "types": "./src/remote/server/index.ts",
       "default": "./src/remote/server/index.ts"
     },
+    "./host-process": {
+      "types": "./src/hostProcess.ts",
+      "default": "./src/hostProcess.ts"
+    },
     "./protocol": {
       "types": "./src/kap/protocol/index.ts",
       "default": "./src/kap/protocol/index.ts"
