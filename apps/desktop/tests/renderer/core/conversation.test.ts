@@ -457,6 +457,40 @@ describe('conversationToTurns', () => {
     ]);
   });
 
+  it('takes the started members and the progress of a running AgentSwarm call from its frames', () => {
+    const agent_refs = [1, 2].map((index) => ({ agent_id: `agent-${index}`, role: 'member' as const, swarm_index: index }));
+    const swarm = tool('swarm-1', { ...running, name: 'AgentSwarm', output: undefined });
+    const swarmOf = (view: ConversationView) => toolsOf(conversationToTurns([...view.turns], { sessionId: 'session-1' }))[0]?.swarm;
+    const progress = {
+      total: 5, queued: 3, running: 1, suspended: 1, completed: 0, failed: 0, aborted: 0,
+      next_attempt_at: '2026-01-01T00:00:30.000Z', wait_reason: 'rate_limit', last_error: '429 Too Many Requests',
+    };
+    let view: ConversationView = { turns: [turn(0, [opener('p0', 'delegate'), swarm], running)], hasMore: false };
+    expect(swarmOf(view)).toEqual({ started: [] });
+
+    view = applyConversationFrame(view, { type: 'item.updated', turn_id: 't0', item_id: 'swarm-1', set: { agent_refs, task_id: 'agent-1' } });
+    view = applyConversationFrame(view, { type: 'item.updated', turn_id: 't0', item_id: 'swarm-1', set: { fields: { 'swarm.progress': progress } } });
+    expect(swarmOf(view)).toEqual({
+      started: agent_refs,
+      latestTaskId: 'agent-1',
+      progress: {
+        total: 5, queued: 3, running: 1, suspended: 1, completed: 0, failed: 0, aborted: 0,
+        nextAttemptAt: '2026-01-01T00:00:30.000Z', waitReason: 'rate_limit', lastError: '429 Too Many Requests',
+      },
+    });
+
+    view = applyConversationFrame(view, { type: 'item.ended', turn_id: 't0', item: { ...swarm, agent_refs, status: 'ended', outcome: 'completed' } });
+    expect(swarmOf(view)).toEqual({ started: agent_refs });
+  });
+
+  it('ignores swarm progress it cannot read', () => {
+    const swarmOf = (progress: unknown) =>
+      toolsOf(project([turn(0, [opener('p0', 'delegate'), tool('swarm-1', { ...running, name: 'AgentSwarm', agent_refs: [{ agent_id: 'agent-1', role: 'member' }], fields: { 'swarm.progress': progress } })], running)]))[0]?.swarm?.progress;
+    for (const progress of [undefined, null, 'soon', { total: 3 }, { total: '3', queued: 0, running: 0, suspended: 0, completed: 0, failed: 0, aborted: 0 }]) {
+      expect(swarmOf(progress)).toBeUndefined();
+    }
+  });
+
   it('reads an ExitPlanMode plan and its review from display.plan_review', () => {
     const planReview = (review: PlanReviewDisplay['review']): PlanReviewDisplay => ({
       kind: 'plan_review',

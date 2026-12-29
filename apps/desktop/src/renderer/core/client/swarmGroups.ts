@@ -11,6 +11,8 @@ export interface SwarmMember {
   outputLines?: string[];
   text?: string;
   suspendedReason?: string;
+  attempt?: number;
+  retryAt?: string;
   swarmIndex: number;
 }
 
@@ -20,12 +22,13 @@ export interface SwarmGroup {
   counts: Record<AppSubagentPhase, number>;
 }
 
-const PHASES: readonly AppSubagentPhase[] = ['queued', 'working', 'suspended', 'completed', 'failed', 'cancelled'];
+const SETTLED_PHASES = ['completed', 'failed', 'cancelled', 'ended'] as const satisfies readonly AppSubagentPhase[];
 
 export function phaseForTask(task: AppTask): AppSubagentPhase {
   if (task.status === 'completed') return 'completed';
   if (task.status === 'failed') return 'failed';
   if (task.status === 'cancelled') return 'cancelled';
+  if (task.status === 'ended') return 'ended';
   if (task.subagentPhase) return task.subagentPhase;
   return 'working';
 }
@@ -38,6 +41,7 @@ function emptyCounts(): Record<AppSubagentPhase, number> {
     completed: 0,
     failed: 0,
     cancelled: 0,
+    ended: 0,
   };
 }
 
@@ -59,6 +63,8 @@ export function buildSwarmGroups(tasks: AppTask[]): SwarmGroup[] {
       outputLines: task.outputLines,
       text: task.text,
       suspendedReason: task.suspendedReason,
+      attempt: task.attempt,
+      retryAt: task.retryAt,
       swarmIndex: task.swarmIndex,
     });
     buckets.set(key, list);
@@ -85,9 +91,7 @@ export function countSwarmMembers(groups: SwarmGroup[]): { done: number; total: 
   let total = 0;
   for (const group of groups) {
     total += group.members.length;
-    for (const phase of PHASES) {
-      if (phase === 'completed' || phase === 'failed' || phase === 'cancelled') done += group.counts[phase];
-    }
+    for (const phase of SETTLED_PHASES) done += group.counts[phase];
   }
   return { done, total };
 }
@@ -108,6 +112,8 @@ export function swarmMembersByToolCall(tasks: AppTask[]): Map<string, SwarmMembe
       outputLines: task.outputLines,
       text: task.text,
       suspendedReason: task.suspendedReason,
+      attempt: task.attempt,
+      retryAt: task.retryAt,
       swarmIndex: task.swarmIndex ?? Number.MAX_SAFE_INTEGER,
     });
     buckets.set(task.parentToolCallId, list);

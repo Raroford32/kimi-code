@@ -16,11 +16,18 @@ export interface SwarmResult {
   aborted: number;
   total: number;
   subagents: SwarmResultSubagent[];
+  rowsAfterGap?: number;
   resumeHint?: string;
 }
 
+const SUBAGENT_OPEN = '<subagent';
 const SUBAGENT_CLOSE = '</subagent>';
+const RESULT_CLOSE = '</agent_swarm_result>';
 const COUNT_RE = /(completed|failed|aborted):\s*(\d+)/g;
+const OVERSIZE_NOTICE = 'Tool output exceeded ';
+const GAP_MARKER = '\n\n[elided: chars [';
+const PREVIEW_MARKER = '\n\n[preview: chars [';
+const CUT_LINE_END = '[...truncated]\n';
 
 function unescapeAttr(value: string): string {
   return value
@@ -63,28 +70,45 @@ function parseSubagent(attrs: string, body: string): SwarmResultSubagent {
   };
 }
 
-function parseSubagents(text: string): SwarmResultSubagent[] {
+type ChunkKind = 'whole' | 'beforeGap' | 'afterGap';
+
+function parseSubagents(text: string, chunk: ChunkKind): SwarmResultSubagent[] {
   const subs: SwarmResultSubagent[] = [];
   const stack: (RowFrame | null)[] = [];
+  const closeRow = (end: number): void => {
+    const row = stack[0];
+    if (row) subs.push(parseSubagent(row.attrs, text.slice(row.bodyStart, end)));
+    stack.length = 0;
+  };
   let cursor = 0;
   while (cursor < text.length) {
     const start = text.indexOf('<', cursor);
     if (start === -1) break;
     cursor = start + 1;
+    const opens = text.startsWith(SUBAGENT_OPEN, start) && !/\w/.test(text[start + SUBAGENT_OPEN.length] ?? '');
+    if (stack.length > 0 && (opens || text.startsWith(RESULT_CLOSE, start)) && text.endsWith(CUT_LINE_END, start)) closeRow(start);
     if (text.startsWith(SUBAGENT_CLOSE, start)) {
       cursor = start + SUBAGENT_CLOSE.length;
-      const frame = stack.pop();
-      if (frame && stack.length === 0) {
-        subs.push(parseSubagent(frame.attrs, text.slice(frame.bodyStart, start)));
-      }
-    } else if (text.startsWith('<subagent', start) && !/\w/.test(text[start + 9] ?? '')) {
-      const end = text.indexOf('>', start + 9);
+      if (stack.length === 1) closeRow(start);
+      else stack.pop();
+    } else if (opens && (chunk !== 'afterGap' || stack.length > 0 || start === 0 || text[start - 1] === '\n')) {
+      const attrsStart = start + SUBAGENT_OPEN.length;
+      const end = text.indexOf('>', attrsStart);
       if (end === -1) break;
       cursor = end + 1;
-      stack.push(stack.length === 0 ? { attrs: text.slice(start + 9, end), bodyStart: cursor } : null);
+      stack.push(stack.length === 0 ? { attrs: text.slice(attrsStart, end), bodyStart: cursor } : null);
     }
   }
+  if (chunk === 'beforeGap') closeRow(text.length);
   return subs;
+}
+
+function splitAtGap(text: string): [head: string, tail: string | undefined] {
+  const gap = text.startsWith(OVERSIZE_NOTICE) ? text.indexOf(GAP_MARKER) : -1;
+  if (gap === -1) return [text, undefined];
+  const preview = text.indexOf(PREVIEW_MARKER, gap + GAP_MARKER.length);
+  const tailStart = preview === -1 ? -1 : text.indexOf('\n', preview + PREVIEW_MARKER.length);
+  return [text.slice(0, gap), tailStart === -1 ? '' : text.slice(tailStart + 1)];
 }
 
 export function isSwarmRejection(output: string[] | string | undefined | null): boolean {
@@ -100,7 +124,10 @@ export function parseSwarmResult(output: string[] | string | undefined | null): 
   const summary = firstDelimitedText(text, '<summary>', '</summary>')?.trim() ?? '';
   const { completed, failed, aborted } = parseCounts(summary);
   const resumeHint = firstDelimitedText(text, '<resume_hint>', '</resume_hint>')?.trim();
-  const subagents = parseSubagents(text);
+  const [head, tail] = splitAtGap(text);
+  const listed = parseSubagents(head, tail === undefined ? 'whole' : 'beforeGap');
+  const afterGap = tail === undefined ? undefined : parseSubagents(tail, 'afterGap');
+  const subagents = afterGap === undefined ? listed : [...listed, ...afterGap];
 
   const totalFromSummary = completed + failed + aborted;
   return {
@@ -110,6 +137,7 @@ export function parseSwarmResult(output: string[] | string | undefined | null): 
     aborted,
     total: totalFromSummary > 0 ? totalFromSummary : subagents.length,
     subagents,
+    rowsAfterGap: afterGap?.length,
     resumeHint,
   };
 }

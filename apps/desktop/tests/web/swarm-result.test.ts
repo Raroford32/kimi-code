@@ -1,6 +1,79 @@
 import { describe, expect, it } from 'vitest';
 import { parseSwarmResult } from '../../src/renderer/core/lib';
 
+const TOOL_RESULT_MAX_CHARS = 50_000;
+const PREVIEW_HEAD_CHARS = 4_096;
+const PREVIEW_TAIL_CHARS = 1_024;
+const MAX_LINE_CHARS = 2_000;
+
+function swarmText(bodies: readonly string[]): string {
+  return [
+    '<agent_swarm_result>',
+    `<summary>completed: ${bodies.length}</summary>`,
+    ...bodies.map((body, i) => `<subagent agent_id="agent-${i}" item="item ${i + 1}" outcome="completed">${body}</subagent>`),
+    '</agent_swarm_result>',
+  ].join('\n');
+}
+
+function savedByOlderVersion(text: string): string {
+  if (text.length <= TOOL_RESULT_MAX_CHARS) return text;
+  const lines = text.split('\n').map((line) => (line.length <= MAX_LINE_CHARS ? line : `${line.slice(0, MAX_LINE_CHARS - 14)}[...truncated]`)).join('\n');
+  if (lines.length <= TOOL_RESULT_MAX_CHARS) {
+    return `${lines}\n[Per-line truncation occurred; the complete output was saved to a file.\noutput_path: /home/example/output.log]`;
+  }
+  const tailStart = text.length - PREVIEW_TAIL_CHARS;
+  return [
+    'Tool output exceeded 50000 characters; the full output was saved to a file.',
+    'tool_name: AgentSwarm',
+    'output_path: /home/example/output.log',
+    '',
+    `[preview: chars [0, ${PREVIEW_HEAD_CHARS})]`,
+    text.slice(0, PREVIEW_HEAD_CHARS),
+    '',
+    `[elided: chars [${PREVIEW_HEAD_CHARS}, ${tailStart})]`,
+    '',
+    `[preview: chars [${tailStart}, ${text.length})]`,
+    text.slice(tailStart),
+  ].join('\n');
+}
+
+describe('parseSwarmResult for sessions saved by older versions', () => {
+  it('lists the members on both sides of the cut and keeps their bodies apart', () => {
+    const bodies = Array.from({ length: 127 }, (_, i) => `Report ${i}. ${'The exports are used. '.repeat(35)}`);
+    const result = parseSwarmResult(savedByOlderVersion(swarmText(bodies)))!;
+    expect(result.total).toBe(127);
+    const cutRow = result.subagents.length - result.rowsAfterGap! - 1;
+    expect(result.subagents.map((s) => s.agentId)).toEqual([...Array.from({ length: cutRow + 1 }, (_, i) => `agent-${i}`), 'agent-126']);
+    expect(result.rowsAfterGap).toBe(1);
+    expect(bodies[cutRow]!.startsWith(result.subagents[cutRow]!.body)).toBe(true);
+    expect(result.subagents.at(-1)?.body).toBe(bodies[126]!.trim());
+  });
+
+  it('skips a member whose tag was cut in the middle', () => {
+    const lead = swarmText([]).indexOf('</agent_swarm_result>');
+    const first = `<subagent agent_id="agent-0" item="item 1" outcome="completed"></subagent>\n`;
+    const fill = PREVIEW_HEAD_CHARS - lead - first.length - '<subagent agent_id="agent-1" it'.length;
+    const result = parseSwarmResult(savedByOlderVersion(swarmText(['a'.repeat(fill), ...Array.from({ length: 60 }, () => 'b'.repeat(900))])))!;
+    expect(result.subagents[0]).toMatchObject({ agentId: 'agent-0', outcome: 'completed' });
+    expect(result.subagents.map((s) => s.agentId)).not.toContain('agent-1');
+    expect(result.subagents.at(-1)?.agentId).toBe('agent-60');
+  });
+
+  it('lists every member when long lines lost their closing tags', () => {
+    const result = parseSwarmResult(savedByOlderVersion(swarmText(Array.from({ length: 20 }, (_, i) => `${i} ${'x'.repeat(3_000)}`))))!;
+    expect(result.subagents.map((s) => [s.agentId, s.item, s.outcome])).toEqual(
+      Array.from({ length: 20 }, (_, i) => [`agent-${i}`, `item ${i + 1}`, 'completed']),
+    );
+    expect(result.rowsAfterGap).toBeUndefined();
+  });
+
+  it('does not mistake a quoted cut in a report for a cut of the result', () => {
+    const quoted = 'Their log said:\n\n[elided: chars [4096, 9000)]\n\n[preview: chars [9000, 9100)]\nend';
+    const result = parseSwarmResult(swarmText([quoted, 'fine']))!;
+    expect(result.subagents.map((s) => s.body)).toEqual([quoted, 'fine']);
+  });
+});
+
 describe('parseSwarmResult', () => {
   it('returns null when the payload is not an agent_swarm_result', () => {
     expect(parseSwarmResult('all done')).toBeNull();

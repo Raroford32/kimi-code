@@ -102,8 +102,8 @@ describe('useTaskViews', () => {
     });
     for (const task of [
       subagent('one', { parentToolCallId: 'call-one' }),
-      subagent('linux', { parentToolCallId: 'call-swarm', swarmIndex: 1, state: 'completed', endedAt: '2026-01-01T00:01:10.000Z' }),
-      subagent('windows', { parentToolCallId: 'call-swarm', swarmIndex: 0, state: 'failed', startedAt: undefined }),
+      subagent('linux', { parentToolCallId: 'call-swarm', swarmIndex: 2, state: 'completed', endedAt: '2026-01-01T00:01:10.000Z' }),
+      subagent('windows', { parentToolCallId: 'call-swarm', swarmIndex: 1, state: 'failed', startedAt: undefined }),
       subagent('unknown', { parentToolCallId: 'call-empty', state: 'killed', startedAt: undefined }),
       subagent('loose'),
     ]) tasksStore().upsertTask(SID, 'main', task);
@@ -121,6 +121,36 @@ describe('useTaskViews', () => {
       ['call-swarm', ['windows', 'linux']],
       ['call-empty', ['unknown']],
     ]);
+  });
+
+  it.each([
+    {
+      call: 'only new members',
+      input: { items: ['Check Windows', 'Check Linux'] },
+      members: [[1, 'agent-1'], [2, 'agent-2']],
+      asked: ['Check Windows', 'Check Linux'],
+    },
+    {
+      call: 'only resumed members',
+      input: { resume_agent_ids: { 'agent-7': 'Finish the audit', 'agent-3': 'Fix the tests' } },
+      members: [[1, 'agent-7'], [2, 'agent-3']],
+      asked: ['Finish the audit', 'Fix the tests'],
+    },
+    {
+      call: 'resumed members before new ones',
+      input: { items: ['Check Windows', 'Check Linux'], resume_agent_ids: { 'agent-7': 'Finish the audit' } },
+      members: [[1, 'agent-7'], [2, 'agent-8'], [3, 'agent-9']],
+      asked: ['Finish the audit', 'Check Windows', 'Check Linux'],
+    },
+  ] as const)('shows every swarm member its own task in a call with $call', ({ input, members, asked }) => {
+    sessionsStore().setActiveSessionId(SID);
+    const { mainConversations } = useConversations();
+    mainConversations.activate(SID, 'main');
+    mainConversations.handleFrame(SID, 'main', { type: 'turns', turns: [turnWithAgents([{ id: 'call-swarm', name: 'AgentSwarm', input }])], has_more: false });
+    for (const [swarmIndex, agentId] of members) {
+      tasksStore().upsertTask(SID, 'main', subagent(agentId, { agentId, parentToolCallId: 'call-swarm', swarmIndex }));
+    }
+    expect(useTaskViews().tasks.value.map((row) => row.meta)).toEqual(asked);
   });
 
   it('lists running subagents before the conversation that started them has been read', () => {

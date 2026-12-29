@@ -46,7 +46,7 @@ import { OpenShortcutSettingsKey } from '../../lib/shortcutSettings';
 import { sortBashTasks } from '../../lib/bashTaskOrder';
 import { reviveQuoteBlockLinks } from '../../editor/model';
 import type { AttachmentEntry } from '../../editor/features/attachment';
-import { FetchTurnFileChangesKey, ModelDisplayKey, ResolveAgentModelKey, ResolveAgentTaskIdKey, ResolveAgentTaskStateKey, ResolveDetachableTaskKey, SubagentEffortKey } from '../../client/contracts';
+import { FetchTurnFileChangesKey, ModelDisplayKey, RenderAllRowsKey, ResolveAgentModelKey, ResolveAgentTaskIdKey, ResolveAgentTaskStateKey, ResolveDetachableTaskKey, SubagentEffortKey } from '../../client/contracts';
 import { sessionObservationOptions, toast, turnFileChangesFetcher } from '../../client/client';
 import { track } from '../../lib/track';
 import { useApprovalActions, useComposerAutoFocus, useDebugContextOverlay, useEscInterrupt, useWorkspaceTrust, useWorkspaceViews, useSidebarSessionLists, useSessionActions, useMainComposerEvents, useMessageEdit, usePromptPipeline, usePromptSubmission, useCompactionStatus, useMainTranscript, useTaskViews, useConversationViews, usePendingInteractions, useSessionActivity, useActiveSession } from '../../client/composables';
@@ -551,6 +551,7 @@ const approvalBusy = computed<boolean>(() => {
 
 const transcriptSearchOpen = ref(false);
 const historySelection = ref(false);
+provide(RenderAllRowsKey, computed(() => transcriptSearchOpen.value || historySelection.value));
 const historyState = new Map<string, unknown>();
 
 const transcriptSearchRef = ref<InstanceType<typeof TranscriptSearch> | null>(null);

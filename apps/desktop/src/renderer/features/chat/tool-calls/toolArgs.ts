@@ -1,7 +1,7 @@
 
-import { buildEditDiffLines, buildWriteContent, diffStats, type SwarmCardRow, type SwarmMember } from '../../../core/client';
+import { buildEditDiffLines, buildWriteContent, diffStats, swarmRosterOf, type SwarmCardInput, type SwarmCardRow, type SwarmMember, type SwarmRoster } from '../../../core/client';
 import type { DiffViewLine, ToolCall } from '../../../core/client/types';
-import { basename, parsePartialArg } from '../../../core/lib';
+import { basename, parsePartialArg, parseSwarmResult } from '../../../core/lib';
 
 export function parseArgRecord(arg: string): Record<string, unknown> | null {
   return parsePartialArg(arg);
@@ -148,22 +148,21 @@ export function parseAgentToolInput(arg: string): AgentToolInput {
   };
 }
 
-export interface SwarmInput {
-  description?: string;
-  itemCount?: number;
+export function parseSwarmInput(arg: string): SwarmRoster {
+  return swarmRosterOf(parseArgRecord(arg));
 }
 
-export function parseSwarmInput(arg: string): SwarmInput {
-  const obj = parseArgRecord(arg);
-  if (!obj) return {};
-  const items = Array.isArray(obj['items']) ? obj['items'] : undefined;
+export function swarmCardInput(tool: ToolCall, members: readonly SwarmMember[]): SwarmCardInput {
   return {
-    description: str(obj['description']),
-    itemCount: items?.length,
+    members,
+    result: parseSwarmResult(tool.output),
+    roster: parseSwarmInput(tool.arg),
+    running: tool.status === 'running',
+    call: tool.swarm,
   };
 }
 
-export type SwarmRowStatus = 'running' | 'queued' | 'suspended' | 'error' | 'cancelled' | 'finished';
+export type SwarmRowStatus = 'running' | 'queued' | 'suspended' | 'error' | 'cancelled' | 'finished' | 'ended';
 
 export const SWARM_ROW_STATUS_KEYS: Record<SwarmRowStatus, string> = {
   running: 'tools.swarm.phaseWorking',
@@ -172,10 +171,11 @@ export const SWARM_ROW_STATUS_KEYS: Record<SwarmRowStatus, string> = {
   error: 'tools.swarm.phaseFailed',
   cancelled: 'tools.swarm.phaseCancelled',
   finished: 'tools.swarm.phaseCompleted',
+  ended: 'tools.swarm.phaseEnded',
 };
 
 export function swarmRowStatus(row: SwarmCardRow): SwarmRowStatus {
-  if (row.phase === 'queued' || row.phase === 'suspended') return row.phase;
+  if (row.phase === 'queued' || row.phase === 'suspended' || row.phase === 'ended') return row.phase;
   if (row.phase === 'failed') return 'error';
   if (row.phase === 'cancelled') return 'cancelled';
   if (row.phase === 'completed') return 'finished';
@@ -190,7 +190,7 @@ export function swarmRowPanelTarget(row: SwarmCardRow): string | undefined {
 
 export function canExpandSwarmRow(row: SwarmCardRow): boolean {
   if (swarmRowPanelTarget(row) !== undefined) return false;
-  if (row.phase !== 'completed' && row.phase !== 'cancelled' && row.phase !== 'failed') return false;
+  if (row.phase === 'queued' || row.phase === 'working' || row.phase === 'suspended') return false;
   return row.detail.length > 0;
 }
 
