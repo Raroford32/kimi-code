@@ -1108,6 +1108,71 @@ describe('AgentLifecycleService', () => {
     expect(second.agentId).toBe('agent-3');
   });
 
+  describe('automatic agent IDs', () => {
+    const agentsScope = 'sessions/ws_test/sess_test/agents';
+    const numberOf = (agentId: string): number => Number(agentId.slice('agent-'.length));
+
+    function agentFolders(): { readonly list: ReturnType<typeof vi.fn>; readonly names: string[] } {
+      const names: string[] = [];
+      const storage = new InMemoryStorageService();
+      const list = vi.fn(async (scope: string, prefix?: string) =>
+        scope === agentsScope ? [...names] : InMemoryStorageService.prototype.list.call(storage, scope, prefix));
+      storage.list = list;
+      ix.stub(IFileSystemStorageService, storage);
+      return { list, names };
+    }
+
+    it('reads the saved agents once, however many agents are created', async () => {
+      const folders = agentFolders();
+      const svc = ix.get(IAgentLifecycleService);
+
+      const created = await Promise.all(Array.from({ length: 30 }, () => svc.create({})));
+      for (let i = 0; i < 10; i += 1) created.push(await svc.create({}));
+
+      expect(new Set(created.map(({ agentId }) => agentId)).size).toBe(40);
+      expect(folders.list.mock.calls.filter(([scope]) => scope === agentsScope)).toHaveLength(1);
+    });
+
+    it('continues after the agents another process created while it had the session', async () => {
+      const folders = agentFolders();
+      const svc = ix.get(IAgentLifecycleService);
+      const mine = numberOf((await svc.create({})).agentId);
+
+      ix.get(ISessionLockService).release('sess_test');
+      folders.names.push(`agent-${String(mine + 50)}`);
+      const [first, second] = await Promise.all([svc.create({}), svc.create({})]);
+
+      expect([first, second].map(({ agentId }) => numberOf(agentId)).toSorted((a, b) => a - b)).toEqual([mine + 51, mine + 52]);
+    });
+
+    it('reads the saved agents again when the session changes hands during the read', async () => {
+      const folders = agentFolders();
+      const svc = ix.get(IAgentLifecycleService);
+      const mine = numberOf((await svc.create({})).agentId);
+      const locks = ix.get(ISessionLockService);
+      locks.release('sess_test');
+      folders.list.mockImplementationOnce(async () => {
+        const before = [...folders.names];
+        locks.release('sess_test');
+        folders.names.push(`agent-${String(mine + 1)}`);
+        locks.hold('sess_test');
+        return before;
+      });
+
+      const next = await svc.create({});
+
+      expect(numberOf(next.agentId)).toBeGreaterThan(mine + 1);
+    });
+
+    it('skips an ID that is in use already', async () => {
+      const svc = ix.get(IAgentLifecycleService);
+      const first = numberOf((await svc.create({})).agentId);
+      await svc.create({ agentId: `agent-${String(first + 1)}` });
+
+      expect(numberOf((await svc.create({})).agentId)).toBe(first + 2);
+    });
+  });
+
   it('seeds each agent scope with a telemetry view bound to its own agent id', async () => {
     const records: TelemetryRecord[] = [];
     ix.stub(ITelemetryService, recordingTelemetry(records));
