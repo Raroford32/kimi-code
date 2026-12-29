@@ -1,10 +1,43 @@
 <script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { TaskItem } from '../../../core/client/types';
 import { Icon, IconButton, Spinner, StatusDot, Tooltip } from '../../../ui';
+import VirtualList from '../VirtualList.vue';
 import { useTaskList, type TaskListEmits, type TaskListProps } from './useTaskList';
 
+const ROW_HEIGHT = 120;
+const ROW_GAP = 8;
+
 const props = defineProps<TaskListProps>();
+
+const gridRef = ref<HTMLElement | null>(null);
+const columns = ref(1);
+const rows = computed(() => {
+  const result: TaskItem[][] = [];
+  for (let i = 0; i < props.tasks.length; i += columns.value) result.push(props.tasks.slice(i, i + columns.value));
+  return result;
+});
+
+function rowKey(row: TaskItem[]): string {
+  return taskKey(row[0]!);
+}
+
+function countColumns(): void {
+  const row = gridRef.value?.querySelector('.sg-row');
+  if (row) columns.value = getComputedStyle(row).gridTemplateColumns.split(' ').length;
+}
+
+let resize: ResizeObserver | null = null;
+watch(gridRef, (grid) => {
+  resize?.disconnect();
+  if (grid === null) return;
+  countColumns();
+  if (typeof ResizeObserver === 'undefined') return;
+  resize = new ResizeObserver(countColumns);
+  resize.observe(grid);
+}, { flush: 'post' });
+onBeforeUnmount(() => resize?.disconnect());
 
 function num(task: TaskItem, i: number): string {
   return String((task.swarmIndex ?? i) + 1).padStart(2, '0');
@@ -22,59 +55,75 @@ function canOpen(task: TaskItem): boolean {
 }
 
 const { t, locale } = useI18n();
-const { panelApi, modelDisplay, subagentEffort, isCancelling, stateLabel, durationLabel } = useTaskList(props, t, locale);
+const { panelApi, modelDisplay, subagentEffort, taskKey, isCancelling, stateLabel, durationLabel } = useTaskList(props, t, locale);
 const emit = defineEmits<TaskListEmits>();
 </script>
 
 <template>
   <div v-if="tasks.length === 0" class="sg-empty">{{ t('tasks.emptyTasks') }}</div>
-  <div v-else class="sg-grid">
-    <Tooltip v-for="(task, i) in tasks" :key="task.id" :text="task.name">
-    <div
-      class="sg-card"
-      :class="[`s-${task.state}`, { openable: canOpen(task) }]"
+  <div v-else ref="gridRef">
+    <VirtualList
+      v-slot="{ item: row, index: rowIndex }"
+      role="list"
+      :items="rows"
+      :item-key="rowKey"
+      :item-size="ROW_HEIGHT"
+      :gap="ROW_GAP"
+      measured
+      scroll-root=".dock-work-body"
     >
-      <button
-        v-if="canOpen(task)"
-        type="button"
-        class="sg-open"
-        :aria-label="task.name"
-        @click="panelApi?.openAgent(task.agentId ?? task.id)"
-      />
-      <div class="sg-top">
-        <span class="sg-num">{{ num(task, i) }}</span>
-        <span class="sg-name">{{ task.name }}</span>
+      <div class="sg-row" role="presentation">
+        <Tooltip v-for="(task, i) in row" :key="taskKey(task)" :text="task.name">
+          <div
+            class="sg-card"
+            :class="[`s-${task.state}`, { openable: canOpen(task) }]"
+            role="listitem"
+            :aria-setsize="tasks.length"
+            :aria-posinset="rowIndex * columns + i + 1"
+          >
+            <button
+              v-if="canOpen(task)"
+              type="button"
+              class="sg-open"
+              :aria-label="task.name"
+              @click="panelApi?.openAgent(task.agentId ?? task.id)"
+            />
+            <div class="sg-top">
+              <span class="sg-num">{{ num(task, rowIndex * columns + i) }}</span>
+              <span class="sg-name">{{ task.name }}</span>
+            </div>
+            <div v-if="task.meta" class="sg-desc">{{ task.meta }}</div>
+            <div class="sg-foot">
+              <div v-if="modelEffortLabel(task)" class="sg-model">
+                <Icon name="robot" size="sm" /><span>{{ modelEffortLabel(task) }}</span>
+              </div>
+              <div class="sg-status">
+                <span class="sg-state">
+                  <StatusDot v-if="task.state === 'run'" status="running" />
+                  <Icon v-else-if="task.state === 'done'" class="sg-ic-done" name="circle-check" size="sm" />
+                  <Icon v-else-if="task.state === 'cancelled'" class="sg-cancelled" name="stop" size="sm" />
+                  <Icon v-else name="close" size="sm" />
+                  {{ stateLabel(task.state) }}
+                </span>
+                <span v-if="durationLabel(task)" class="sg-time"><Icon name="clock" size="sm" />{{ durationLabel(task) }}</span>
+              </div>
+            </div>
+            <Tooltip v-if="task.state === 'run'" :text="t('tasks.stop')">
+              <IconButton
+                class="sg-cancel"
+                size="sm"
+                :label="t('tasks.stop')"
+                :disabled="isCancelling(task)"
+                @click.stop="emit('cancel', task.id)"
+              >
+                <Spinner v-if="isCancelling(task)" size="sm" />
+                <Icon v-else name="stop" size="sm" />
+              </IconButton>
+            </Tooltip>
+          </div>
+        </Tooltip>
       </div>
-      <div v-if="task.meta" class="sg-desc">{{ task.meta }}</div>
-      <div class="sg-foot">
-        <div v-if="modelEffortLabel(task)" class="sg-model">
-          <Icon name="robot" size="sm" /><span>{{ modelEffortLabel(task) }}</span>
-        </div>
-        <div class="sg-status">
-          <span class="sg-state">
-            <StatusDot v-if="task.state === 'run'" status="running" />
-            <Icon v-else-if="task.state === 'done'" class="sg-ic-done" name="circle-check" size="sm" />
-            <Icon v-else-if="task.state === 'cancelled'" class="sg-cancelled" name="stop" size="sm" />
-            <Icon v-else name="close" size="sm" />
-            {{ stateLabel(task.state) }}
-          </span>
-          <span v-if="durationLabel(task)" class="sg-time"><Icon name="clock" size="sm" />{{ durationLabel(task) }}</span>
-        </div>
-      </div>
-      <Tooltip v-if="task.state === 'run'" :text="t('tasks.stop')">
-        <IconButton
-          class="sg-cancel"
-          size="sm"
-          :label="t('tasks.stop')"
-          :disabled="isCancelling(task)"
-          @click.stop="emit('cancel', task.id)"
-        >
-          <Spinner v-if="isCancelling(task)" size="sm" />
-          <Icon v-else name="stop" size="sm" />
-        </IconButton>
-      </Tooltip>
-    </div>
-    </Tooltip>
+    </VirtualList>
   </div>
 </template>
 
@@ -88,10 +137,13 @@ const emit = defineEmits<TaskListEmits>();
   font-size: var(--text-sm);
   user-select: none;
 }
-.sg-grid {
+.sg-row {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(var(--p-subagent-card-min), 1fr));
   gap: var(--space-2);
+}
+.sg-row + .sg-row {
+  margin-top: var(--space-2);
 }
 .sg-card {
   position: relative;
@@ -223,7 +275,7 @@ const emit = defineEmits<TaskListEmits>();
   color: var(--color-danger);
 }
 @media (hover: none), (max-width: 640px) {
-  .sg-grid {
+  .sg-row {
     grid-template-columns: minmax(0, 1fr);
   }
   .sg-name {
