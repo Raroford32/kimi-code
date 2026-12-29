@@ -44,7 +44,7 @@ if (process.argv.length === 2 && process.stdin.isTTY && process.stdout.isTTY) {
 } else if (['web', 'server', 'rc', 'remote', '__start_commands'].includes(process.argv[2])) {
   const supervisor = { exports: {} };
   run(new Script(read('supervisor'), { filename: 'supervisor.cjs' }).runInThisContext(), supervisor);
-  supervisor.exports.startSupervised(runMain);
+  supervisor.exports.startInProcessRole(runMain);
 } else {
   runMain();
 }

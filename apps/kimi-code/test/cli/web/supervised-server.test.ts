@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { totalmem } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import {
   childProcessTree,
@@ -68,12 +68,12 @@ describe('the server behind `kimi web`', { timeout: 3 * TIMEOUTS.server }, () =>
     return bytes === undefined ? undefined : Number(bytes) / MIB;
   });
 
-  async function startWeb(env: Readonly<Record<string, string>> = {}, imports: readonly string[] = []): Promise<{ readonly web: TestProcess; readonly server: number }> {
+  async function startWeb(env: Readonly<Record<string, string | undefined>> = {}, { imports = [], before = [] }: { readonly imports?: readonly string[]; readonly before?: readonly string[] } = {}): Promise<{ readonly web: TestProcess; readonly server: number }> {
     const command = kimiCliCommand();
     const web = TestProcess.start({
       label: 'kimi web',
       command: { ...command, imports: [...(command.imports ?? []), ...imports] },
-      args: ['web', '--port', '0', '--no-open'],
+      args: [...before, 'web', '--port', '0', '--no-open'],
       cwd: home.workspace,
       env: kimiCliEnv(home, { FORCE_COLOR: '0', KIMI_LOG_LEVEL: 'info', ...env }),
       logDir: home.root,
@@ -91,7 +91,7 @@ describe('the server behind `kimi web`', { timeout: 3 * TIMEOUTS.server }, () =>
     model.script(bash(command), say('done'));
     await server.prompt(id, 'Run it.');
     await server.waitIdle(id);
-    return model.requests('main').at(-1)!.view.messages.findLast((message) => message.role === 'tool')!.text;
+    return model.requests('main').at(-1)!.view.messages.findLast((message) => message.role === 'tool')!.text.replace(/^Wall time: .*\n/, '');
   }
 
   async function configure(model: FakeModel): Promise<void> {
@@ -128,6 +128,15 @@ describe('the server behind `kimi web`', { timeout: 3 * TIMEOUTS.server }, () =>
     expect(actual).toBeLessThan(limit + 200);
   });
 
+  test('has the larger heap limit when options come before the command, as an alias puts them', async () => {
+    const { web } = await startWeb({}, { before: ['--yolo'] });
+
+    expect(await heapLimitMb()).toBeGreaterThanOrEqual(Math.floor(serverMemoryBytes() / 2 / MIB));
+
+    process.kill(web.pid, 'SIGTERM');
+    await expect(web.closed).resolves.toEqual({ code: 0, signal: null });
+  });
+
   test('refuses a heap limit that is not a number before it starts anything', async () => {
     const command = kimiCliCommand();
     started = TestProcess.start({ label: 'kimi web', command, args: ['web', '--port', '0', '--no-open'], cwd: home.workspace, env: kimiCliEnv(home, { KIMI_CODE_SERVER_MAX_HEAP_MB: '8G' }), logDir: home.root });
@@ -138,7 +147,7 @@ describe('the server behind `kimi web`', { timeout: 3 * TIMEOUTS.server }, () =>
   });
 
   test('says that it ran out of memory and which setting helps, on the terminal and in the log', async () => {
-    const { web } = await startWeb({ KIMI_CODE_SERVER_MAX_HEAP_MB: '400' }, [LIVE_HEAP]);
+    const { web } = await startWeb({ KIMI_CODE_SERVER_MAX_HEAP_MB: '400' }, { imports: [LIVE_HEAP] });
 
     const exit = await web.closed;
 
@@ -246,7 +255,7 @@ describe('the server behind `kimi web`', { timeout: 3 * TIMEOUTS.server }, () =>
       const socket = await second.connect();
       await socket.subscribe(id);
       expect(socket.turns(id)).toMatchObject([{ status: 'ended', items: [{ type: 'user_message', text: 'Start the swarm.' }, { type: 'tool_call', name: 'AgentSwarm' }] }]);
-      const members = (await second.rest.get<{ readonly items: readonly { readonly id: string }[] }>(`/api/v1/sessions/${id}/agents`)).items.map(({ id: agent }) => agent).filter((agent) => agent !== 'main');
+      const members = journals.map((file) => basename(dirname(file))).filter((agent) => agent !== 'main');
       expect(members).toHaveLength(items.length);
 
       model.script(call('AgentSwarm', { description: 'Finish the items', resume_agent_ids: Object.fromEntries(members.map((member) => [member, 'Finish your item.'])) }), say('All items are finished.'));

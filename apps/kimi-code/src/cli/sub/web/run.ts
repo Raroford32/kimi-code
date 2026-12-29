@@ -53,7 +53,7 @@ import {
   type ParsedServerOptions,
   type ServerCliOptions,
 } from './shared';
-import { followSupervisor, STOP_SIGNALS, type StopSignal } from './supervisor';
+import { followSupervisor, lacksSupervisor, STOP_SIGNALS, superviseServer, type StopSignal } from './supervisor';
 
 const WEB_ASSETS_DIR = 'web-dist';
 
@@ -353,7 +353,10 @@ export async function startServerForeground(
   options: ParsedServerOptions,
   hooks: StartForegroundHooks = {},
 ): Promise<never> {
-  return runServerInProcess(options, hooks);
+  if (!lacksSupervisor()) return runServerInProcess(options, hooks);
+  return new Promise<never>((_resolve, reject) => {
+    superviseServer(() => void runServerInProcess(options, hooks).catch(reject));
+  });
 }
 
 async function runServerInProcess(

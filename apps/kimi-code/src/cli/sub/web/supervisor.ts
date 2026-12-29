@@ -4,9 +4,7 @@ import { constants } from 'node:os';
 import { join } from 'node:path';
 import { isSea } from 'node:sea';
 
-import { serveProcessStarter } from '@moonshot-ai/agent-core-v2/os/backends/node-local/processStarterHost';
-
-import { KIMI_CODE_SUPERVISED_SERVER_ENV, START_COMMANDS_COMMAND } from '#/constant/names';
+import { KIMI_CODE_SUPERVISED_SERVER_ENV } from '#/constant/names';
 import { getDataDir } from '#/utils/paths';
 
 import { SERVER_MAX_HEAP_ENV, serverMemoryBytes, withServerHeapLimit } from './heap-limit';
@@ -36,15 +34,24 @@ export interface SupervisedServerHandlers {
   onSupervisorGone(): void;
 }
 
-let supervised = false;
+let supervision: 'unknown' | 'missing' | 'active' = 'unknown';
 
-export function startSupervised(startApp: () => void): void {
-  if (process.argv[2] === START_COMMANDS_COMMAND) serveProcessStarter();
-  else if (isServerArgv(process.argv) && process.env[KIMI_CODE_SUPERVISED_SERVER_ENV] === undefined) superviseServer(startApp);
-  else startApp();
+export function superviseServerCommand(startApp: () => void): void {
+  if (process.env[KIMI_CODE_SUPERVISED_SERVER_ENV] !== undefined) {
+    startApp();
+  } else if (isServerArgv(process.argv)) {
+    superviseServer(startApp);
+  } else {
+    supervision = 'missing';
+    startApp();
+  }
 }
 
-export function isServerArgv(argv: readonly string[]): boolean {
+export function lacksSupervisor(): boolean {
+  return supervision === 'missing';
+}
+
+function isServerArgv(argv: readonly string[]): boolean {
   const [command, first] = argv.slice(2);
   return command !== undefined && SERVER_COMMANDS.has(command) && (first === undefined || !NOT_A_SERVER.has(first));
 }
@@ -52,7 +59,7 @@ export function isServerArgv(argv: readonly string[]): boolean {
 export function restoreServerEnv(): void {
   const raw = process.env[KIMI_CODE_SUPERVISED_SERVER_ENV];
   if (raw === undefined) return;
-  supervised = true;
+  supervision = 'active';
   delete process.env[KIMI_CODE_SUPERVISED_SERVER_ENV];
   for (const [name, value] of Object.entries(JSON.parse(raw) as ChangedEnv)) {
     if (value === null) delete process.env[name];
@@ -61,11 +68,11 @@ export function restoreServerEnv(): void {
 }
 
 export function isSupervisedServer(): boolean {
-  return supervised;
+  return supervision === 'active';
 }
 
 export function followSupervisor(handlers: SupervisedServerHandlers): void {
-  if (!supervised) return;
+  if (!isSupervisedServer()) return;
   if (!process.connected) {
     handlers.onSupervisorGone();
     return;
@@ -79,7 +86,7 @@ export function followSupervisor(handlers: SupervisedServerHandlers): void {
   process.send?.('handles-signals');
 }
 
-function superviseServer(startApp: () => void): void {
+export function superviseServer(startHere: () => void): void {
   const heapReport = join(getDataDir(), 'server', `out-of-memory-${process.pid}.json`);
   let child: ChildProcess;
   try {
@@ -90,7 +97,7 @@ function superviseServer(startApp: () => void): void {
   }
   const { pid } = child;
   if (pid === undefined) {
-    child.once('error', startApp);
+    child.once('error', startHere);
     return;
   }
   child.on('error', () => {});

@@ -81,7 +81,7 @@ export default defineConfig([
   },
   {
     ...shared,
-    entry: ['./src/cli/sub/web/supervisor.ts'],
+    entry: ['./src/cli/sub/web/process-role.ts'],
     clean: false,
     outputOptions: { codeSplitting: false, entryFileNames: 'supervisor.cjs' },
   },

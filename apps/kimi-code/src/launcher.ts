@@ -1,8 +1,8 @@
-import { startSupervised } from './cli/sub/web/supervisor';
+import { startInProcessRole } from './cli/sub/web/process-role';
 import { getVersion } from './cli/version';
 import { startCompileCache } from './native/compile-cache';
 
-startSupervised(() => {
+startInProcessRole(() => {
   try {
     startCompileCache(getVersion());
   } catch {}
