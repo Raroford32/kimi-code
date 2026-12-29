@@ -749,6 +749,7 @@ export * from '#/features/notify/notifyUserAvailability';
 export * from '#/features/notify/tools/notify-user/notify-user';
 export * from '#/features/tuiDom/flag';
 export * from '#/tool/toolContract';
+export { progressToolFields } from '#/agent/toolExecutor/toolPrepared';
 export * from '#/agent/toolExecutor/toolResult';
 export * from '#/agent/toolExecutor/toolExecutor';
 export * from '#/agent/toolExecutor/toolExecutorService';

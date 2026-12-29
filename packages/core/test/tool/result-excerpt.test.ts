@@ -32,10 +32,9 @@ describe('ResultExcerpt', () => {
         excerpt.write(whole.slice(from, to));
         from = to;
       }
-      if (whole.length <= limits.maxChars) {
-        expect(excerpt.body).toBe(whole);
-        continue;
-      }
+      const long = whole.length > limits.maxChars;
+      expect(long ? whole : excerpt.body).toBe(whole);
+      if (!long) continue;
       shortened += 1;
       const result = async (body: string, spill: ToolResultSpill) => {
         const saved: string[] = [];

@@ -324,11 +324,11 @@ export class WsConnectionV1 implements BroadcastTarget {
     const next = this.outbound.takeBehind();
     if (next === undefined) return;
     this.catchingUp = next;
-    const done = (): void => {
+    const caughtUp = (): void => {
       this.catchingUp = undefined;
       this.flush();
     };
-    void this.broadcaster.resumeConversation(next.sessionId, this, next.agentId).then(done, done);
+    void this.broadcaster.resumeConversation(next.sessionId, this, next.agentId).then(caughtUp, caughtUp);
   }
 
   private isAwaitedPage(frame: OutboundFrame): boolean {
