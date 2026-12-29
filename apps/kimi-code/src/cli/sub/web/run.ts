@@ -7,6 +7,7 @@ import { resolveAgentTaskConfig } from '@moonshot-ai/agent-core-v2/features/task
 import { IHostProcessService } from '@moonshot-ai/agent-core-v2/os/interface/hostProcess';
 import type { IAuthTokenService, ServerLogger } from '@moonshot-ai/kap-server';
 import { KIMI_AGENT_PROTOCOL_VERSION } from '@moonshot-ai/kap-server/protocol-version';
+import { flushDiagnosticLogs, log } from '@moonshot-ai/kimi-code-sdk';
 import { shutdownTelemetry, track } from '@moonshot-ai/kimi-telemetry';
 import chalk from 'chalk';
 import { type Command, Option } from 'commander';
@@ -388,6 +389,7 @@ async function runServerInProcess(
       }
     }
     await shutdownTelemetry({ timeoutMs: CLI_SHUTDOWN_TIMEOUT_MS });
+    await flushDiagnosticLogs();
     if (failures.length > 0) {
       process.stderr.write(failures.join(''));
       await drainStdio([process.stderr]);
@@ -458,7 +460,10 @@ async function runServerInProcess(
   }
   followSupervisor({
     onSignal: (signal) => stopOn(signal, 'supervisor'),
-    onSupervisorGone: () => void shutdown('supervisor_gone'),
+    onSupervisorGone: () => {
+      log.warn('kimi web ended without stopping its server; the server stops now');
+      void shutdown('supervisor_gone');
+    },
   });
 
   running.logger.info({ address: running.address }, 'server ready');

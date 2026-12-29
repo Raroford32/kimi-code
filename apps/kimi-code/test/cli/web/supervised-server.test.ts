@@ -189,6 +189,7 @@ describe('the server behind `kimi web`', { timeout: 3 * TIMEOUTS.server }, () =>
 
     await vi.waitFor(() => expect(isRunning(server)).toBe(false), { timeout: TIMEOUTS.wait });
     expect(readdirSync(join(home.dataDir, 'server', 'instances'))).toEqual([]);
+    expect(await log()).toContain('WARN  kimi web ended without stopping its server; the server stops now');
   });
 
   test.skipIf(process.platform !== 'linux')('runs commands below its own priority, unless told not to, and stops them when it is killed', async ({ model }) => {
