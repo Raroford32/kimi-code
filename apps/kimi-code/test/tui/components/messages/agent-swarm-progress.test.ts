@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clipSwarmResult } from '@moonshot-ai/agent-core-v2/features/swarm/tools/agent-swarm/swarmResult';
 import { visibleWidth } from '@moonshot-ai/pi-tui';
 import chalk from 'chalk';
 
@@ -645,6 +646,28 @@ describe('AgentSwarmProgressComponent', () => {
     expect(output).toContain('⊘ Cancelled.');
     expect(output).not.toContain('002 [');
     expect(output).not.toContain('Completed.');
+  });
+
+  it('counts every subagent of a result whose reports were cut, also when a report quotes a row of its own', () => {
+    const component = createComponent({ availableGridHeight: () => 20 });
+    registerSubagents(component, 1000);
+    startSubagents(component, 1000);
+    const output = clipSwarmResult(
+      Array.from({ length: 1000 }, (_item, index) => ({
+        agentId: `agent-${String(index)}`,
+        item: `src/module-${String(index)}.ts`,
+        status: index % 100 === 0 ? 'failed' : 'completed',
+        result: index % 3 === 0 ? 'Each row starts with `<subagent agent_id=`.' : 'Imports are stable. '.repeat(100),
+        error: 'Agent timed out',
+      })),
+      300_000,
+      '/tasks/output.log',
+    );
+
+    component.markToolCallEnded();
+    expect(component.applyResult(output)).toBe(true);
+
+    expect(renderText(component, 102)).toContain('Completed. 990/1000 completed · 10 failed  ━');
   });
 
   it('strips nested AgentSwarm prefixes from failure details', () => {
