@@ -284,7 +284,7 @@ export class PluginBackendService extends Service implements IPluginBackendServi
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
     Object.assign(env, entry.env);
     let proc: IHostProcess;
-    try { proc = lease.track(await lease.environment.process!.spawn(entry.command, entry.args, { cwd: entry.cwd, env })); }
+    try { proc = lease.track(await lease.environment.process!.spawn(entry.command, entry.args, { cwd: entry.cwd, env, longLived: true })); }
     catch (e) { lease.dispose(); throw fail(`Failed to start backend for "${pluginId}": ${e instanceof Error ? e.message : String(e)}`); }
     const h: PooledProc = { pluginId, sig, lease, proc, pending: new Map(), stderrTail: '', closed: false };
     const dec = new StringDecoder('utf8');

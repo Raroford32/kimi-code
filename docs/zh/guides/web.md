@@ -111,6 +111,19 @@ Web 支持的斜杠命令见上文 [常用斜杠命令](#常用斜杠命令)，�
 
 确认启动时带了 `--host`（裸写即可），并用横幅中局域网地址（形如 `http://192.168.x.x:58627/#token=...`）访问。仍不通时检查电脑防火墙是否放行了该端口，以及两台设备是否真的在同一网段（访客 WiFi、VPN、4G/5G 热点切换都会造成隔离）。
 
+### 服务内存用尽了怎么办
+
+`kimi web` 会说明服务为什么停止、调整哪个设置有帮助，同样的原因也会写入 `~/.kimi-code/logs/kimi-code.log`。会话已经保存：重新运行 `kimi web` 并打开该会话即可继续。如果有 swarm 被中断，可以让 Agent 恢复它的 subagent。
+
+处理方法取决于提示的原因：
+
+- **服务达到了自己的上限**：调大 [`KIMI_CODE_SERVER_MAX_HEAP_MB`](../configuration/env-vars.md#运行时开关)，例如 `KIMI_CODE_SERVER_MAX_HEAP_MB=24000 kimi web`。
+- **机器内存用尽**：关闭其他程序，或者用 [`KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY`](../configuration/env-vars.md#运行时开关) 减少同时运行的 subagent。
+
+::: warning 注意
+如果用 systemd 运行 `kimi web`，请在单元文件的 `[Service]` 部分加上 `OOMPolicy=continue`。在 Linux 上内存用尽时，系统会先结束 Agent 的命令再轮到服务，但 systemd 默认会因此停止整个服务。
+:::
+
 ## 下一步
 
 - [print 模式](../reference/kimi-command.md#print-模式) — 单次执行、结构化输出与退出码

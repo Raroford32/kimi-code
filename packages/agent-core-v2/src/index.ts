@@ -84,6 +84,7 @@ export * from '#/os/backends/node-local/hostClockService';
 export * from '#/os/backends/node-local/hostEnvironmentService';
 export * from '#/os/backends/node-local/hostFsService';
 export * from '#/os/backends/node-local/hostProcessService';
+export * from '#/os/backends/node-local/processStarter';
 export * from '#/agent/tools/os/bash/bash';
 export * from '#/agent/tools/os/glob/glob';
 export * from '#/agent/tools/os/grep/grep';

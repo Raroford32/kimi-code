@@ -44,7 +44,7 @@ export async function runRgOnce(
   if (command === undefined) {
     throw new BugIndicatingError('runRgOnce: rgArgs must not be empty');
   }
-  const proc: IHostProcess = await processService.spawn(command, args, { cwd: options?.cwd });
+  const proc: IHostProcess = await processService.spawn(command, args, { cwd: options?.cwd, agentCommand: true });
 
   try {
     proc.stdin.end();

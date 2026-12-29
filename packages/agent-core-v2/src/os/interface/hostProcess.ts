@@ -14,6 +14,10 @@ export interface HostProcessOptions {
   readonly mergeStderr?: boolean;
   readonly timeout?: number;
   readonly outputFile?: string;
+  /** Started by an agent's tool call: it may give way to this process for CPU time and memory. */
+  readonly agentCommand?: boolean;
+  /** Exchanges messages with this process for as long as it runs, so it is always a direct child. */
+  readonly longLived?: boolean;
 }
 
 export interface IHostProcess {

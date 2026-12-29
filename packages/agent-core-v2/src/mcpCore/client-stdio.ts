@@ -232,7 +232,7 @@ class EnvironmentStdioTransport implements Transport {
       const local = this.options.environmentId === LOCAL_ENVIRONMENT_ID;
       const env = local ? mergeStdioEnv(this.config.env) : (this.config.env ?? {});
       const command = local && host.pathClass === 'win32' ? serverProgram(this.config.command, env) : this.config.command;
-      const spawned = await lease.environment.process!.spawn(command, this.config.args, { cwd, env });
+      const spawned = await lease.environment.process!.spawn(command, this.config.args, { cwd, env, longLived: true });
       if (this.closed) {
         await terminate(spawned, 0);
         throw new Error('Environment stdio transport is closed');

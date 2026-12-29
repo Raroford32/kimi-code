@@ -79,4 +79,10 @@ export default defineConfig([
     clean: false,
     outputOptions: { codeSplitting: false, entryFileNames: 'early.cjs' },
   },
+  {
+    ...shared,
+    entry: ['./src/cli/sub/web/process-role.ts'],
+    clean: false,
+    outputOptions: { codeSplitting: false, entryFileNames: 'supervisor.cjs' },
+  },
 ]);

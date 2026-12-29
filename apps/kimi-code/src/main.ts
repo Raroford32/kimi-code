@@ -13,7 +13,16 @@ if (isSshAskpassEnvironment()) {
     process.exitCode = code;
   });
 } else {
-  void startTerminalOrCommand();
+  void startInRole();
+}
+
+async function startInRole(): Promise<void> {
+  const { startInProcessRole } = await import('./cli/sub/web/process-role');
+  const { restoreServerEnv } = await import('./cli/sub/web/supervisor');
+  startInProcessRole(() => {
+    restoreServerEnv();
+    void startTerminalOrCommand();
+  });
 }
 
 async function startTerminalOrCommand(): Promise<void> {
