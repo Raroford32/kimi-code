@@ -31,6 +31,8 @@ import { ISessionWorkspaceContext } from '#/session/workspaceContext/workspaceCo
 import { acquireOrWhenReady, pinnedGeneration, IAgentEnvironmentService } from '#/agent/environmentBinding/agentEnvironment';
 import { EnvironmentWorkspaceView } from '#/environment/environmentWorkspaceView';
 import { IBashParserService } from '#/app/bashParser/bashParser';
+import { type AdmittedCommand, ICommandMemoryService, type OutOfMemoryKill } from '#/app/commandMemory/commandMemory';
+import { LOCAL_ENVIRONMENT_ID } from '#/environment/environment';
 import { analyzeBashReadOnly } from '#/agent/permissionPolicy/policies/bash-read-only';
 import {
   DEFAULT_TOOL_RESULT_MAX_CHARS,
@@ -57,9 +59,13 @@ import {
 } from './bash';
 
 const MS_PER_SECOND = 1000;
+const BYTES_PER_MB = 1024 * 1024;
 const MAX_RELAY_OUTPUT_BYTES = 16 * 1024 * 1024;
 const MAX_OUTPUT_FILE_BYTES = 5 * 1024 * 1024 * 1024;
 const OUTPUT_FILE_SIZE_CHECK_MS = 5_000;
+
+// 0 while the command waits, then how long it waited.
+const MEMORY_WAIT_FIELD = 'bash.memory_wait_ms';
 
 const READ_ONLY_PARSE_OPTIONS = { timeoutMs: 500, maxNodes: 10_000 } as const;
 
@@ -108,6 +114,7 @@ export class BashTool implements IBashTool {
     @IAgentTaskOutputService private readonly taskOutputs: IAgentTaskOutputService,
     @IConfigService private readonly config: IConfigService,
     @IBashParserService private readonly bashParser?: IBashParserService,
+    @ICommandMemoryService private readonly commandMemory?: ICommandMemoryService,
   ) {}
 
   private detachTimeoutMs(): number {
@@ -236,6 +243,39 @@ export class BashTool implements IBashTool {
         ? this.detachTimeoutMs()
         : normalizeTimeoutMs(args.timeout, true)
       : foregroundTimeoutMs;
+    let waitedMs = 0;
+    const timedReturn = (result: ToolReturn): ToolReturn => {
+      const timed = timedToolReturn(ctx, result);
+      return { ...timed, durationMs: timed.durationMs! - waitedMs };
+    };
+    let admitted: AdmittedCommand | undefined;
+    // The memory of a command in another environment is not the memory of this machine.
+    if (this.commandMemory !== undefined && lease.environment.identity.environmentId === LOCAL_ENVIRONMENT_ID) {
+      const askedAt = performance.now();
+      let waits = false;
+      try {
+        admitted = await this.commandMemory.admit({
+          command,
+          readOnly: prepared.concurrencySafe === true,
+          background: startsInBackground,
+          fromUser: ctx.context.origin === 'shellCommand',
+          signal,
+          onWait: () => {
+            waits = true;
+            ctx.set({ status: 'Waiting for memory. The command starts when others have ended.', statusReplace: true, [MEMORY_WAIT_FIELD]: 0 });
+          },
+        });
+        signal.throwIfAborted();
+      } catch {
+        admitted?.ended(null);
+        lease.dispose();
+        return timedReturn(failedToolReturn('Aborted before command started'));
+      }
+      if (waits) {
+        waitedMs = performance.now() - askedAt;
+        ctx.set({ status: `Waited ${String(Math.max(1, Math.round(waitedMs / MS_PER_SECOND)))} s for memory.`, statusReplace: true, [MEMORY_WAIT_FIELD]: Math.ceil(waitedMs) });
+      }
+    }
     const candidateOutputFile = this.taskOutputs.openExternalFile === undefined
       ? undefined
       : this.taskOutputs.taskOutputPhysicalPath(taskId);
@@ -248,6 +288,7 @@ export class BashTool implements IBashTool {
     const detachedChanged = new Emitter<void>();
     const markDetached = (): void => {
       detached = true;
+      admitted?.movedToBackground();
       detachedChanged.fire();
     };
     // Only a command that writes straight to its output file can outlive this process.
@@ -271,9 +312,11 @@ export class BashTool implements IBashTool {
         },
       );
     } catch (error) {
+      admitted?.ended(null);
       lease.dispose();
-      return timedToolReturn(ctx, failedToolReturn(error instanceof Error ? error.message : String(error)));
+      return timedReturn(failedToolReturn(error instanceof Error ? error.message : String(error)));
     }
+    admitted?.started(proc.pid);
     closeProcessStdin(proc);
 
     const outputFile = proc.outputFile;
@@ -476,6 +519,8 @@ export class BashTool implements IBashTool {
         await directOutput?.drain();
         unfollow?.();
         lease.dispose();
+        const kill = admitted?.ended(signal.aborted || stopReason !== undefined ? null : proc.exitCode);
+        if (kill !== undefined) stopReason = outOfMemoryReason(kill);
       }
       const resultBuilder = detached && outputFile !== undefined
         ? new ToolOutputAccumulator()
@@ -497,8 +542,9 @@ export class BashTool implements IBashTool {
         },
         Math.max(resultBuilder.totalChars, fileSizeBytes),
       );
-      return timedToolReturn(ctx, result);
+      return timedReturn(result);
     } finally {
+      admitted?.ended(null);
       unfollow?.();
       if (sizeHandle !== undefined) clearInterval(sizeHandle);
       if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
@@ -681,6 +727,14 @@ function closeProcessStdin(proc: IHostProcess): void {
     proc.stdin.end();
   } catch {
   }
+}
+
+function outOfMemoryReason({ usedBytes, alone }: OutOfMemoryKill): string {
+  const used = usedBytes === undefined ? '' : ` when it was using about ${String(Math.round(usedBytes / BYTES_PER_MB))} MB`;
+  const advice = alone
+    ? 'No other command was running, so run it with less memory, for example with fewer parallel jobs or on a smaller part.'
+    : 'Other commands were running at the same time, so running it again can work.';
+  return `The system killed this command${used}, because memory ran out. ${advice}`;
 }
 
 function outputLimitReason(): string {

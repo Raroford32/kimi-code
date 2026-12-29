@@ -107,12 +107,23 @@ import {
 import {
   DEFAULT_SWARM_MAX_SUBAGENTS,
   DEFAULT_SWARM_TIMEOUT_MS,
+  resolveSwarmHostLimits,
   resolveSwarmMaxSubagents,
+  resolveSwarmScheduling,
   resolveSwarmTimeoutMs,
+  SWARM_LAUNCH_INTERVAL_ENV,
+  SWARM_MAX_HEAP_PERCENT_ENV,
+  SWARM_MAX_LOOP_DELAY_ENV,
   SWARM_MAX_SUBAGENTS_ENV,
+  SWARM_MIN_AVAILABLE_MEMORY_ENV,
+  SWARM_RETRY_BUDGET_ENV,
+  SWARM_RETRY_MAX_DELAY_ENV,
   SWARM_SECTION,
+  SWARM_STOP_GRACE_ENV,
   SWARM_TIMEOUT_ENV,
   type SwarmConfig,
+  type SwarmHostLimits,
+  type SwarmScheduling,
 } from '#/features/swarm/configSection';
 import {
   SERVICES_SECTION,
@@ -2500,6 +2511,14 @@ describe('applyPrintModeConfigDefaults', () => {
   });
 });
 
+interface SwarmSettingCase {
+  readonly key: string;
+  readonly field: keyof SwarmScheduling | keyof SwarmHostLimits;
+  readonly env: string;
+  readonly byDefault: number | undefined;
+  readonly invalid?: readonly string[];
+}
+
 describe('swarm config section', () => {
   async function createConfig(env: Record<string, string>, toml?: string) {
     const disposables = new DisposableStore();
@@ -2593,6 +2612,51 @@ describe('swarm config section', () => {
     disposables.dispose();
   });
 
+  const settings = (config: IConfigService) => ({ ...resolveSwarmScheduling(config), ...resolveSwarmHostLimits(config) });
+  const INVALID = ['-1', '2.5', 'soon'];
+
+  describe.each([
+    { key: 'stop_grace_ms', field: 'stopGraceMs', env: SWARM_STOP_GRACE_ENV, byDefault: 15_000 },
+    { key: 'launch_interval_ms', field: 'launchIntervalMs', env: SWARM_LAUNCH_INTERVAL_ENV, byDefault: undefined },
+    { key: 'retry_max_delay_ms', field: 'retryMaxDelayMs', env: SWARM_RETRY_MAX_DELAY_ENV, byDefault: 60_000 },
+    { key: 'retry_budget_ms', field: 'retryBudgetMs', env: SWARM_RETRY_BUDGET_ENV, byDefault: 0 },
+    { key: 'max_heap_percent', field: 'maxHeapPercent', env: SWARM_MAX_HEAP_PERCENT_ENV, byDefault: 70, invalid: [...INVALID, '101'] },
+    { key: 'min_available_memory_mb', field: 'minAvailableMemoryMb', env: SWARM_MIN_AVAILABLE_MEMORY_ENV, byDefault: undefined },
+    { key: 'max_loop_delay_ms', field: 'maxLoopDelayMs', env: SWARM_MAX_LOOP_DELAY_ENV, byDefault: 250 },
+  ] satisfies SwarmSettingCase[])('$key', ({ key, field, env: name, byDefault, invalid = INVALID }: SwarmSettingCase) => {
+    it('has a default, takes 0 and other whole numbers from config.toml, and lets the env var win', async () => {
+      const unset = await createConfig({});
+      expect(settings(unset.config)[field]).toBe(byDefault);
+      unset.disposables.dispose();
+
+      const env: Record<string, string> = {};
+      const { config, disposables } = await createConfig(env, `[swarm]\n${key} = 0\n`);
+      expect(settings(config)[field]).toBe(0);
+      env[name] = '25';
+      expect(settings(config)[field]).toBe(25);
+      env[name] = '0';
+      expect(settings(config)[field]).toBe(0);
+      expect(config.diagnostics()).toEqual([]);
+      disposables.dispose();
+    });
+
+    it.each(invalid)('ignores %s in the environment and says so', async (value) => {
+      const { config, disposables } = await createConfig({ [name]: value }, `[swarm]\n${key} = 30\n`);
+      expect(settings(config)[field]).toBe(30);
+      expect(config.diagnostics()).toEqual([
+        expect.objectContaining({ severity: 'warning', message: expect.stringContaining(`got "${value}". The value was ignored.`) }),
+      ]);
+      disposables.dispose();
+    });
+
+    it('reports a negative number in config.toml and uses the default', async () => {
+      const { config, disposables } = await createConfig({}, `[swarm]\n${key} = -1\n`);
+      expect(settings(config)[field]).toBe(byDefault);
+      expect(config.diagnostics()).toEqual([expect.objectContaining({ domain: SWARM_SECTION, message: expect.stringContaining(key) })]);
+      disposables.dispose();
+    });
+  });
+
   it('restores the env-owned timeout to the raw value on set() while the env var is set', async () => {
     const env: Record<string, string> = { [SWARM_TIMEOUT_ENV]: '7000' };
     const { config, disposables } = await createConfig(env, '[swarm]\ntimeout_ms = 5000\n');
@@ -2620,6 +2684,11 @@ describe('swarm config section', () => {
     expect(config.get<SwarmConfig>(SWARM_SECTION)).toEqual({
       timeoutMs: DEFAULT_SWARM_TIMEOUT_MS,
       maxSubagents: DEFAULT_SWARM_MAX_SUBAGENTS,
+      stopGraceMs: 15_000,
+      retryMaxDelayMs: 60_000,
+      retryBudgetMs: 0,
+      maxHeapPercent: 70,
+      maxLoopDelayMs: 250,
     });
 
     disposables.dispose();

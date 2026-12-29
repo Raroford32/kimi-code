@@ -85,7 +85,7 @@ export class SessionSubagentService extends Service implements ISessionSubagentS
         details: { agentId: agent.agentId },
       });
     }
-    return runAgentTurn(handle, request, { signal: opts.signal, onReady: opts.onReady });
+    return runAgentTurn(handle, request, opts);
   }
 
   async planSpawn(input: SubagentSpawnPlanInput): Promise<SubagentSpawnPlan> {

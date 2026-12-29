@@ -10,6 +10,10 @@ interface WaitProgress {
 export function toolStatusText(fields: Readonly<Record<string, unknown>>): string | undefined {
   const { status, wait } = fields;
   if (typeof status !== 'string' || status.length === 0) return undefined;
+  const memoryWaitMs = fields['bash.memory_wait_ms'];
+  if (typeof memoryWaitMs === 'number') {
+    return t({ en: status, zh: memoryWaitMs === 0 ? '正在等待内存，其他命令结束后自动启动。' : `已等待内存 ${formatGoalElapsed(memoryWaitMs)}。` });
+  }
   if (!isWaitProgress(wait)) return status;
   const elapsed = formatGoalElapsed(wait.elapsedS * 1000);
   const timeout = formatGoalElapsed(wait.timeoutS * 1000);

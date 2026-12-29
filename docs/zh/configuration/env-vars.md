@@ -168,6 +168,15 @@ kimi
 | `KIMI_SUBAGENT_TIMEOUT_MS` | 单个 `Agent` subagent 可运行的最长时间（毫秒），优先级高于 `config.toml` 的 `[subagent] timeout_ms` | 正整数；非法值回退到配置或默认值 |
 | `KIMI_CODE_SWARM` | 新建会话默认进入 swarm mode（含 `kimi -p`）；仍可在会话内通过 `/swarm off` 关闭 | 真值：`1`/`true`/`yes`/`on`；假值：`0`/`false`/`no`/`off`；未设置或其他值保持关闭 |
 | `KIMI_CODE_SWARM_TIMEOUT_MS` | `AgentSwarm` subagent 可运行的最长时间（毫秒），优先级高于 `config.toml` 的 `[swarm] timeout_ms` | 正整数；非法值回退到配置或默认值 |
+| `KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS` | 一次 `AgentSwarm` 调用最多包含的 subagent 数量，优先级高于 `[swarm] max_subagents`（默认 `1000`） | 正整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_LAUNCH_INTERVAL_MS` | swarm 两次启动 subagent 之间的固定间隔（毫秒），优先级高于 `[swarm] launch_interval_ms`（不设置则自动调整；`0` 表示第 1 个之后全部同时启动） | 非负整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_RETRY_MAX_DELAY_MS` | swarm 中被限流的 subagent 重试前的最长等待时间（毫秒），优先级高于 `[swarm] retry_max_delay_ms`（默认 `60000`；`0` 表示不设上限） | 非负整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_RETRY_BUDGET_MS` | swarm 的 subagent 持续被供应商拒绝多久（毫秒）后视为失败，优先级高于 `[swarm] retry_budget_ms`（默认 `0`，一直重试到成功） | 非负整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_STOP_GRACE_MS` | swarm 等待被停止的 subagent 结束的时间（毫秒），优先级高于 `[swarm] stop_grace_ms`（默认 `15000`；`0` 表示一直等待） | 非负整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_MAX_HEAP_PERCENT` | Kimi Code 保存的数据达到其可用内存上限的百分之多少时，swarm 的新 subagent 先等待，优先级高于 `[swarm] max_heap_percent`（默认 `70`；`0` 表示关闭） | `0` 到 `100` 的整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_MIN_AVAILABLE_MEMORY_MB` | 空闲内存（MB）低于此值时，swarm 的新 subagent 先等待，优先级高于 `[swarm] min_available_memory_mb`（默认为内存的 10%，最多 `4096`；`0` 表示关闭） | 非负整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_MAX_LOOP_DELAY_MS` | Kimi Code 的平均响应延迟（毫秒）超过此值时，swarm 的新 subagent 先等待，优先级高于 `[swarm] max_loop_delay_ms`（默认 `250`；`0` 表示关闭） | 非负整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_COMMAND_MIN_AVAILABLE_MEMORY_MB` | 新的 `Bash` 命令启动后需要保留的空闲内存（MB），仅在 Linux 上生效；会占用更多内存的命令[等其他命令结束后再启动](../reference/tools.md#shell)。优先级高于 `[task] command_min_available_memory_mb`（默认为内存的 15%，最多 `6144`；`0` 表示命令从不等待） | 非负整数；非法值被忽略 |
 | `KIMI_CODE_IDENTITY_NAME` | Agent 在系统提示词中的自称，优先级高于 `config.toml` 的 `[identity] name`，不写回配置文件 | 任意非空字符串；空值视为未设置 |
 | `KIMI_CODE_IDENTITY_SLUG` | 协议标识（`User-Agent` 产品名、MCP 客户端名），优先级高于 `[identity] slug`；未设置时由名称派生 | 任意非空字符串；会转小写并将连续非字母数字字符折叠为 `-` |
 | `KIMI_CODE_BUILTIN_PRODUCT_SKILLS` | 是否向模型提供介绍 Kimi Code 自身的内置 Skills，优先级高于 `config.toml` 的 `builtin_product_skills` | 真值：`1`/`true`/`yes`/`on`；假值：`0`/`false`/`no`/`off` |

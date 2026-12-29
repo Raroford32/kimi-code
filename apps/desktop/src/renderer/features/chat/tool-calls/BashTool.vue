@@ -95,6 +95,7 @@ watch(
           <Icon name="pip" size="sm" aria-hidden="true" />
         </button>
       </Tooltip>
+      <span v-if="tool.waitsForMemory" class="tl-chip">{{ t('tools.output.waitingForMemory') }}</span>
       <span v-if="tool.timing" class="tl-chip">{{ tool.timing }}</span>
     </template>
     <template #body>
