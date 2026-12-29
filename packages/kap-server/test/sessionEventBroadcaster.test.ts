@@ -2430,8 +2430,8 @@ describe('SessionEventBroadcaster', () => {
       const release = loading ? feed.holdPages() : () => {};
       await bc.subscribe('s1', target, ['agent-1']);
       await vi.waitFor(() => expect(feed.pages).toBe(1));
+      await vi.waitFor(() => expect(pagesOf(frames)).toHaveLength(loading ? 0 : 1));
       if (!loading) {
-        await vi.waitFor(() => expect(pagesOf(frames)).toHaveLength(1));
         bc.pauseConversation('s1', target, 'agent-1');
         feed.turns = [endedTurn('t0', 0)];
       }
