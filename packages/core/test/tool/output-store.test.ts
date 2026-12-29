@@ -246,7 +246,8 @@ describe('FileBody', () => {
 
     expect(output.error()).toBeUndefined();
     expect(await readFile(join(directory, 'recreated.log'), 'utf8')).toBe('two');
-    if (process.platform !== 'win32') expect((await stat(directory)).mode & 0o777).toBe(0o700);
+    const mode = (await stat(directory)).mode & 0o777;
+    expect(process.platform === 'win32' ? 0o700 : mode).toBe(0o700);
   });
 
   it('surfaces persistence failures through flush and error state', async () => {

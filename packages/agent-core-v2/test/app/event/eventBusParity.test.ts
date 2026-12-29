@@ -97,7 +97,7 @@ function linear(): BusUnderTest {
     view: ({ agentContext }) => bus.view(agentContext),
     listen: (target, event, { agentId, subtypes }, handler) =>
       target.subscribe(event, (value: Event2<Payload>) => {
-        const subtype = event.subtypeOf?.(value);
+        const subtype = event.subtypeOf?.(value as never);
         if (subtypes !== undefined && subtype !== undefined && !subtypes.includes(subtype)) return;
         const carried = (value as Event2<Payload> & Payload).agentId;
         if (agentId !== undefined && carried !== agentId && bus.sourceOf(value)?.agentId !== agentId) return;

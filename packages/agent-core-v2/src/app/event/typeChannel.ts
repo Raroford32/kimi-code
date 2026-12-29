@@ -5,7 +5,7 @@ import { EventSubscription } from '#/_base/event';
 import type { AgentDomainTrait, Event2, Event2Class } from './event2';
 import type { EventFilter } from './eventBus';
 
-type EventHandler = (event: Event2<any>) => void;
+type EventHandler = (event: Event2<unknown>) => void;
 
 interface Listener {
   readonly order: number;
@@ -80,9 +80,9 @@ export class TypeChannel implements IDisposable {
     });
   }
 
-  fire(event: Event2<any>, sourceAgentId: string | undefined): void {
+  fire(event: Event2<unknown>, sourceAgentId: string | undefined): void {
     if (this.count === 0) return;
-    const subtype = (event.constructor as Event2Class).subtypeOf?.(event);
+    const subtype = (event.constructor as Event2Class).subtypeOf?.(event as never);
     const shared = this.shared.select(subtype);
     const own = this.selectOwn(event, sourceAgentId, subtype);
     let s = 0;
@@ -113,7 +113,7 @@ export class TypeChannel implements IDisposable {
   }
 
   private selectOwn(
-    event: Event2<any>,
+    event: Event2<unknown>,
     sourceAgentId: string | undefined,
     subtype: string | undefined,
   ): readonly Listener[] {

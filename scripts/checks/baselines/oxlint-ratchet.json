@@ -370,7 +370,7 @@
     "packages/agent-core-v2/src/app/event/event.ts": 3,
     "packages/agent-core-v2/src/app/event/event2.ts": 8,
     "packages/agent-core-v2/src/app/event/eventBus.ts": 7,
-    "packages/agent-core-v2/src/app/event/eventBusService.ts": 41,
+    "packages/agent-core-v2/src/app/event/eventBusService.ts": 39,
     "packages/agent-core-v2/src/app/event/eventService.ts": 4,
     "packages/agent-core-v2/src/app/event/fiberEventResolver.ts": 1,
     "packages/agent-core-v2/src/app/feature/featureManagerService.ts": 1,
