@@ -18,6 +18,7 @@ import { FakeEnvironment } from '#/environment/fakeEnvironment';
 import { HostFileSystem } from '#/os/backends/node-local/hostFsService';
 import { HostProcessService } from '#/os/backends/node-local/hostProcessService';
 import type { IHostEnvironment } from '#/os/interface/hostEnvironment';
+import { type ISessionContext, makeSessionContext } from '#/session/sessionContext/sessionContext';
 import { stubAgentEnvironment } from '../../../../environment/stubs';
 import { stubWorkspaceContext } from '../../../../session/workspaceContext/stub-workspace-context';
 import { runNativeTool, type NativeToolRunResult } from '../../../../tools/fixtures/execute-tool';
@@ -34,13 +35,16 @@ const canReadEverything = process.getuid?.() === 0;
 
 let root: string;
 let host: IHostEnvironment;
+let session: ISessionContext;
 
 beforeEach(async () => {
   root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'search-rg-')));
   host = { _serviceBrand: undefined, ...(await probeHostEnvironmentFromNode()), ready: Promise.resolve() };
+  session = makeSessionContext({ sessionId: 'session', workspaceId: 'workspace', sessionDir: root, sessionScope: 'session', cwd: root });
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await fs.rm(root, { recursive: true, force: true });
 });
@@ -63,13 +67,13 @@ function textOf({ output }: NativeToolRunResult): string {
 }
 
 async function grep(args: GrepInput): Promise<{ output: string; isError: boolean }> {
-  const tool = new GrepTool(environment(), stubWorkspaceContext(root), noopTelemetryService);
+  const tool = new GrepTool(environment(), stubWorkspaceContext(root), noopTelemetryService, undefined, undefined, undefined, session);
   const result = await runNativeTool(tool, { turnId: 0, toolCallId: 'grep', args, signal });
   return { output: textOf(result), isError: result.isError === true };
 }
 
 async function glob(args: GlobInput): Promise<{ output: string; isError: boolean }> {
-  const tool = new GlobTool(environment(), stubWorkspaceContext(root), noopTelemetryService);
+  const tool = new GlobTool(environment(), stubWorkspaceContext(root), noopTelemetryService, undefined, undefined, undefined, session);
   const result = await runNativeTool(tool, { turnId: 0, toolCallId: 'glob', args, signal });
   return { output: textOf(result), isError: result.isError === true };
 }
@@ -384,26 +388,29 @@ describe('random projects (real ripgrep, compared with git and the file system)'
     );
   }, 60_000);
 
-  it('finds the files of a named folder, ignored ones only when the folder is ignored or has no others', async () => {
+  it('finds the files of a named folder after every edit of the rules, ignored ones only when the folder is ignored or has no others', async () => {
     let run = 0;
     const base = root;
     const named = fc.tuple(fc.constantFrom('src', 'lib', 'out', 'node_modules', 'src/out', 'a b'), fc.constantFrom('**/*.ts', '*.ts', '**/*.{ts,js}'));
     await fc.assert(
-      fc.asyncProperty(fc.uniqueArray(file, { minLength: 4, maxLength: 14 }), rules, rules, named, async (files, topRules, nestedRules, [directory, search]) => {
+      fc.asyncProperty(fc.uniqueArray(file, { minLength: 4, maxLength: 14 }), fc.array(fc.tuple(rules, rules), { minLength: 1, maxLength: 3 }), named, async (files, edits, [directory, search]) => {
         root = path.join(base, String((run += 1)));
         try {
-          await write({ ...needles(files), '.gitignore': topRules, 'src/.gitignore': nestedRules });
+          await write(needles(files));
           const git = (...args: string[]) => execFileSync('git', ['-c', 'core.excludesFile=', ...args], { cwd: root, encoding: 'utf8' });
           git('init', '-q');
-          const allowed = new Set(git('ls-files', '-z', '--others', '--exclude-standard').split('\0'));
           const inside = files.filter((found) => found.startsWith(`${directory}/`));
-          const excluded = git('ls-files', '--others', '--ignored', '--exclude-standard', '--directory').split('\n').some((entry) => entry.endsWith('/') && `${directory}/`.startsWith(entry.replaceAll('"', '')));
-          const visible = !excluded && inside.some((found) => allowed.has(found));
           const matching = new Set(globSync(`${directory}/${search}`, { cwd: root }).map((found) => found.replaceAll('\\', '/')));
-          const expected = inside.filter((found) => matching.has(found) && (allowed.has(found) || !visible)).toSorted();
-          const { Glob, Grep } = await filesMatching(`${directory}/${search}`);
-          expect(Glob, 'Glob').toEqual(expected);
-          expect(Grep, 'Grep').toEqual(expected);
+          for (const [topRules, nestedRules] of edits) {
+            await write({ '.gitignore': topRules, 'src/.gitignore': nestedRules });
+            const allowed = new Set(git('ls-files', '-z', '--others', '--exclude-standard').split('\0'));
+            const excluded = git('ls-files', '--others', '--ignored', '--exclude-standard', '--directory').split('\n').some((entry) => entry.endsWith('/') && `${directory}/`.startsWith(entry.replaceAll('"', '')));
+            const visible = !excluded && inside.some((found) => allowed.has(found));
+            const expected = inside.filter((found) => matching.has(found) && (allowed.has(found) || !visible)).toSorted();
+            const { Glob, Grep } = await filesMatching(`${directory}/${search}`);
+            expect(Glob, 'Glob').toEqual(expected);
+            expect(Grep, 'Grep').toEqual(expected);
+          }
         } finally {
           root = base;
         }
@@ -482,6 +489,70 @@ describe('ignore files outside the search path (real ripgrep)', () => {
     await write(PROJECT);
 
     expect(await searchProject(folder)).toEqual(expected);
+  });
+});
+
+describe('repeated searches of a named folder (real ripgrep)', () => {
+  const FILES = needles(['out/a.ts', 'out/b.log']);
+
+  beforeEach(() => {
+    const home = path.join(root, 'home');
+    for (const [name, value] of [['HOME', home], ['USERPROFILE', home], ['XDG_CONFIG_HOME', path.join(root, 'config')]] as const) vi.stubEnv(name, value);
+    host = { ...host, homeDir: home };
+  });
+
+  async function filesInOut(): Promise<string[][]> {
+    const outputs = [await grep({ pattern: 'needle', path: 'out' }), await glob({ pattern: '*', path: 'out' })].map(({ output }) => output);
+    return outputs.map((output) => output.split('\n').map((line) => path.basename(line)).toSorted());
+  }
+
+  it('starts one process for a folder that any agent of the session searched before', async () => {
+    await write({ ...FILES, ...needles(['node_modules/dep/index.ts']), '.git/HEAD': 'ref: refs/heads/main\n', '.gitignore': 'node_modules/\n' });
+    const spawned = vi.spyOn(HostProcessService.prototype, 'spawn');
+    const processesOf = async (search: Promise<unknown>) => {
+      spawned.mockClear();
+      await search;
+      return spawned.mock.calls.length;
+    };
+
+    expect({
+      firstSearch: await processesOf(grep({ pattern: 'needle', path: 'out' })),
+      sameFolder: await processesOf(grep({ pattern: 'needle', path: 'out' })),
+      otherTool: await processesOf(glob({ pattern: '*', path: 'out' })),
+      noMatch: await processesOf(grep({ pattern: 'absent', path: 'out' })),
+      ignoredFolder: await processesOf(grep({ pattern: 'needle', path: 'node_modules/dep' })),
+      wholeWorkspace: await processesOf(grep({ pattern: 'needle' })),
+    }).toEqual({ firstSearch: 2, sameFolder: 1, otherTool: 1, noMatch: 2, ignoredFolder: 3, wholeWorkspace: 1 });
+  });
+
+  it.each(['.gitignore', '.ignore', '.rgignore', '.git/info/exclude', 'config/git/ignore', 'home/excludes'])('follows an edit of %s in the next search', async (rules) => {
+    await write({ ...FILES, '.git/HEAD': 'ref: refs/heads/main\n', [rules]: '*.log\n' });
+    if (rules === 'home/excludes') await write({ 'home/.gitconfig': '[core]\n\texcludesFile = ~/excludes\n' });
+    const allowed = [['a.ts'], ['a.ts']];
+    const all = [['a.ts', 'b.log'], ['a.ts', 'b.log']];
+
+    expect(await filesInOut()).toEqual(allowed);
+    await write({ [rules]: '*.log\nout/\n' });
+    expect(await filesInOut()).toEqual(all);
+    await write({ [rules]: '*.log\n' });
+    expect(await filesInOut()).toEqual(allowed);
+  });
+
+  it('follows a change of the shared excludes of a git worktree in the next search', async () => {
+    await write({ ...FILES, '.git': `gitdir: ${path.join(root, 'main/.git/worktrees/tree')}\n`, 'main/.git/worktrees/tree/commondir': '../..\n', 'main/.git/info/exclude': '*.log\n' });
+
+    expect(await filesInOut()).toEqual([['a.ts'], ['a.ts']]);
+    await write({ 'main/.git/info/exclude': '*.log\nout/\n' });
+    expect(await filesInOut()).toEqual([['a.ts', 'b.log'], ['a.ts', 'b.log']]);
+  });
+
+  it.skipIf(isWindows)('notices that a folder it knows was replaced by a link', async () => {
+    await write({ ...FILES, '.git/HEAD': 'ref: refs/heads/main\n', '.gitignore': '*.log\n' });
+
+    expect(await filesInOut()).toEqual([['a.ts'], ['a.ts']]);
+    await fs.rename(path.join(root, 'out'), path.join(root, 'moved'));
+    await fs.symlink(path.join(root, 'moved'), path.join(root, 'out'));
+    expect(await filesInOut()).toEqual([['a.ts', 'b.log'], ['a.ts', 'b.log']]);
   });
 });
 
