@@ -27,7 +27,7 @@ const QUICK_MEMBER: SwarmMemberProfile = { ...STANDARD_MEMBER, toolSteps: 1, fir
 const reportFor = (index: number): string => reportOf({ round: 1, index, pass: 1 }, REPORT_CHARS);
 const rowFor = (index: number, body = reportFor(index)): string => `<subagent agent_id="agent-${index}" item="${memberItem(1, index)}" outcome="completed">${body}</subagent>`;
 const resultOf = (...rows: readonly string[]): string => ['<agent_swarm_result>', '<summary>completed: 3</summary>', ...rows, '</agent_swarm_result>'].join('\n');
-const modelMember = (index: number, change: Partial<LoadModelMember> = {}): LoadModelMember => ({ item: memberItem(1, index), pass: 1, firstRequestAt: 0, lastEventAt: 0, requests: 2, reports: 1, aborted: 0, rateLimited: 0, repeated: 0, ...change });
+const modelMember = (index: number, change: Partial<LoadModelMember> = {}): LoadModelMember => ({ item: memberItem(1, index), pass: 1, firstRequestAt: 0, lastEventAt: 0, requests: 2, reports: 1, aborted: 0, rateLimited: 0, repeated: 0, contextBytes: 0, ...change });
 const task = (index: number, change: Partial<TaskFrame> = {}): TaskFrame => ({ at: 0, task_id: `agent-${index}`, status: 'running', phase: 'working', swarm_index: index, ...change });
 const ended = (index: number, outcome = 'completed'): TaskFrame => task(index, { status: 'ended', phase: undefined, outcome });
 const evidence = (change: Partial<SwarmEvidence> = {}): SwarmEvidence => ({

@@ -178,6 +178,10 @@ function fileLinks(pid: number): readonly string[] {
   }
 }
 
+export function processName(pid: number): string {
+  return (readProc(`/proc/${pid}/comm`) ?? '').trim();
+}
+
 function commandOf(pid: number): string {
   return (readProc(`/proc/${pid}/cmdline`) ?? '').replaceAll('\0', ' ').trim();
 }

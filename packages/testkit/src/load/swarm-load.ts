@@ -10,14 +10,14 @@ import type { NodeCommand } from '#/fixtures/process';
 import { sleep } from '#/fixtures/wait';
 import { KapProcess } from '#/kap/process';
 import { HealthProbe, latencySummary, percentile, type HealthSample, type LatencySummary } from '#/load/health-probe';
-import { INSPECTOR_DIR_ENV, INSPECTOR_PRELOAD, ProcessInspector, type CpuProfile } from '#/load/inspector';
-import { cgroupCommand, memoryCgroup, type MemoryCgroup } from '#/load/memory-cgroup';
+import { INSPECTOR_DIR_ENV, INSPECTOR_PRELOAD, ProcessInspector, type CpuProfile, type MajorCollection } from '#/load/inspector';
+import { cgroupCommand, memoryCgroup, type KernelKill, type MemoryCgroup } from '#/load/memory-cgroup';
 import { LoadModel, type LoadModelStats } from '#/load/model';
-import { listeningProcess, processesWithEnvironment, ProcessSampler, type ProcessSample } from '#/load/process-sampler';
+import { listeningProcess, processesWithEnvironment, processName, ProcessSampler, type ProcessSample } from '#/load/process-sampler';
 import { SlowLink } from '#/load/slow-link';
 import { swarmAccount, type SwarmAccount } from '#/load/swarm-account';
 import { SwarmClient } from '#/load/swarm-client';
-import { LOAD_COMMAND_SCRIPT, LOAD_COMMAND_SOURCE, LOAD_SOURCE_FILES, loadSourceFile, planPrompt, STANDARD_MEMBER, type SwarmMemberProfile, type SwarmPlan } from '#/load/swarm-script';
+import { loadWorkspaceFiles, planPrompt, STANDARD_MEMBER, type SwarmMemberProfile, type SwarmPlan } from '#/load/swarm-script';
 import { fakeModelConfig } from '#/model/provider-config';
 
 export type SwarmInterruption =
@@ -43,8 +43,16 @@ export interface SwarmLoadOptions {
   readonly watchedMembers?: number;
   readonly slowBytesPerSecond?: number;
   readonly cpuProfile?: boolean;
+  readonly cpuProfileSlices?: { readonly everyMs: number; readonly save: (slice: CpuProfileSlice) => Promise<void> };
   readonly heapSnapshots?: { readonly dir: string; readonly atLaunches: number };
   readonly onProgress?: (line: string) => void;
+}
+
+export interface CpuProfileSlice {
+  readonly index: number;
+  readonly startedAt: number;
+  readonly endedAt: number;
+  readonly profile: CpuProfile;
 }
 
 export type SwarmEnding = 'finished' | 'interrupted' | 'time-limit' | 'server-exited';
@@ -53,6 +61,17 @@ export interface HeapSample {
   readonly at: number;
   readonly usedMiB: number;
   readonly externalMiB: number;
+}
+
+export interface ContextSample {
+  readonly at: number;
+  readonly active: number;
+  readonly contextMiB: number;
+}
+
+export interface FullCollection extends ContextSample {
+  readonly liveMiB: number;
+  readonly ms: number;
 }
 
 export interface SwarmRound {
@@ -101,7 +120,9 @@ export interface SwarmLoadResult {
     readonly externalPeakMiB: number;
     readonly heapLimitMiB: number;
     readonly childrenPeakMiB: number;
-    readonly cgroup?: { readonly limitMiB: number; readonly peakMiB: number; readonly events: Readonly<Record<string, number>> };
+    readonly liveHeapPeakMiB: number;
+    readonly atFullContext?: FullCollection;
+    readonly cgroup?: { readonly limitMiB: number; readonly peakMiB: number; readonly events: Readonly<Record<string, number>>; readonly kills: readonly KernelKill[] };
   };
   readonly cpu: { readonly processPct: number; readonly mainThreadPct: number; readonly mainThreadPeakPct: number; readonly machinePct: number; readonly processSeconds: number };
   readonly openFiles: { readonly start: number; readonly peak: number; readonly end: number };
@@ -110,7 +131,8 @@ export interface SwarmLoadResult {
   readonly interruption?: InterruptionReport;
   readonly rounds: readonly SwarmRound[];
   readonly clients: Readonly<Record<'page' | 'slow', ClientReport>>;
-  readonly model: Omit<LoadModelStats, 'members' | 'mainResults' | 'at'>;
+  readonly serverName: string;
+  readonly model: Omit<LoadModelStats, 'members' | 'mainResults' | 'memberRequests' | 'at'>;
 }
 
 export interface ClientReport {
@@ -123,7 +145,14 @@ export interface ClientReport {
 
 export interface SwarmLoadRun {
   readonly result: SwarmLoadResult;
-  readonly series: { readonly health: readonly HealthSample[]; readonly process: readonly ProcessSample[]; readonly heap: readonly HeapSample[] };
+  readonly series: {
+    readonly health: readonly HealthSample[];
+    readonly process: readonly ProcessSample[];
+    readonly heap: readonly HeapSample[];
+    readonly collections: readonly MajorCollection[];
+    readonly contexts: readonly ContextSample[];
+    readonly requests: LoadModelStats['memberRequests'];
+  };
   readonly results: readonly string[];
   readonly cpuProfile?: CpuProfile;
 }
@@ -167,9 +196,12 @@ class LoadRun {
   private readonly server: KapProcess;
   private readonly cgroup: MemoryCgroup | undefined;
   private readonly sampler: ProcessSampler;
+  private readonly serverName: string;
   private readonly health: HealthSample[] = [];
   private readonly heap: HeapSample[] = [];
   private readonly rounds: SwarmRound[] = [];
+  private readonly contexts: ContextSample[] = [];
+  private fullCollection: FullCollection | undefined;
   private inspector: ProcessInspector | undefined;
   private interruption: InterruptionReport | undefined;
   private snapshotTaken = false;
@@ -183,6 +215,7 @@ class LoadRun {
     this.server = server;
     this.cgroup = cgroup;
     this.sampler = new ProcessSampler(listeningProcess(Number(new URL(server.origin).port)) ?? server.pid);
+    this.serverName = processName(this.sampler.pid);
   }
 
   async run(): Promise<SwarmLoadRun> {
@@ -205,6 +238,7 @@ class LoadRun {
     const idle = latencySummary(await probe.take());
     const startedAt = epochNow();
     if (this.options.cpuProfile === true) await inspector.startCpuProfile();
+    const stopSlicing = this.sliceCpuProfile(inspector);
     let ending: SwarmEnding = 'finished';
     let failure: string | undefined;
     try {
@@ -216,7 +250,8 @@ class LoadRun {
     } catch (error) {
       failure = describeError(error);
     }
-    const endedAt = epochNow();
+    const endedAt = this.sampler.exitedAt ?? epochNow();
+    await stopSlicing();
     if (this.sampler.exitedAt !== undefined) {
       ending = 'server-exited';
       failure = this.server.describe();
@@ -230,6 +265,7 @@ class LoadRun {
     const heapAfterCollectionMiB = ending === 'server-exited' ? undefined : await collected(inspector);
     if (this.options.heapSnapshots !== undefined && ending !== 'server-exited') await inspector.heapSnapshot(join(this.options.heapSnapshots.dir, `${this.options.name}-end.heapsnapshot`));
     const stats = await this.model.stats();
+    const collections = await ProcessInspector.majorCollections(this.home.root, this.sampler.pid);
     this.sampler.stop();
     const clients = { page: clientReport(page, startedAt), slow: clientReport(slow, startedAt) };
     await page.disconnect();
@@ -237,7 +273,7 @@ class LoadRun {
     await link.close();
     inspector.close();
     const shutdown = await this.shutdown();
-    const { members: _members, mainResults, at: _at, ...modelStats } = stats;
+    const { members: _members, mainResults, memberRequests, at: _at, ...modelStats } = stats;
     const samples = this.sampler.samples;
     const during = samples.filter((sample) => sample.at >= startedAt && sample.at <= endedAt);
     return {
@@ -261,7 +297,9 @@ class LoadRun {
           externalPeakMiB: peak(this.heap, (sample) => sample.externalMiB),
           heapLimitMiB,
           childrenPeakMiB: peak(samples, (sample) => sample.childrenRssMiB),
-          cgroup: this.cgroup === undefined ? undefined : { limitMiB: load.memoryMiB!, peakMiB: this.cgroup.peakMiB(), events: this.cgroup.events() },
+          liveHeapPeakMiB: peak(collections, (collection) => collection.afterMiB),
+          atFullContext: this.fullCollection,
+          cgroup: this.cgroup === undefined ? undefined : { limitMiB: load.memoryMiB!, peakMiB: this.cgroup.peakMiB(), events: this.cgroup.events(), kills: this.cgroup.kills() },
         },
         cpu: { ...cpuBetween(during), mainThreadPeakPct: peakMainThread(during), machinePct: mean(during, (sample) => sample.machineCpuPct), processSeconds: ((during.at(-1)?.cpuMs ?? 0) - (during[0]?.cpuMs ?? 0)) / 1_000 },
         openFiles: { start: samples[0]?.openFiles ?? 0, peak: peak(samples, (sample) => sample.openFiles), end: samples.at(-1)?.openFiles ?? 0 },
@@ -270,9 +308,10 @@ class LoadRun {
         interruption: this.interruption,
         rounds: this.rounds,
         clients,
+        serverName: this.serverName,
         model: modelStats,
       },
-      series: { health: this.health, process: samples, heap: this.heap },
+      series: { health: this.health, process: samples, heap: this.heap, collections, contexts: this.contexts, requests: memberRequests },
       results: mainResults,
       cpuProfile,
     };
@@ -292,6 +331,9 @@ class LoadRun {
       const members = stats.members.filter((member) => member.pass === plan.pass && member.item.startsWith(`r${plan.round}-`));
       const reported = members.filter((member) => member.reports > 0).length;
       peakActive = Math.max(peakActive, members.length - reported);
+      const context: ContextSample = { at: epochNow(), active: members.length - reported, contextMiB: members.reduce((total, member) => total + (member.reports > 0 ? 0 : member.contextBytes), 0) / MIB };
+      this.contexts.push(context);
+      if (reported > 0 && this.fullCollection === undefined) this.fullCollection = await this.collectAt(context);
       await this.maybeSnapshot(members.length);
       if (this.sampler.exitedAt !== undefined) ending = 'server-exited';
       else if (page.endedTurns > endedBefore) ending = 'finished';
@@ -416,6 +458,32 @@ class LoadRun {
     return { ms, problem, left: [...new Set(left)] };
   }
 
+  private async collectAt(context: ContextSample): Promise<FullCollection | undefined> {
+    const startedAt = epochNow();
+    const liveMiB = await collected(this.inspector!).catch(() => undefined);
+    return liveMiB === undefined ? undefined : { ...context, liveMiB, ms: epochNow() - startedAt };
+  }
+
+  private sliceCpuProfile(inspector: ProcessInspector): () => Promise<void> {
+    const slices = this.options.cpuProfileSlices;
+    if (slices === undefined) return () => Promise.resolve();
+    let stopped = false;
+    const run = async (): Promise<void> => {
+      for (let index = 0; !stopped; index += 1) {
+        const startedAt = epochNow();
+        await inspector.startCpuProfile();
+        while (!stopped && epochNow() - startedAt < slices.everyMs) await sleep(100);
+        const profile = await inspector.stopCpuProfile();
+        await slices.save({ index, startedAt, endedAt: epochNow(), profile });
+      }
+    };
+    const slicing = run().catch(() => undefined);
+    return () => {
+      stopped = true;
+      return slicing;
+    };
+  }
+
   private watchMembers(...clients: readonly SwarmClient[]): void {
     const wanted = this.options.watchedMembers ?? 4;
     for (const client of clients) {
@@ -457,8 +525,7 @@ function launchedAgents(page: SwarmClient, members: number): readonly string[] {
 }
 
 async function writeWorkspace(home: TestHome): Promise<void> {
-  const files = new Map([[LOAD_COMMAND_SCRIPT, LOAD_COMMAND_SOURCE], ...Array.from({ length: LOAD_SOURCE_FILES }, (_, index) => [`src/unit-${index}.ts`, loadSourceFile(index)] as const)]);
-  for (const [path, text] of files) {
+  for (const [path, text] of loadWorkspaceFiles()) {
     const target = join(home.workspace, path);
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, text);

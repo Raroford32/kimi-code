@@ -14,6 +14,13 @@ export interface HeapUsage {
   readonly externalMiB: number;
 }
 
+export interface MajorCollection {
+  readonly at: number;
+  readonly beforeMiB: number;
+  readonly afterMiB: number;
+  readonly ms: number;
+}
+
 export interface CpuProfileNode {
   readonly id: number;
   readonly callFrame: { readonly functionName: string; readonly url: string; readonly lineNumber: number };
@@ -41,7 +48,7 @@ interface Pending {
   readonly reject: (error: Error) => void;
 }
 
-export const INSPECTOR_PRELOAD = pathToFileURL(join(import.meta.dirname, 'inspector-preload.ts'));
+export const INSPECTOR_PRELOAD = pathToFileURL(join(import.meta.dirname, 'observe-preload.ts'));
 export const INSPECTOR_DIR_ENV = 'TESTKIT_INSPECTOR_DIR';
 
 const MIB = 1024 * 1024;
@@ -70,6 +77,11 @@ export class ProcessInspector {
       socket.once('error', reject);
     });
     return new ProcessInspector(socket);
+  }
+
+  static async majorCollections(dir: string, pid: number): Promise<readonly MajorCollection[]> {
+    const text = await readFile(join(dir, `collections-${pid}.jsonl`), 'utf8').catch(() => '');
+    return text.split('\n').filter((line) => line !== '').map((line) => JSON.parse(line) as MajorCollection);
   }
 
   async heap(): Promise<HeapUsage> {

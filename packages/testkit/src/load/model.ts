@@ -26,6 +26,7 @@ export interface LoadModelMember {
   readonly aborted: number;
   readonly rateLimited: number;
   readonly repeated: number;
+  readonly contextBytes: number;
 }
 
 export interface LoadModelStats {
@@ -39,6 +40,7 @@ export interface LoadModelStats {
   readonly activeStreams: number;
   readonly peakStreams: number;
   readonly mainResults: readonly string[];
+  readonly memberRequests: readonly (readonly [at: number, bytes: number])[];
   readonly loopDelayMs: { readonly p50: number; readonly p99: number; readonly max: number };
   readonly cpuMs: number;
   readonly members: readonly LoadModelMember[];

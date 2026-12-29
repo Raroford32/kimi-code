@@ -15,6 +15,7 @@ interface MemberRecord {
   aborted: number;
   rateLimited: number;
   repeated: number;
+  contextBytes: number;
   nextStep: number;
 }
 
@@ -28,11 +29,13 @@ interface Stream {
 }
 
 const TICK_MS = 5;
+const BYTES_PER_TOKEN = 4;
 
 const spec = JSON.parse(process.argv[2] ?? '{}') as LoadModelSpec;
 const members = new Map<string, MemberRecord>();
 const streams = new Set<Stream>();
 const mainResults: string[] = [];
+const memberRequests: (readonly [at: number, bytes: number])[] = [];
 const delay = monitorEventLoopDelay({ resolution: 10 });
 let rateLimit: LoadModelRateLimit | undefined;
 let rateLimitFrom = 0;
@@ -83,13 +86,15 @@ async function answer(request: IncomingMessage, response: ServerResponse): Promi
   }
   const member = recordOf(at.tag);
   member.requests += 1;
+  member.contextBytes = body.byteLength;
+  memberRequests.push([now(), body.byteLength]);
   if (at.step < member.nextStep) member.repeated += 1;
   if (limited()) {
     member.rateLimited += 1;
     fail(response, 429, 'The engine is currently overloaded, please try again later');
     return;
   }
-  stream(response, memberReply(at.tag, at.step, spec.member), member, at.step);
+  stream(response, memberReply(at.tag, at.step, spec.member, Math.ceil(body.byteLength / BYTES_PER_TOKEN)), member, at.step);
 }
 
 function roleOf(request: IncomingMessage): string {
@@ -105,7 +110,7 @@ function recordOf(tag: MemberTag): MemberRecord {
   const existing = members.get(key);
   if (existing !== undefined) return existing;
   const at = now();
-  const record: MemberRecord = { item, pass: tag.pass, firstRequestAt: at, lastEventAt: at, requests: 0, reports: 0, aborted: 0, rateLimited: 0, repeated: 0, nextStep: 0 };
+  const record: MemberRecord = { item, pass: tag.pass, firstRequestAt: at, lastEventAt: at, requests: 0, reports: 0, aborted: 0, rateLimited: 0, repeated: 0, contextBytes: 0, nextStep: 0 };
   members.set(key, record);
   return record;
 }
@@ -168,6 +173,7 @@ function stats(): LoadModelStats {
     activeStreams: streams.size,
     peakStreams,
     mainResults,
+    memberRequests,
     loopDelayMs: { p50: delay.percentile(50) / 1e6, p99: delay.percentile(99) / 1e6, max: delay.max / 1e6 },
     cpuMs: (process.cpuUsage().user + process.cpuUsage().system) / 1_000,
     members: [...members.values()].map(({ nextStep: _nextStep, ...member }): LoadModelMember => member),

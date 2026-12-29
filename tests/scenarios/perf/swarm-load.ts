@@ -8,6 +8,8 @@ import { kimiCliCommand, repoPath } from '@moonshot-ai/testkit/fixtures';
 import { runSwarmLoad, STANDARD_MEMBER, topFunctions, type SwarmLoad, type SwarmLoadResult } from '@moonshot-ai/testkit/load';
 
 const MINUTE = 60_000;
+const SLICE_MS = 20_000;
+const LONG_HISTORY = { work: 'reading', toolSteps: 44, firstTokenMs: 3_000, deltasPerStep: 50, command: { lines: 55, lineBytes: 200, intervalMs: 5 } } as const;
 const EVERY_MEMBER_LOGS = { ...STANDARD_MEMBER.log, every: 1 };
 
 const LOADS: Readonly<Record<string, SwarmLoad>> = {
@@ -25,6 +27,8 @@ const LOADS: Readonly<Record<string, SwarmLoad>> = {
   'memory-2g': { members: 127, memoryMiB: 2_048 },
   logs: { members: 127, member: { log: EVERY_MEMBER_LOGS } },
   'logs-2g': { members: 127, member: { log: EVERY_MEMBER_LOGS }, memoryMiB: 2_048 },
+  histories: { members: 127, member: LONG_HISTORY },
+  compilers: { members: 127, member: { work: 'compiling', toolSteps: 6, deltasPerStep: 50 }, memoryMiB: 4_096 },
 };
 
 const { values, positionals } = parseArgs({
@@ -34,6 +38,8 @@ const { values, positionals } = parseArgs({
     entry: { type: 'string' },
     label: { type: 'string', default: 'current' },
     env: { type: 'string', multiple: true, default: [] },
+    members: { type: 'string' },
+    'cpu-slices': { type: 'boolean', default: false },
     'cpu-profile': { type: 'boolean', default: false },
     'heap-snapshot': { type: 'boolean', default: false },
     compare: { type: 'boolean', default: false },
@@ -47,14 +53,17 @@ async function measure(names: readonly string[]): Promise<void> {
   await mkdir(out, { recursive: true });
   const command = values.entry === undefined ? kimiCliCommand('dist') : { entry: resolve(values.entry) };
   const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoPath(), encoding: 'utf8' }).trim();
-  for (const name of names) {
+  for (const load of names) {
+    const members = values.members === undefined ? LOADS[load]!.members : Number(values.members);
+    const name = members === LOADS[load]!.members ? load : `${load}-${members}`;
     const { result, series, results, cpuProfile } = await runSwarmLoad({
       name,
-      load: LOADS[name]!,
+      load: { ...LOADS[load]!, members },
       command,
       env: { KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS: '1000', ...Object.fromEntries(values.env.map((entry) => [entry.slice(0, entry.indexOf('=')), entry.slice(entry.indexOf('=') + 1)])) },
       cpuProfile: values['cpu-profile'],
-      heapSnapshots: values['heap-snapshot'] ? { dir: out, atLaunches: LOADS[name]!.members } : undefined,
+      cpuProfileSlices: values['cpu-slices'] ? { everyMs: SLICE_MS, save: (slice) => writeFile(join(out, `${name}.cpu-${slice.index}.json.gz`), gzipSync(JSON.stringify(slice))) } : undefined,
+      heapSnapshots: values['heap-snapshot'] ? { dir: out, atLaunches: members } : undefined,
       onProgress: (line) => process.stderr.write(`${line}\n`),
     });
     await writeFile(join(out, `${name}.json`), `${JSON.stringify({ label: values.label, commit, measuredAt: new Date().toISOString(), ...result }, null, 2)}\n`);
@@ -106,6 +115,9 @@ const METRICS: readonly (readonly [string, (result: SwarmLoadResult) => Shown])[
   ['heap peak MiB', (result) => result.memory.heapPeakMiB],
   ['heap after collection MiB', (result) => result.memory.heapAfterCollectionMiB],
   ['heap limit MiB', (result) => result.memory.heapLimitMiB],
+  ['live heap peak MiB (own major collections)', (result) => result.memory.liveHeapPeakMiB],
+  ['live heap at full context MiB', (result) => result.memory.atFullContext?.liveMiB],
+  ['killed by the kernel', (result) => killed(result)],
   ['CPU process %', (result) => result.cpu.processPct],
   ['CPU main thread %', (result) => result.cpu.mainThreadPct],
   ['CPU main thread peak %', (result) => result.cpu.mainThreadPeakPct],
@@ -129,6 +141,12 @@ const METRICS: readonly (readonly [string, (result: SwarmLoadResult) => Shown])[
   ['slow client received MiB', (result) => result.clients.slow.receivedMiB],
   ['slow client lag max ms', (result) => result.clients.slow.lagMs.max],
 ];
+
+function killed(result: SwarmLoadResult): string {
+  const kills = result.memory.cgroup?.kills ?? [];
+  const server = result.ending === 'server-exited' && kills.some(({ command }) => command === result.serverName);
+  return kills.length === 0 ? 'nothing' : `${server ? 'the server and ' : ''}${kills.length - (server ? 1 : 0)} commands`;
+}
 
 function counted(result: SwarmLoadResult, read: (account: NonNullable<ReturnType<typeof last>>['account']) => number): string {
   const account = last(result)?.account;
