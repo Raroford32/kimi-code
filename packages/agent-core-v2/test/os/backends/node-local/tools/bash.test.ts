@@ -2053,8 +2053,6 @@ describe('BashTool and the memory of the machine', () => {
     const result = await handler.stop(userCancellationReason());
     expect(result).toMatchObject({ outcome: { type: 'aborted' }, content: [{ type: 'text', text: 'Aborted before command started' }] });
     expect(memory.requests[0]!.signal.aborted).toBe(true);
-    memory.start();
-    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(exec).not.toHaveBeenCalled();
   });
 

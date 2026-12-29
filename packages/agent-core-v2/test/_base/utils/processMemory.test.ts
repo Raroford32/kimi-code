@@ -118,8 +118,11 @@ describe('the live heap', () => {
     } finally {
       watch.dispose();
     }
+    const later: number[] = [];
+    const stillWatching = watchLiveHeap((liveBytes) => later.push(liveBytes));
     collect();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await until('the next collection to be told', () => later.length > 0);
+    stillWatching.dispose();
     expect(readings).toEqual([]);
   });
 });

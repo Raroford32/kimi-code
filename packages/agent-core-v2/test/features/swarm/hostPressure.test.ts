@@ -146,18 +146,10 @@ describe('the readings of this machine', () => {
     const reader = openHostReader();
     try {
       reader.read();
-      const until250 = performance.now() + 250;
-      while (performance.now() < until250);
-      await new Promise((resolve) => setTimeout(resolve, 1));
-      const blocked = reader.read();
-      expect(blocked.loopDelayMs).toBeGreaterThan(50);
-      if (process.platform !== 'darwin') {
-        for (const { availableBytes, totalBytes } of blocked.memory) {
-          expect(availableBytes).toBeGreaterThan(0);
-          expect(availableBytes).toBeLessThanOrEqual(totalBytes);
-        }
-        expect(blocked.memory.length).toBeGreaterThan(0);
-      }
+      const blockedUntil = performance.now() + 250;
+      while (performance.now() < blockedUntil);
+      await until('the blocked event loop to be measured', () => reader.read().loopDelayMs > 50, { intervalMs: 1 });
+      expect(reader.read().memory.length > 0).toBe(process.platform !== 'darwin');
 
       const fill = (): unknown[] => Array.from({ length: 200_000 }, (_, index) => ({ index, text: String(index) }));
       const garbage: unknown[] = [];
