@@ -40,7 +40,7 @@ export interface SwarmAccount {
     readonly lowestIndex?: number;
     readonly highestIndex?: number;
   };
-  readonly page: { readonly rows: number; readonly running: number; readonly outcomes: Readonly<Record<string, number>>; readonly callOutcome?: string; readonly sameResult?: boolean };
+  readonly page: { readonly rows: number; readonly running: number; readonly outcomes: Readonly<Record<string, number>>; readonly callOutcome?: string; readonly resultRows?: number; readonly sameResult?: boolean };
   readonly progress: { readonly updates: number; readonly busiestSecond: number; readonly inconsistent: number; readonly last?: Readonly<Record<string, unknown>> };
 }
 
@@ -120,6 +120,7 @@ export function swarmAccount({ plan, reportChars, members, result, call, tasks, 
       running: rows.filter((row) => row.status === 'running').length,
       outcomes: countBy(rows.filter((row) => row.status === 'ended'), (row) => row.outcome ?? 'none'),
       callOutcome: call?.outcome,
+      resultRows: call?.output === undefined ? undefined : swarmRows(call.output).length,
       sameResult: call?.output === undefined || result === undefined ? undefined : result.endsWith(call.output),
     },
     progress: progressAccount(call),

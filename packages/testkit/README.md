@@ -388,7 +388,7 @@ An interruption that already happened is available immediately. The returned cou
 The result holds, among other things:
 
 - `health.load`: latency of `/api/v1/healthz`. Slow answers (`timeouts`, over 800 ms) and failed ones are counted apart from the percentiles.
-- `rounds[].account`: what each party says about every member. `model` counts the reports the model sent, `result` the rows the parent agent received, `savedResult` the rows in the file that the result names, `frames` the `task` frames, and `page` the rows a page would show after its reconnects.
+- `rounds[].account`: what each party says about every member. `model` counts the reports the model sent, `result` the rows the parent agent received, `savedResult` the rows in the file that the result names, `frames` the `task` frames, and `page` the rows its task frames leave a page with after its reconnects (`rows`) next to those in the ended call (`resultRows`), which is what a page has to use once the call is over.
 - `memory.liveHeapPeakMiB`: the largest heap right after one of the server's own major collections. `heapPeakMiB` also counts garbage.
 - `memory.cgroup.events.oom_kill`: every process the kernel killed. `memory.cgroup.kills` names them, but only as far back as the kernel log reaches.
 - `processes.leftAfterShutdown`: commands that outlived the server. The run stops them after listing them.
