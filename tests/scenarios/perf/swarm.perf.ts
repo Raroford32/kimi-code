@@ -49,10 +49,10 @@ describe.skipIf(process.platform !== 'linux')('swarm performance', () => {
       report.add({ name: `swarm.${name}.main_thread_per_member`, value: (round.mainThreadSeconds * 1_000) / round.account.members, unit: 'ms', kind: 'wallclock', labels });
       report.add({ name: `swarm.${name}.health_p99`, value: round.health.p99, unit: 'ms', kind: 'wallclock', labels });
       report.add({ name: `swarm.${name}.total`, value: round.totalMs, unit: 'ms', kind: 'wallclock', labels });
-      report.add({ name: `swarm.${name}.kept_memory`, value: round.heapAfterCollectionMiB!, unit: 'MiB', kind: 'wallclock', labels });
+      report.add({ name: `swarm.${name}.kept_memory`, value: round.heapAfterCollectionMiB!, unit: 'MiB', kind: 'count', labels });
     }
-    report.add({ name: 'swarm.health.over_800_ms', value: result.health.load.timeouts, unit: 'probes', kind: 'wallclock', labels });
-    report.add({ name: 'swarm.rss.peak', value: result.memory.rssPeakMiB, unit: 'MiB', kind: 'wallclock', labels });
+    report.add({ name: 'swarm.health.over_800_ms', value: result.health.load.timeouts, unit: 'probes', kind: 'count', labels });
+    report.add({ name: 'swarm.rss.peak', value: result.memory.rssPeakMiB, unit: 'MiB', kind: 'count', labels });
     await report.write();
   });
 
