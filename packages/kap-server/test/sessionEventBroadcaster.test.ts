@@ -197,7 +197,7 @@ class FakeManagerEvents {
 
 }
 
-class FakeAgentTasks implements Pick<IAgentTaskService, 'getTask' | 'list' | 'onDidChangeTask'> {
+class FakeAgentTasks implements Pick<IAgentTaskService, 'getTask' | 'list' | 'endedSwarmMembers' | 'onDidChangeTask'> {
   private readonly tasks = new Map<string, AgentTaskInfo>();
   private readonly listeners = new Set<(info: AgentTaskInfo) => void>();
 
@@ -213,6 +213,10 @@ class FakeAgentTasks implements Pick<IAgentTaskService, 'getTask' | 'list' | 'on
   list(activeOnly = true, limit?: number): AgentTaskInfo[] {
     const infos = [...this.tasks.values()].filter((info) => !activeOnly || info.status === 'running');
     return limit === undefined ? infos : infos.slice(0, limit);
+  }
+
+  endedSwarmMembers(): AgentTaskInfo[] {
+    return [];
   }
 
   change(info: AgentTaskInfo): void {

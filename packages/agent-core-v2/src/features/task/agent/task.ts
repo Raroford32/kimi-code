@@ -74,6 +74,7 @@ export interface IAgentTaskService {
   readonly onDidChangeTask: Event<AgentTaskInfo>;
   getTask(taskId: string): AgentTaskInfo | undefined;
   list(activeOnly?: boolean, limit?: number): readonly AgentTaskInfo[];
+  endedSwarmMembers(): readonly AgentTaskInfo[];
   getOutputSnapshot(
     taskId: string,
     maxPreviewBytes: number,

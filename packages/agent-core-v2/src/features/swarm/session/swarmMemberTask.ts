@@ -50,9 +50,13 @@ export class SwarmMemberTasks {
       model: handle.model ?? entry.info.model,
       thinkingEffort: handle.thinkingEffort ?? entry.info.thinkingEffort,
       stateReason: undefined,
+      retryAt: undefined,
       startedAt: firstStart ? Date.now() : entry.info.startedAt,
     };
-    if (!firstStart) return;
+    if (!firstStart) {
+      this.bridge?.updated(entry.info);
+      return;
+    }
     const control = new TaskControl({
       taskId: handle.agentId,
       onStarted: () => this.bridge?.started(entry.info),
@@ -64,8 +68,14 @@ export class SwarmMemberTasks {
 
   suspended(event: AgentRunSuspendedEvent): void {
     const entry = this.members.get(event.task);
-    if (entry === undefined || entry.control?.settled === true) return;
-    entry.info = { ...entry.info, stateReason: event.reason };
+    if (entry?.control === undefined || entry.control.settled) return;
+    entry.info = {
+      ...entry.info,
+      stateReason: event.reason,
+      attempt: event.attempt ?? (entry.info.attempt ?? 1) + 1,
+      retryAt: event.retryAt,
+    };
+    this.bridge?.updated(entry.info);
   }
 
   settled(result: SessionSwarmRunResult): void {
@@ -78,6 +88,8 @@ export class SwarmMemberTasks {
       endedAt: Date.now(),
       stopReason: result.error,
       stateReason: undefined,
+      attempt: undefined,
+      retryAt: undefined,
       resultSummary: result.result,
     };
     entry.control.seal();
