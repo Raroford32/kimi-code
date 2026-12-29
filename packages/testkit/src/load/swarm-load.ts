@@ -214,7 +214,7 @@ class LoadRun {
         if (ending !== 'finished') break;
       }
     } catch (error) {
-      failure = error instanceof Error ? `${error.message}${error.cause === undefined ? '' : ` (${String(error.cause)})`}` : String(error);
+      failure = describeError(error);
     }
     const endedAt = epochNow();
     if (this.sampler.exitedAt !== undefined) {
@@ -401,7 +401,7 @@ class LoadRun {
     try {
       await this.server.close();
     } catch (error) {
-      problem = error instanceof Error ? `${error.message}${error.cause instanceof Error ? `\ncause: ${error.cause.message}` : ''}`.slice(0, 4_000) : String(error);
+      problem = describeError(error).slice(0, 4_000);
     }
     const ms = epochNow() - askedAt;
     const after = [...this.sampler.survivors(), ...processesWithEnvironment(`KIMI_CODE_HOME=${this.home.dataDir}`)];
@@ -503,6 +503,11 @@ function peak<Sample>(samples: readonly Sample[], of: (sample: Sample) => number
 
 function mean<Sample>(samples: readonly Sample[], of: (sample: Sample) => number): number {
   return samples.length === 0 ? 0 : samples.reduce((total, sample) => total + of(sample), 0) / samples.length;
+}
+
+function describeError(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  return error.cause instanceof Error ? `${error.message}\ncause: ${error.cause.message}` : error.message;
 }
 
 function epochNow(): number {

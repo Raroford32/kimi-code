@@ -37,14 +37,6 @@ const { values, positionals } = parseArgs({
   },
 });
 
-if (values.compare) {
-  const [before, after] = positionals;
-  if (before === undefined || after === undefined) throw new Error('--compare needs two result directories');
-  process.stdout.write(`${table(await resultsIn(before), await resultsIn(after))}\n`);
-} else {
-  await measure(positionals.length === 0 ? Object.keys(LOADS) : positionals);
-}
-
 async function measure(names: readonly string[]): Promise<void> {
   const unknown = names.filter((name) => LOADS[name] === undefined);
   if (unknown.length > 0) throw new Error(`Unknown load ${unknown.join(', ')}; choose from ${Object.keys(LOADS).join(', ')}`);
@@ -143,4 +135,12 @@ function counted(result: SwarmLoadResult, read: (account: NonNullable<ReturnType
 function shown(value: Shown): string {
   if (value === undefined) return '-';
   return typeof value === 'number' ? String(Math.round(value * 10) / 10) : value;
+}
+
+if (values.compare) {
+  const [before, after] = positionals;
+  if (before === undefined || after === undefined) throw new Error('--compare needs two result directories');
+  process.stdout.write(`${table(await resultsIn(before), await resultsIn(after))}\n`);
+} else {
+  await measure(positionals.length === 0 ? Object.keys(LOADS) : positionals);
 }

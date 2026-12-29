@@ -37,8 +37,8 @@ export interface FunctionTime {
 }
 
 interface Pending {
-  resolve(value: unknown): void;
-  reject(error: Error): void;
+  readonly resolve: (value: unknown) => void;
+  readonly reject: (error: Error) => void;
 }
 
 export const INSPECTOR_PRELOAD = pathToFileURL(join(import.meta.dirname, 'inspector-preload.ts'));
