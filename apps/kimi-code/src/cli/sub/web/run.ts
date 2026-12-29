@@ -55,6 +55,7 @@ import {
 import { followSupervisor, lacksSupervisor, STOP_SIGNALS, superviseServer, type StopSignal } from './supervisor';
 
 const WEB_ASSETS_DIR = 'web-dist';
+const UNSUPERVISED_SHUTDOWN_LIMIT_MS = 15_000;
 
 interface RoutedServer {
   readonly address: string;
@@ -461,6 +462,7 @@ async function runServerInProcess(
     onSupervisorGone: () => {
       log.warn('kimi web ended without stopping its server; the server stops now');
       void shutdown('supervisor_gone');
+      setTimeout(() => process.exit(1), UNSUPERVISED_SHUTDOWN_LIMIT_MS).unref();
     },
   });
 

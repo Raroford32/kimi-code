@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { getPriority, totalmem } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   childProcessTree,
@@ -81,9 +82,13 @@ describe('the server behind `kimi web`', { timeout: 3 * TIMEOUTS.server }, () =>
     });
     started = web;
     await web.waitForLine((line) => /^\s*Local:\s+http:\/\/127\.0\.0\.1:\d+/.test(line));
+    return { web, server: registeredServer() };
+  }
+
+  function registeredServer(): number {
     const instances = join(home.dataDir, 'server', 'instances');
     const [registration] = readdirSync(instances).filter((name) => name.endsWith('.json'));
-    return { web, server: (JSON.parse(readFileSync(join(instances, registration!), 'utf8')) as { readonly pid: number }).pid };
+    return (JSON.parse(readFileSync(join(instances, registration!), 'utf8')) as { readonly pid: number }).pid;
   }
 
   async function runInSession(server: KapProcess, model: FakeModel, command: string): Promise<string> {
@@ -190,6 +195,29 @@ describe('the server behind `kimi web`', { timeout: 3 * TIMEOUTS.server }, () =>
     await vi.waitFor(() => expect(isRunning(server)).toBe(false), { timeout: TIMEOUTS.wait });
     expect(readdirSync(join(home.dataDir, 'server', 'instances'))).toEqual([]);
     expect(await log()).toContain('WARN  kimi web ended without stopping its server; the server stops now');
+  });
+
+  test.skipIf(!systemEndsProcessesWithSignals)('ends even if a cleanup step hangs after `kimi web` itself was killed', async () => {
+    const web = TestProcess.start({
+      label: 'kimi web',
+      command: { ...kimiCliCommand('source'), entry: fileURLToPath(new URL('./fixtures/supervised-with-hanging-hook.ts', import.meta.url)) },
+      args: ['web'],
+      cwd: home.workspace,
+      env: kimiCliEnv(home, { FORCE_COLOR: '0' }),
+      logDir: home.root,
+      fetchStubs: kimiServiceStubs(),
+    });
+    started = web;
+    await web.waitForLine((line) => line.startsWith('Local: '));
+    const server = registeredServer();
+
+    process.kill(web.pid, 'SIGKILL');
+
+    try {
+      await vi.waitFor(() => expect(isRunning(server)).toBe(false), { timeout: TIMEOUTS.server });
+    } finally {
+      if (isRunning(server)) process.kill(server, 'SIGKILL');
+    }
   });
 
   test.skipIf(process.platform !== 'linux')('runs commands below its own priority, unless told not to, and stops them when it is killed', async ({ model }) => {
