@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { appendContext } from '../../agent/contextMemory/stubs';
 
 import { IAgentToolPolicyService } from '#/agent/toolPolicy/toolPolicy';
@@ -1112,11 +1112,12 @@ describe('AgentLifecycleService', () => {
     const agentsScope = 'sessions/ws_test/sess_test/agents';
     const numberOf = (agentId: string): number => Number(agentId.slice('agent-'.length));
 
-    function agentFolders(): { readonly list: ReturnType<typeof vi.fn>; readonly names: string[] } {
+    function agentFolders(): { readonly list: Mock<InMemoryStorageService['list']>; readonly names: string[] } {
       const names: string[] = [];
       const storage = new InMemoryStorageService();
-      const list = vi.fn(async (scope: string, prefix?: string) =>
-        scope === agentsScope ? [...names] : InMemoryStorageService.prototype.list.call(storage, scope, prefix));
+      const listStored = storage.list.bind(storage);
+      const list = vi.fn<InMemoryStorageService['list']>(async (scope, prefix) =>
+        scope === agentsScope ? [...names] : listStored(scope, prefix));
       storage.list = list;
       ix.stub(IFileSystemStorageService, storage);
       return { list, names };
