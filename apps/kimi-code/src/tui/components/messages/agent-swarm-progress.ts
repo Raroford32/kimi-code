@@ -61,6 +61,7 @@ const ACTIVITY_SPINNER_PLACEHOLDER = '  ';
 const AGENT_SWARM_LEFT_INDENT = ' ';
 const AGENT_SWARM_RIGHT_GAP = 1;
 const AGENT_SWARM_NON_GRID_LINES = 6;
+const MIN_GRID_ROWS = 2;
 const COMPACT_TERMINAL_MARK_WIDTH = 1;
 const ORCHESTRATING_LABEL: LocalizedText = { en: 'Orchestrating…', zh: '正在编排…' };
 const PROMPTING_LABEL: LocalizedText = { en: 'Prompting…', zh: '正在编写提示词…' };
@@ -72,6 +73,7 @@ const CANCELLED_LABEL: LocalizedText = { en: 'Cancelled.', zh: '已取消。' };
 const QUEUED_LABEL: LocalizedText = { en: 'Queued…', zh: '排队中…' };
 const SUSPENDED_LABEL: LocalizedText = { en: 'Rate limited…', zh: '限流中…' };
 const RESUMED_ITEM_LABEL: LocalizedText = { en: '(resumed)', zh: '（已恢复）' };
+const STATUS_DETAIL_SEPARATOR = ' · ';
 const CANCELLED_LABEL_DARKEN_FACTOR = 0.72;
 const AGENT_SWARM_TITLE = 'Agent Swarm';
 const AGENT_SWARM_TITLE_ACCENT_BIAS = 1.3;
@@ -215,6 +217,7 @@ export interface AgentSwarmGridLayout {
   readonly cellWidth: number;
   readonly columnGap: number;
   readonly leftPadding: number;
+  readonly glyphsOnly: boolean;
 }
 
 type FrameHost = Pick<TUI, 'requestAnimationFrame' | 'cancelAnimationFrame'>;
@@ -271,6 +274,8 @@ interface AgentSwarmElements {
   readonly rule: TextBlock;
   readonly grid: Box;
   readonly cells: AgentSwarmCell[];
+  readonly glyphs: TextBlock;
+  readonly glyphRuns: Span[];
   readonly prefix: Span;
   readonly prefixMark: Span;
   readonly labelGap: Span;
@@ -350,11 +355,22 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     this.syncElement();
   }
 
-  private markDirty(batched = false): void {
+  private markDirty(): void {
     this.renderVersion += 1;
     if (this.dom === undefined) return;
-    if (!batched || this.frameRequest === undefined) this.syncElement();
+    this.syncElement();
     this.startAnimationIfNeeded();
+  }
+
+  private markDirtyOnNextFrame(): void {
+    const ui = this.disposed ? undefined : this.frameHost();
+    if (ui === undefined) {
+      this.markDirty();
+      return;
+    }
+    this.renderVersion += 1;
+    this.stopTimer();
+    this.frameRequest ??= ui.requestAnimationFrame(this.onFrame);
   }
 
   setActivitySpinnerText(provider: (() => string) | undefined): void {
@@ -366,13 +382,13 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
   setModelDisplay(modelDisplay: string): void {
     if (this.modelDisplay.length > 0 || modelDisplay.length === 0) return;
     this.modelDisplay = modelDisplay;
-    this.markDirty(true);
+    this.markDirtyOnNextFrame();
   }
 
   setEffortDisplay(effortDisplay: string): void {
     if (this.effortDisplay.length > 0 || effortDisplay.length === 0) return;
     this.effortDisplay = effortDisplay;
-    this.markDirty(true);
+    this.markDirtyOnNextFrame();
   }
 
   markToolCallEnded(): void {
@@ -435,7 +451,7 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     const itemCount = Math.max(fullRows.length, partialRows.length);
     if (itemCount > 0) this.ensureMemberCount(itemCount);
     this.updateItemTexts(fullRows, partialRows);
-    this.markDirty();
+    this.markDirtyOnNextFrame();
   }
 
   markInputComplete(): void {
@@ -462,7 +478,7 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
       member.phase = 'queued';
       this.projectionVersion += 1;
     }
-    this.markDirty();
+    this.markDirtyOnNextFrame();
     this.startAnimationIfNeeded();
   }
 
@@ -473,7 +489,7 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     this.progressEstimator.markStarted(member.id, nowMs);
     member.ticks = Math.max(member.ticks, 1);
     this.promoteToRunning(member, nowMs);
-    this.markDirty();
+    this.markDirtyOnNextFrame();
     this.startAnimationIfNeeded();
   }
 
@@ -491,7 +507,7 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     if (!result.accepted) return;
     member.ticks = result.rawTicks;
     this.promoteToRunning(member);
-    this.markDirty(true);
+    this.markDirtyOnNextFrame();
     this.startAnimationIfNeeded();
   }
 
@@ -505,7 +521,7 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
       -MAX_LATEST_MODEL_CHARS,
     );
     this.promoteToRunning(member, Date.now(), true);
-    this.markDirty(true);
+    this.markDirtyOnNextFrame();
     this.startAnimationIfNeeded();
   }
 
@@ -514,7 +530,7 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     if (member === undefined || member.phase === 'failed' || member.phase === 'cancelled') return;
     const nowMs = Date.now();
     this.completeMember(member, nowMs, completedText);
-    this.markDirty();
+    this.markDirtyOnNextFrame();
     this.startAnimationIfNeeded();
   }
 
@@ -532,7 +548,7 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     member.phase = 'suspended';
     this.projectionVersion += 1;
     clearMemberState(member, ...TERMINAL_CLEAR_KEYS);
-    this.markDirty();
+    this.markDirtyOnNextFrame();
     this.startAnimationIfNeeded();
   }
 
@@ -541,7 +557,7 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     if (member === undefined) return;
     const nowMs = Date.now();
     this.failMember(member, nowMs, failureText);
-    this.markDirty();
+    this.markDirtyOnNextFrame();
     this.startAnimationIfNeeded();
   }
 
@@ -562,7 +578,7 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     const member = this.findMemberByAgentId(agentId);
     if (member === undefined || isTerminalPhase(member.phase)) return;
     this.cancelMember(member, Date.now());
-    this.markDirty();
+    this.markDirtyOnNextFrame();
   }
 
   markActiveCancelled(): void {
@@ -635,19 +651,17 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
       const nowMs = Date.now();
       const snapshots = this.members.map((member) => snapshotOf(member, nowMs));
       const summary = summarizeSnapshots(snapshots);
+      const layout = this.gridLayout(innerWidth, gridHeight);
+      const grid = layout.glyphsOnly
+        ? this.renderGlyphs(layout, snapshots, nowMs)
+        : this.renderGrid(layout, snapshots, nowMs);
       lines = this.indentLines(
         [
           '',
           this.renderHeader(innerWidth, summary),
           '',
-          ...this.renderGrid(
-            innerWidth,
-            gridHeight,
-            snapshots,
-            nowMs,
-          ),
-          '',
-          this.renderStatusLine(innerWidth),
+          ...(grid.length > 0 ? [...grid, ''] : []),
+          this.renderStatusLine(innerWidth, layout),
           '',
         ],
         outerWidth,
@@ -705,7 +719,7 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
       : this.modelDisplay;
   }
 
-  private renderStatusLine(width: number): string {
+  private renderStatusLine(width: number, layout?: AgentSwarmGridLayout): string {
     const status = totalStatus(this.members, {
       failed: this.failed,
       aborted: this.aborted,
@@ -714,9 +728,9 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     if (prefix.length > 0) {
       const contentWidth = Math.max(0, width - visibleWidth(prefix));
       if (contentWidth <= 0) return truncateToWidth(prefix, width);
-      return truncateToWidth(`${prefix}${this.renderStatusLineContent(contentWidth, status)}`, width);
+      return truncateToWidth(`${prefix}${this.renderStatusLineContent(contentWidth, status, layout)}`, width);
     }
-    return this.renderStatusLineContent(width, status);
+    return this.renderStatusLineContent(width, status, layout);
   }
 
   private renderActivityPrefix(status: TotalStatus): string {
@@ -724,19 +738,44 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     return activityPrefixForTotalStatus(status, this.colors);
   }
 
-  private renderStatusLineContent(width: number, status: TotalStatus): string {
-    if (status !== 'working') return this.renderProgressStatusLine(width, status);
+  private renderStatusLineContent(
+    width: number,
+    status: TotalStatus,
+    layout: AgentSwarmGridLayout | undefined,
+  ): string {
+    if (status !== 'working') return this.renderProgressStatusLine(width, status, layout);
 
     if (!this.inputComplete) {
       return this.renderOrchestratingStatusLine(width);
     }
 
-    return this.renderProgressStatusLine(width, status);
+    return this.renderProgressStatusLine(width, status, layout);
   }
 
-  private renderProgressStatusLine(width: number, status: TotalStatus): string {
+  private statusLabel(
+    width: number,
+    status: TotalStatus,
+    layout: AgentSwarmGridLayout | undefined,
+  ): string {
+    const details = layout?.glyphsOnly === true ? memberCountTexts(this.members) : [];
+    let label = totalStatusLabel(status);
+    let separator = ' ';
+    for (const detail of details) {
+      const longer = `${label}${separator}${detail}`;
+      if (visibleWidth(longer) > width - 1) break;
+      label = longer;
+      separator = STATUS_DETAIL_SEPARATOR;
+    }
+    return label;
+  }
+
+  private renderProgressStatusLine(
+    width: number,
+    status: TotalStatus,
+    layout: AgentSwarmGridLayout | undefined,
+  ): string {
     const label = renderStatusLabel(
-      totalStatusLabel(status),
+      this.statusLabel(width, status, layout),
       this.colors[totalStatusLabelColor(status, this.members)],
     );
     if (this.members.length === 0) return truncateToWidth(label, width);
@@ -774,17 +813,45 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     return truncateToWidth(`${label}${separator}${prompt}`, width);
   }
 
-  private renderGrid(
-    width: number,
-    height: number | undefined,
-    snapshots: readonly AgentSwarmSnapshot[],
-    nowMs: number,
-  ): string[] {
-    const layout = calculateAgentSwarmGridLayout({
+  private gridLayout(width: number, height: number | undefined): AgentSwarmGridLayout {
+    return calculateAgentSwarmGridLayout({
       width,
       height: height ?? Number.POSITIVE_INFINITY,
       count: this.members.length,
     });
+  }
+
+  private renderGlyphs(
+    layout: AgentSwarmGridLayout,
+    snapshots: readonly AgentSwarmSnapshot[],
+    nowMs: number,
+  ): string[] {
+    const { rows, columns } = layout;
+    if (rows === 0) return [];
+    const glyphs = this.members.map((member, index) =>
+      this.memberGlyph(member, snapshots[index]!, layout, nowMs));
+    return Array.from({ length: rows }, (_row, row) =>
+      chalkRuns(glyphs.slice(row * columns, (row + 1) * columns), this.colors));
+  }
+
+  private memberGlyph(
+    member: AgentSwarmMember,
+    snapshot: AgentSwarmSnapshot,
+    layout: AgentSwarmGridLayout,
+    nowMs: number,
+  ): Glyph {
+    const { phase } = snapshot;
+    const mark = compactTerminalMark(member, phase);
+    if (mark !== undefined) return mark;
+    const ticks = this.estimateFor(member, snapshot, layout, nowMs)?.displayTicks ?? member.ticks;
+    return brailleTicks(ticks, layout.barCells, phase === 'running' ? 'success' : 'textDim')[0]!;
+  }
+
+  private renderGrid(
+    layout: AgentSwarmGridLayout,
+    snapshots: readonly AgentSwarmSnapshot[],
+    nowMs: number,
+  ): string[] {
     const columns = Math.max(1, layout.columns);
     const rows = layout.rows;
     const cellGap = ' '.repeat(layout.columnGap);
@@ -945,7 +1012,8 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
       return;
     }
     this.stopTimer();
-    if (this.hasTimeDependentRender()) this.frameRequest ??= ui.requestAnimationFrame(this.onFrame);
+    if (this.frameRequest !== undefined || !this.hasTimeDependentRender()) return;
+    this.frameRequest = ui.requestAnimationFrame(this.onFrame);
   }
 
   private startTimerIfNeeded(): void {
@@ -1033,6 +1101,7 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
 
     const grid = new Box();
     Object.assign(grid.style, { flexDirection: 'row', flexWrap: 'wrap' });
+    const glyphs = new TextBlock();
 
     const prefix = new Span();
     const prefixMark = new Span();
@@ -1047,7 +1116,7 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     Object.assign(status.style, { textWrap: 'nowrap', textOverflow: 'ellipsis' });
     status.append(prefix, prefixMark, labelGap, label, pipsGap, ...pips, promptGap, prompt);
 
-    this.append(header, grid, status);
+    this.append(header, grid, glyphs, status);
     const observer = new ResizeObserver((entries) => {
       this.resized(entries);
     });
@@ -1063,6 +1132,8 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
       rule,
       grid,
       cells: [],
+      glyphs,
+      glyphRuns: [],
       prefix,
       prefixMark,
       labelGap,
@@ -1103,9 +1174,11 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     const dom = this.dom;
     if (dom === undefined) return;
     const width = Math.max(1, this.contentWidth);
+    const layout = this.gridLayout(width, this.gridHeight);
     this.syncHeader(dom, width);
-    this.syncGrid(dom, width);
-    this.syncStatus(dom, width);
+    this.syncGrid(dom, layout);
+    this.syncGlyphs(dom, layout);
+    this.syncStatus(dom, width, layout);
   }
 
   private syncHeader(dom: AgentSwarmElements, width: number): void {
@@ -1123,15 +1196,10 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     dom.rule.textContent = ` ${HEADER_RULE.repeat(width)}`;
   }
 
-  private syncGrid(dom: AgentSwarmElements, width: number): void {
+  private syncGrid(dom: AgentSwarmElements, layout: AgentSwarmGridLayout): void {
     const count = this.members.length;
-    dom.grid.hidden = count === 0;
-    if (count === 0) return;
-    const layout = calculateAgentSwarmGridLayout({
-      width,
-      height: this.gridHeight ?? Number.POSITIVE_INFINITY,
-      count,
-    });
+    dom.grid.hidden = count === 0 || layout.glyphsOnly;
+    if (dom.grid.hidden) return;
     Object.assign(dom.grid.style, {
       width: layout.columns * layout.cellWidth + layout.columnGap * (layout.columns - 1),
       columnGap: layout.columnGap,
@@ -1150,7 +1218,26 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     }
   }
 
-  private syncStatus(dom: AgentSwarmElements, width: number): void {
+  private syncGlyphs(dom: AgentSwarmElements, layout: AgentSwarmGridLayout): void {
+    dom.glyphs.hidden = !layout.glyphsOnly || layout.rows === 0;
+    if (dom.glyphs.hidden) return;
+    const nowMs = Date.now();
+    const runs = paintRuns(
+      this.members.map((member) => this.memberGlyph(member, snapshotOf(member, nowMs), layout, nowMs)),
+    );
+    while (dom.glyphRuns.length < runs.length) {
+      const run = new Span();
+      dom.glyphRuns.push(run);
+      dom.glyphs.append(run);
+    }
+    for (const [index, span] of dom.glyphRuns.entries()) {
+      const run = runs[index];
+      span.textContent = run?.text ?? '';
+      if (run !== undefined) span.style.color = styleColorOf(run.paint);
+    }
+  }
+
+  private syncStatus(dom: AgentSwarmElements, width: number, layout: AgentSwarmGridLayout): void {
     const status = totalStatus(this.members, { failed: this.failed, aborted: this.aborted });
     const mark = this.toolCallActive ? '' : TOTAL_STATUS_MARKS[status];
     const prefix = this.toolCallActive
@@ -1161,7 +1248,9 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     if (mark.length > 0) dom.prefixMark.style.color = themeColor(totalStatusColor(status));
     const hasPrefix = prefix.length + mark.length > 0;
     const contentWidth = hasPrefix ? Math.max(0, width - visibleWidth(prefix + mark)) : width;
-    const content = hasPrefix && contentWidth <= 0 ? undefined : this.statusContent(contentWidth, status);
+    const content = hasPrefix && contentWidth <= 0
+      ? undefined
+      : this.statusContent(contentWidth, status, layout);
     dom.labelGap.textContent = content === undefined ? '' : ' ';
     dom.label.textContent = content?.label ?? '';
     if (content !== undefined) dom.label.style.color = themeColor(content.labelPaint);
@@ -1176,9 +1265,13 @@ export class AgentSwarmProgressComponent extends Box implements DomComponent {
     dom.prompt.textContent = content?.prompt ?? '';
   }
 
-  private statusContent(width: number, status: TotalStatus): StatusContent {
+  private statusContent(
+    width: number,
+    status: TotalStatus,
+    layout: AgentSwarmGridLayout,
+  ): StatusContent {
     if (status === 'working' && !this.inputComplete) return this.orchestratingContent(width);
-    const label = totalStatusLabel(status);
+    const label = this.statusLabel(width, status, layout);
     const barWidth = Math.max(0, width - 1 - visibleWidth(label) - TOTAL_STATUS_BAR_GAP);
     return {
       label,
@@ -1625,6 +1718,22 @@ function textGridLayout(
     cellWidth,
     columnGap: gapWidth,
     leftPadding: 0,
+    glyphsOnly: false,
+  };
+}
+
+function glyphGridLayout(width: number, count: number, height: number): AgentSwarmGridLayout {
+  const columns = Math.max(1, Math.min(count, width));
+  const rows = rowsForColumns(count, columns);
+  return {
+    renderText: false,
+    barCells: 1,
+    columns,
+    rows: rows <= height ? rows : 0,
+    cellWidth: 1,
+    columnGap: 0,
+    leftPadding: 0,
+    glyphsOnly: true,
   };
 }
 
@@ -1645,6 +1754,7 @@ export function calculateAgentSwarmGridLayout(
       cellWidth: 0,
       columnGap: 0,
       leftPadding: 0,
+      glyphsOnly: false,
     };
   }
 
@@ -1664,6 +1774,9 @@ export function calculateAgentSwarmGridLayout(
   }
 
   const compactColumns = compactColumnsForLayout(width, count, height, idWidth, compactGapWidth);
+  const compactRows = rowsForColumns(count, compactColumns);
+  const rowBudget = Math.max(height, MIN_GRID_ROWS);
+  if (compactRows > rowBudget) return glyphGridLayout(width, count, rowBudget);
   const compactCellWidthBudget = gridCellWidth(width, compactColumns, compactGapWidth);
   const compactBarCells = compactBarCellsForCellWidth(compactCellWidthBudget, idWidth);
   const compactActualCellWidth = compactCellWidth(idWidth, compactBarCells);
@@ -1671,10 +1784,11 @@ export function calculateAgentSwarmGridLayout(
     renderText: false,
     barCells: compactBarCells,
     columns: compactColumns,
-    rows: rowsForColumns(count, compactColumns),
+    rows: compactRows,
     cellWidth: compactActualCellWidth,
     columnGap: compactGapWidth,
     leftPadding: 0,
+    glyphsOnly: false,
   };
 }
 
@@ -1923,6 +2037,15 @@ function totalStatusLabel(status: TotalStatus): string {
     aborted: ABORTED_LABEL,
   };
   return t(map[status]);
+}
+
+function memberCountTexts(members: readonly AgentSwarmMember[]): string[] {
+  const completed = members.filter((member) => member.phase === 'completed').length;
+  const failed = members.filter((member) => member.phase === 'failed').length;
+  const progress = `${String(completed)}/${String(members.length)}`;
+  const texts = [t({ en: `${progress} completed`, zh: `${progress} 个已完成` })];
+  if (failed > 0) texts.push(t({ en: `${String(failed)} failed`, zh: `${String(failed)} 个失败` }));
+  return texts;
 }
 
 function totalStatusColor(status: TotalStatus): ColorToken {
@@ -2277,15 +2400,27 @@ function brailleTicks(
   });
 }
 
-function chalkRuns(glyphs: readonly Glyph[], colors: ColorPalette): string {
-  const runs: { color: string; text: string }[] = [];
-  for (const glyph of glyphs) {
-    const color = hexOf(glyph.paint, colors);
+interface PaintRun {
+  text: string;
+  readonly paint: Paint;
+}
+
+function paintRuns(glyphs: readonly Glyph[]): PaintRun[] {
+  const runs: PaintRun[] = [];
+  for (const { char, paint } of glyphs) {
     const last = runs.at(-1);
-    if (last?.color === color) last.text += glyph.char;
-    else runs.push({ color, text: glyph.char });
+    if (last !== undefined && samePaint(last.paint, paint)) last.text += char;
+    else runs.push({ text: char, paint });
   }
-  return runs.map((run) => chalk.hex(run.color)(run.text)).join('');
+  return runs;
+}
+
+function chalkRuns(glyphs: readonly Glyph[], colors: ColorPalette): string {
+  return paintRuns(glyphs).map(({ text, paint }) => chalk.hex(hexOf(paint, colors))(text)).join('');
+}
+
+function samePaint(a: Paint, b: Paint): boolean {
+  return a === b || (typeof a === 'object' && typeof b === 'object' && a.literal === b.literal);
 }
 
 function snapshotOf(member: AgentSwarmMember, nowMs: number): AgentSwarmSnapshot {
