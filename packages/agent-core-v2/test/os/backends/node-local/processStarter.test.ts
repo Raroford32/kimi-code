@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { getPriority, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -253,7 +253,7 @@ describe.skipIf(process.platform !== 'linux')('starting commands through a helpe
   it('lets an agent command, and everything it starts, give way to this process', async () => {
     running = await startStarter();
     const probe = 'cat /proc/self/oom_score_adj; nice; sh -c "cat /proc/self/oom_score_adj; nice"';
-    const own = `${readFileSync('/proc/self/oom_score_adj', 'utf8').trim()}\n0\n`;
+    const own = `${readFileSync('/proc/self/oom_score_adj', 'utf8').trim()}\n${getPriority()}\n`;
     const outputs = [];
     for (const starter of [undefined, running.starter]) {
       const processes = new HostProcessService({ starter, yieldingAgentCommands: true });

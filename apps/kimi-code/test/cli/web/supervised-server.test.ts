@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { totalmem } from 'node:os';
+import { getPriority, totalmem } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
 import {
@@ -197,7 +197,7 @@ describe('the server behind `kimi web`', { timeout: 3 * TIMEOUTS.server }, () =>
     const probe = 'nice; cat /proc/self/oom_score_adj; sh -c nice';
     const normal = await KapProcess.start({ home, env: { KIMI_CODE_SERVER_COMMAND_PRIORITY: 'normal' } });
     try {
-      await expect(runInSession(normal, model, probe)).resolves.toBe(`0\n${readFileSync('/proc/self/oom_score_adj', 'utf8').trim()}\n0\n`);
+      await expect(runInSession(normal, model, probe)).resolves.toBe(`${getPriority()}\n${readFileSync('/proc/self/oom_score_adj', 'utf8').trim()}\n${getPriority()}\n`);
     } finally {
       await normal.close();
     }
