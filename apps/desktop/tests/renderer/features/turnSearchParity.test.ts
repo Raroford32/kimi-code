@@ -3,8 +3,9 @@ import { createApp, h, nextTick, ref, type App, type Component, type InjectionKe
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createKimiI18n } from '../../../src/renderer/i18n';
 import { HistoryStateKey } from '../../../src/renderer/core/contracts';
-import { LatestNotifyToolCallIdKey } from '../../../src/renderer/client/contracts';
+import { LatestNotifyToolCallIdKey, ResolveSwarmMembersKey } from '../../../src/renderer/client/contracts';
 import { IconResolverKey } from '../../../src/renderer/ui';
+import type { SwarmMember } from '../../../src/renderer/core/client';
 import type { ChatTurn, ToolCall } from '../../../src/renderer/core/client/types';
 import {
   collectMatchRanges,
@@ -20,6 +21,7 @@ import type { AssistantRenderBlock } from '../../../src/renderer/features/chatTu
 import TurnFold from '../../../src/renderer/features/chat/TurnFold.vue';
 import NotifyUserTool from '../../../src/renderer/features/chat/tool-calls/NotifyUserTool.vue';
 import CronTool from '../../../src/renderer/features/chat/tool-calls/CronTool.vue';
+import SwarmTool from '../../../src/renderer/features/chat/tool-calls/SwarmTool.vue';
 import WaitForTool from '../../../src/renderer/features/chat/tool-calls/WaitForTool.vue';
 import EditTool from '../../../src/renderer/features/chat/tool-calls/EditTool.vue';
 import OutputPanel from '../../../src/renderer/features/chat/tool-calls/OutputPanel.vue';
@@ -407,6 +409,46 @@ describe('mounted component DOM vs offscreen search model parity', () => {
     ];
     for (const q of queries) {
       expect(modelCount(turn, q), q).toBe(domCount(host, q));
+    }
+  });
+
+  it('matches the mounted card of a swarm that waits for its provider against offscreen turnSearchText', async () => {
+    const retryAt = new Date(Date.now() + 3_600_000).toISOString();
+    const tool: ToolCall = {
+      id: 'sw-parity',
+      name: 'AgentSwarm',
+      arg: JSON.stringify({ description: 'Audit', prompt_template: 'Audit {{item}}', items: Array.from({ length: 6 }, (_, i) => `file-${i + 1}.ts`) }),
+      status: 'running',
+      swarm: {
+        started: [],
+        progress: { total: 6, queued: 2, running: 1, suspended: 2, completed: 1, failed: 0, aborted: 0, waitReason: 'rate_limit', nextAttemptAt: retryAt, lastError: 'Too many requests' },
+      },
+    };
+    const members: SwarmMember[] = [
+      { id: 'agent-1', agentId: 'agent-1', name: 'Audit #1 (coder)', phase: 'completed', swarmIndex: 1 },
+      { id: 'agent-2', agentId: 'agent-2', name: 'Audit #2 (coder)', phase: 'suspended', swarmIndex: 2, retryAt, attempt: 2 },
+      { id: 'agent-3', agentId: 'agent-3', name: 'Audit #3 (coder)', phase: 'suspended', swarmIndex: 3 },
+      { id: 'agent-4', agentId: 'agent-4', name: 'Audit #4 (coder)', phase: 'working', swarmIndex: 4 },
+    ];
+    const resolveSwarmMembers = () => members;
+    mountComponent(SwarmTool, { tool }, [[ResolveSwarmMembersKey, resolveSwarmMembers]]);
+    await nextTick();
+
+    const turn: ChatTurn = { id: 'a-sw-parity', role: 'assistant', no: 1, text: '', blocks: [{ kind: 'tool', tool }] };
+    const queries = [
+      'Audit #', '1 / 6', '06',
+      msg('tools.swarm.runningSub', { count: 1 }),
+      msg('tools.swarm.suspendedSub', { count: 2 }),
+      msg('tools.swarm.waitRateLimit'),
+      'Too many requests',
+      'Retry in',
+      msg('tools.swarm.phaseSuspended'),
+      msg('tools.swarm.phaseQueued'),
+      msg('tools.swarm.phaseWorking'),
+    ];
+    for (const q of queries) {
+      expect(domCount(host, q), q).toBeGreaterThan(0);
+      expect(modelCount(turn, q, { resolveSwarmMembers }), q).toBe(domCount(host, q));
     }
   });
 

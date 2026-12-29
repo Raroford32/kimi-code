@@ -100,6 +100,7 @@ import {
   type BrowserValue,
 } from './tool-calls/browserToolView';
 import { answerFor, clipAskSummary, formatAskQuestionSummary, parseAskBackground, parseAskInput, parseAskOutput, resolveAnswer } from './tool-calls/askUserToolParse';
+import { swarmRowStateText, swarmStatusTexts } from './tool-calls/swarmStatus';
 import { GOAL_TOOL_KIND, goalHeadline, goalVisibleOutput } from './tool-calls/goalToolOutput';
 import { parseSelectToolsNames, parseSelectToolsResult } from './tool-calls/selectToolsTool';
 import {
@@ -116,10 +117,8 @@ import {
   parseReadLineRange,
   parseTodoItems,
   str,
-  SWARM_ROW_STATUS_KEYS,
   swarmCardInput,
   swarmHeaderMeta,
-  swarmRowStatus,
   urlHost,
 } from './tool-calls/toolArgs';
 
@@ -1105,7 +1104,8 @@ function pushToolCall(
     const input = swarmCardInput(tool, members);
     const description = input.roster.description ?? '';
     const rows = buildSwarmCardRows(input);
-    const { done, total } = swarmCardCounts(rows, input);
+    const counts = swarmCardCounts(rows, input);
+    const { done, total } = counts;
     builder.pushBlock(label);
     if (description) builder.pushBlock(description);
     if (total > 0) builder.pushBlock(`${done} / ${total}`);
@@ -1114,12 +1114,15 @@ function pushToolCall(
     const meta = swarmHeaderMeta(members, ctx.modelDisplay, ctx.subagentEffort);
     if (meta) builder.pushBlock(meta);
     if (total > 0) builder.pushBlock(`${done} / ${total}`);
+    const now = Date.now();
+    const status = swarmStatusTexts(t, ctx.locale, { counts, running: input.running, progress: input.call?.progress, now });
+    for (const text of [status.counts, status.wait, status.error]) if (text) builder.pushBlock(text);
     if (rows.length > 0) {
       const rawOpenRows = state?.get(`tool:${tool.id}:openRows`);
       const openRows = Array.isArray(rawOpenRows) ? (rawOpenRows as unknown[]) : [];
       for (const row of rows) {
         builder.pushBlock(row.name);
-        builder.pushBlock(t(SWARM_ROW_STATUS_KEYS[swarmRowStatus(row)]));
+        builder.pushBlock(swarmRowStateText(t, ctx.locale, row, now));
         builder.pushBlock(String(row.number).padStart(2, '0'));
         if (canExpandSwarmRow(row) && openRows.includes(row.id)) {
           builder.pushBlock(row.detail, 'preserve');

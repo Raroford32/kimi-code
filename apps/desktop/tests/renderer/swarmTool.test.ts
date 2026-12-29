@@ -11,9 +11,11 @@ vi.mock('../../src/renderer/markdown', async () => {
 
 vi.mock('vue-i18n', async (importActual) => {
   const actual = await importActual<typeof import('vue-i18n')>();
+  const { ref } = await import('vue');
   return {
     ...actual,
     useI18n: () => ({
+      locale: ref('en'),
       t: (key: string, named?: Record<string, unknown>) => (named ? `${key}(${JSON.stringify(named)})` : key),
       te: (key: string) => !key.endsWith('.mystery'),
     }),
