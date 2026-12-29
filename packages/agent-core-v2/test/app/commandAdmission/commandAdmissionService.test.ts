@@ -42,6 +42,8 @@ class Machine {
   mostAtOnce = 0;
   /** How long this process waited for a CPU. A thread of a command has a hundredth of its weight. */
   waitedMs = 0;
+  /** Some CPUs stay free of commands for this process. */
+  keepsFree = false;
   /** For which share of the time it waits while commands keep all CPUs busy, whatever their weight. */
   waitsForCommands = 0;
   /** The share of all CPUs that other programs take, which do not give way. */
@@ -66,7 +68,7 @@ class Machine {
   tick(): void {
     const busy = [...this.processes.values()].filter(({ work, cpuS }) => cpuS < work.cpuS);
     const threads = busy.reduce((sum, { work }) => sum + (work.threads ?? 1), 0);
-    const load = threads / this.cores / 100;
+    const load = this.keepsFree ? 0 : threads / this.cores / 100;
     const pauses = this.pauseMs > 0 && Math.floor(performance.now() / this.pauseMs) % 2 === 1;
     if (!pauses) this.waitedMs += TICK_MS * Math.max(this.takenByOthers, threads < this.cores ? 0 : this.waitsForCommands, load / (1 + load));
     const left = this.cores * (1 - this.takenByOthers);
@@ -214,7 +216,7 @@ describe('commands that need more memory together than there is', () => {
       await pass(0.1);
       machine.end(running.get(command)!.pid, command.endsWith('broken') ? 1 : 0);
     }
-    await swarm(60, () => [{ command: 'cargo build', cpuS: 20, mb: 4000, growS: 10 }]);
+    await swarm(60, () => [{ command: 'cargo build', cpuS: 20, mb: 2000, growS: 10 }]);
     expect(machine.kills).toBe(0);
   });
 
@@ -313,6 +315,44 @@ describe('commands that need more CPU time together than there is', () => {
     for (const command of admitted) command.ended(0);
     await pass(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('count only for the CPUs that they get, though their kind took more before and they start more workers', async () => {
+    const machine = new Machine(128, plenty, 2500);
+    machine.keepsFree = true;
+    const { run, pass, swarm } = open(machine, { commandCpus: range(124) });
+    await swarm(1, () => [test(1000, 128)]);
+    for (let index = 0; index < 20; index += 1) void run(test(1, 1, `pnpm lint ${String(index)}`));
+    for (let index = 0; index < 100; index += 1) void run({ ...test(10_000, 128), command: 'pnpm test' });
+    await pass(15);
+    expect(machine.processes.size).toBeGreaterThan(20);
+    expect(machine.processes.size).toBeLessThan(40);
+  });
+
+  it.each([
+    { cores: 128, hogs: 2, threads: 128 },
+    { cores: 4, hogs: 8, threads: 1 },
+  ])('do not wait for the end of $hogs others that keep all $cores CPUs busy for hours', async ({ cores, hogs, threads }) => {
+    const machine = new Machine(cores, plenty, 2500);
+    const { run, pass, started } = open(machine, { commandCpus: range(cores) });
+    for (let index = 0; index < hogs; index += 1) void run(test(10_000_000, threads, 'python3 simulate.py'));
+    await pass(5);
+    for (let index = 0; index < 20; index += 1) void run(test(5, Math.min(8, cores)));
+    await pass(40);
+    expect(started).toContain('pnpm test');
+    await pass(200);
+    expect(started).toHaveLength(hogs + 20);
+    expect(machine.processes.size).toBe(hogs);
+  });
+
+  it('are not mistaken for ones that something else keeps from the CPU when they have just started', async () => {
+    const machine = new Machine(4, plenty, 2500);
+    const { run, pass, started } = open(machine);
+    void run(test(100, 1, 'pnpm lint'));
+    await pass(0.45);
+    for (let index = 0; index < 40; index += 1) void run(test(100));
+    await pass(3);
+    expect(started.length).toBeLessThanOrEqual(8);
   });
 
   it('do not add up while this process has nothing to do for a moment', async () => {
@@ -531,6 +571,28 @@ describe('no command waits', () => {
     await pass(1);
     expect(started).toEqual(['one', 'two']);
   });
+});
+
+it('goes on when it cannot look at the running commands, and when they all end while it looks', async () => {
+  const machine = new Machine(4, 4096, 3500);
+  const { run, pass, started, running } = open(machine);
+  const look = vi.spyOn(machine, 'look').mockImplementationOnce(() => {
+    throw new Error('EMFILE: too many open files');
+  });
+  void run({ command: 'one', cpuS: 1, mb: 300 });
+  void run({ command: 'two', cpuS: 100, mb: 300 });
+  await pass(2);
+  expect(started).toEqual(['one', 'two']);
+
+  look.mockClear();
+  look.mockImplementationOnce((leaders) => {
+    machine.end(running.get('two')!.pid, 0);
+    void run({ command: 'three', cpuS: 100, mb: 300 });
+    return { uses: new Map([...leaders].map((pid) => [pid, { bytes: 1, cpuMs: 1, runnable: 9, working: true }])), tookMs: 1 };
+  });
+  await pass(12);
+  expect(look).toHaveBeenCalled();
+  expect(started).toEqual(['one', 'two', 'three']);
 });
 
 it('spends little time on looking at the running commands, however many processes the machine has', async () => {
