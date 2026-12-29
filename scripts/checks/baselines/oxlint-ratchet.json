@@ -737,7 +737,6 @@
     "apps/desktop/src/renderer/components/panel/panelAdapters.ts": 1,
     "apps/desktop/src/renderer/core/api/hostRouting.ts": 1,
     "apps/desktop/src/renderer/core/client/conversationToTurns.ts": 1,
-    "apps/desktop/src/renderer/core/client/sessionTasks.ts": 1,
     "apps/desktop/src/renderer/core/conversation/reducer.ts": 1,
     "apps/kimi-code/src/cli/goal-prompt.ts": 1,
     "apps/kimi-code/src/tui/components/messages/goal-markers.ts": 1,
