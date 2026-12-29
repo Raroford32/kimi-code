@@ -1,5 +1,6 @@
 <script setup lang="ts" generic="T">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { findOffsetIndex } from '../lib/virtualWindow';
 
 const props = withDefaults(defineProps<{
   items: readonly T[];
@@ -9,7 +10,9 @@ const props = withDefaults(defineProps<{
   enabled?: boolean;
   overscan?: number;
   scrollRoot?: string;
-}>(), { gap: 0, enabled: true, overscan: 1, scrollRoot: '' });
+  measured?: boolean;
+  full?: boolean;
+}>(), { gap: 0, enabled: true, overscan: 1, scrollRoot: '', measured: false, full: false });
 
 type Entry = { key: string; index: number; space: number };
 
@@ -17,36 +20,61 @@ const root = ref<HTMLElement | null>(null);
 const viewport = shallowRef<{ top: number; height: number } | null>(null);
 const pinned = shallowRef<ReadonlySet<string>>(new Set());
 const focused = ref<string | null>(null);
+const sizes = shallowRef<ReadonlyMap<string, number>>(new Map());
+const rowKeys = new Map<Element, string>();
 let scroller: HTMLElement | null = null;
 let observer: ResizeObserver | null = null;
+let rowObserver: ResizeObserver | null = null;
 
-const stride = computed(() => props.itemSize + props.gap);
 const keys = computed(() => props.items.map(props.itemKey));
 const positions = computed(() => new Map(keys.value.map((key, index) => [key, index])));
+const usualSize = computed(() => {
+  const known = [...sizes.value.values()].toSorted((a, b) => a - b);
+  return known[known.length >> 1] ?? props.itemSize;
+});
+const offsets = computed(() => {
+  const result = [0];
+  for (const key of keys.value) result.push(result.at(-1)! + (sizes.value.get(key) ?? usualSize.value) + props.gap);
+  return result;
+});
+
+function endOf(index: number): number {
+  return offsets.value[index + 1]! - props.gap;
+}
+
+function visibleRange(count: number): { first: number; last: number } | null {
+  const current = viewport.value ?? (props.measured ? { top: 0, height: 0 } : null);
+  if (current === null) return null;
+  const padding = Math.max(400, current.height * props.overscan);
+  return {
+    first: findOffsetIndex(offsets.value, current.top - padding),
+    last: Math.min(count - 1, findOffsetIndex(offsets.value, current.top + current.height + padding) + 1),
+  };
+}
 
 const layout = computed<{ entries: Entry[]; spaceAfter: number }>(() => {
   const count = keys.value.length;
   if (!props.enabled || count === 0) return { entries: [], spaceAfter: 0 };
   const chosen = new Set<number>();
-  if (viewport.value) {
-    const { top, height } = viewport.value;
-    const padding = Math.max(400, height * props.overscan);
-    const first = Math.max(0, Math.floor((top - padding) / stride.value));
-    const last = Math.min(count - 1, Math.ceil((top + height + padding) / stride.value));
-    for (let i = first; i <= last; i++) chosen.add(i);
-  }
+  const range = props.full ? { first: 0, last: count - 1 } : visibleRange(count);
+  if (range !== null) for (let i = range.first; i <= range.last; i++) chosen.add(i);
   for (const key of [...pinned.value, focused.value]) {
     const index = key === null ? undefined : positions.value.get(key);
-    if (index !== undefined) chosen.add(index);
+    if (index === undefined) continue;
+    chosen.add(index);
+    if (!props.measured) continue;
+    if (index > 0) chosen.add(index - 1);
+    if (index < count - 1) chosen.add(index + 1);
   }
+  if (props.measured) chosen.add(0).add(count - 1);
   const entries: Entry[] = [];
   let previous = -1;
   for (const index of [...chosen].toSorted((a, b) => a - b)) {
-    const space = previous < 0 ? index * stride.value : index > previous + 1 ? (index - previous) * stride.value - props.itemSize : 0;
+    const space = index === previous + 1 ? 0 : offsets.value[index]! - (previous < 0 ? 0 : endOf(previous));
     entries.push({ key: keys.value[index]!, index, space });
     previous = index;
   }
-  return { entries, spaceAfter: previous < 0 ? (count - 1) * stride.value + props.itemSize : (count - 1 - previous) * stride.value };
+  return { entries, spaceAfter: endOf(count - 1) - (previous < 0 ? 0 : endOf(previous)) };
 });
 
 function measure(): void {
@@ -57,6 +85,44 @@ function measure(): void {
   if (top !== viewport.value?.top || height !== viewport.value.height) viewport.value = { top, height };
 }
 
+function rowElements(el: HTMLElement): Element[] {
+  return [...el.children].filter(child => !child.classList.contains('virtual-space'));
+}
+
+function measureRows(rows: readonly Element[]): void {
+  const changed = new Map<string, number>();
+  let resized = 0;
+  for (const row of rows) {
+    const key = rowKeys.get(row);
+    const size = Number.parseFloat(getComputedStyle(row).height);
+    if (key === undefined || !(size > 0) || size === sizes.value.get(key)) continue;
+    if (sizes.value.has(key)) resized += 1;
+    changed.set(key, size);
+  }
+  if (changed.size === 0) return;
+  const mounted = new Set(rowKeys.values());
+  const kept = resized * 2 > mounted.size ? [...sizes.value].filter(([key]) => mounted.has(key)) : sizes.value;
+  sizes.value = new Map([...kept, ...changed]);
+}
+
+function trackRows(): void {
+  if (!props.measured || props.full) return;
+  const rows = root.value === null ? [] : rowElements(root.value);
+  const mounted = new Set(rows);
+  for (const row of rowKeys.keys()) {
+    if (mounted.has(row)) continue;
+    rowObserver?.unobserve(row);
+    rowKeys.delete(row);
+  }
+  const added = rows.filter((row, i) => rowKeys.get(row) !== layout.value.entries[i]?.key);
+  rows.forEach((row, i) => {
+    const key = layout.value.entries[i]?.key;
+    if (key !== undefined) rowKeys.set(row, key);
+  });
+  for (const row of added) rowObserver?.observe(row);
+  measureRows(added);
+}
+
 function trackFocus(): void {
   const el = root.value;
   const active = document.activeElement;
@@ -64,8 +130,7 @@ function trackFocus(): void {
   if (el && active && active !== el && el.contains(active)) {
     let node: Element = active;
     while (node.parentElement && node.parentElement !== el) node = node.parentElement;
-    const rows = [...el.children].filter(child => !child.classList.contains('virtual-space'));
-    key = layout.value.entries[rows.indexOf(node)]?.key ?? null;
+    key = layout.value.entries[rowElements(el).indexOf(node)]?.key ?? null;
   }
   focused.value = key;
 }
@@ -89,6 +154,9 @@ function unbind(): void {
   scroller?.removeEventListener('scroll', measure);
   observer?.disconnect();
   observer = null;
+  rowObserver?.disconnect();
+  rowObserver = null;
+  rowKeys.clear();
   scroller = null;
   viewport.value = null;
 }
@@ -102,19 +170,26 @@ function bind(el: HTMLElement | null): void {
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(measure);
     observer.observe(scroller);
+    if (props.measured) rowObserver = new ResizeObserver(entries => measureRows(entries.map(entry => entry.target)));
   }
   measure();
+  trackRows();
 }
 
 watch(root, bind, { flush: 'post' });
 
-watch(keys, (next, previous) => {
+watch(() => layout.value.entries, trackRows, { flush: 'post' });
+
+watch([keys, offsets], ([next, nextOffsets], [previous, previousOffsets]) => {
   const current = viewport.value;
   if (!props.enabled || !scroller || !current || !previous.length) return;
-  const index = Math.min(previous.length - 1, Math.max(0, Math.floor(current.top / stride.value)));
-  const moved = next.indexOf(previous[index]!);
-  if (moved < 0 || moved === index) return;
-  scroller.scrollTop += (moved - index) * stride.value;
+  if (props.measured && current.top <= 0) return;
+  const index = findOffsetIndex(previousOffsets, current.top);
+  const moved = next === previous ? index : next.indexOf(previous[index]!);
+  if (moved < 0) return;
+  const shift = nextOffsets[moved]! - previousOffsets[index]!;
+  if (shift === 0) return;
+  scroller.scrollTop += shift;
   measure();
 }, { flush: 'post' });
 

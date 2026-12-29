@@ -3,12 +3,13 @@ import { useHistoryState } from '../historyState';
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { ToolCall } from '../../../core/client/types';
-import { ModelDisplayKey, ResolveSwarmMembersKey, SubagentEffortKey } from '../../../client/contracts';
+import { ModelDisplayKey, RenderAllRowsKey, ResolveSwarmMembersKey, SubagentEffortKey } from '../../../client/contracts';
 import { panelApiKey } from '../../../client/panel';
 import { toolLabel } from '../../lib/toolMeta';
 import { parseSwarmResult } from '../../../core/lib';
 import { createSwarmCardRows, swarmCardCounts, type SwarmCardInput, type SwarmCardRow, type SwarmMember } from '../../../core/client';
 import { Icon, ScrollArea } from '../../../ui';
+import VirtualList from '../VirtualList.vue';
 import SwarmMemberRow from './SwarmMemberRow.vue';
 import SwarmStatus from './SwarmStatus.vue';
 import { canExpandSwarmRow, parseSwarmInput, swarmHeaderMeta, swarmRowPanelTarget } from './toolArgs';
@@ -25,6 +26,9 @@ const resolveSwarmMembers =
   inject(ResolveSwarmMembersKey, undefined);
 
 const NO_MEMBERS: readonly SwarmMember[] = [];
+const ROW_HEIGHT = 29;
+
+const renderAllRows = inject(RenderAllRowsKey, undefined);
 
 const arg = computed(() => props.tool.arg);
 const roster = computed(() => parseSwarmInput(arg.value));
@@ -69,6 +73,10 @@ const fallbackOutput = computed(() => {
 
 const openRows = useHistoryState<string[]>(`tool:${props.tool.id}:openRows`, []);
 
+function rowKey(row: SwarmCardRow): string {
+  return row.id;
+}
+
 function isRowOpen(id: string): boolean {
   return openRows.value.includes(id);
 }
@@ -109,12 +117,9 @@ watch(
     const resize = new ResizeObserver(updateMembersScrollState);
     resize.observe(el);
     for (const child of el.children) resize.observe(child);
-    const mutations = new MutationObserver(updateMembersScrollState);
-    mutations.observe(el, { childList: true, subtree: true, characterData: true });
     detachMembersScroll = () => {
       el.removeEventListener('scroll', updateMembersScrollState);
       resize.disconnect();
-      mutations.disconnect();
     };
     updateMembersScrollState();
   },
@@ -145,16 +150,28 @@ onBeforeUnmount(() => detachMembersScroll?.());
 
         <div v-if="rows.length > 0" class="sw-wrap">
           <ScrollArea ref="membersArea" class="sw-area" overscroll="auto">
-            <div class="sw-members">
+            <VirtualList
+              v-slot="{ item: row, index }"
+              class="sw-members"
+              role="list"
+              :aria-label="description || label"
+              :items="rows"
+              :item-key="rowKey"
+              :item-size="ROW_HEIGHT"
+              :full="renderAllRows"
+              measured
+              scroll-root=".ui-scroll-area__viewport"
+            >
               <SwarmMemberRow
-                v-for="row in rows"
-                :key="row.id"
+                role="listitem"
+                :aria-setsize="rows.length"
+                :aria-posinset="index + 1"
                 :row="row"
                 :open="isRowOpen(row.id)"
                 :swarm-running="card.running"
                 @activate="openMember(row)"
               />
-            </div>
+            </VirtualList>
           </ScrollArea>
           <div
             class="sw-edges"
@@ -244,9 +261,6 @@ onBeforeUnmount(() => detachMembersScroll?.());
   --ui-scroll-area-track-inset: var(--radius-lg);
 }
 .sw-members {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
   padding: var(--space-1);
 }
 
