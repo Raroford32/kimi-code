@@ -3286,6 +3286,23 @@ describe('SessionEventBroadcaster', () => {
       expect(titles().at(-1)).toBe('last');
     });
 
+    it('sends every status of a goal, also when they follow each other within an interval', async () => {
+      useIntervals();
+      const lc = new FakeLifecycle();
+      const state = withAgentState(lc.addAgent('main'));
+      sessions.set('s1', lc);
+      bc = makeBroadcasterForAgents();
+      const view = collectingTarget();
+      await bc.subscribe('s1', view.target, ['main']);
+      const subscribed = stateFramesOf(view).length;
+
+      for (const status of ['active', 'complete']) {
+        state.setGoal({ objective: 'ship it', status, turnsUsed: 1, tokensUsed: 10, wallClockMs: 5, budget: {} });
+        await Promise.resolve();
+      }
+      expect(stateFramesOf(view).slice(subscribed)).toMatchObject([{ type: 'goal', goal: { status: 'active' } }, { type: 'goal', goal: { status: 'complete' } }]);
+    });
+
     it('brings earlier subscribers up to date before a new one gets its first state', async () => {
       const nextInterval = useIntervals();
       const lc = new FakeLifecycle();

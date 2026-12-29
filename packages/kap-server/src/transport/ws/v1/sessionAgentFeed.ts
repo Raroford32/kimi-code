@@ -39,7 +39,6 @@ const STATE_EVENT_TYPES = [
   'compaction.blocked',
   'compaction.schedule_changed',
   'agent.status.updated',
-  'goal.updated',
 ] as const;
 
 export type AgentFeedSend = (agentId: string, message: AgentFeedMessage) => void;
@@ -164,6 +163,7 @@ class AgentWatch implements IDisposable {
         }),
       );
       for (const type of STATE_EVENT_TYPES) this.subscriptions.push(bus.subscribe(type, schedule));
+      this.subscriptions.push(bus.subscribe('goal.updated', () => { this.schedule(true); }));
     }
     const todo = optionalService(handle, IAgentTodoService);
     if (todo !== undefined) this.subscriptions.push(todo.onDidChange(schedule));
@@ -241,11 +241,11 @@ class AgentWatch implements IDisposable {
     });
   }
 
-  private schedule(atTurnBoundary = false): void {
+  private schedule(atOnce = false): void {
     if (this.disposed) return;
     this.changed = true;
     this.contextChanged = true;
-    if (this.flushQueued || (this.intervalTimer !== undefined && !atTurnBoundary)) return;
+    if (this.flushQueued || (this.intervalTimer !== undefined && !atOnce)) return;
     this.flushQueued = true;
     queueMicrotask(() => {
       this.flushQueued = false;
