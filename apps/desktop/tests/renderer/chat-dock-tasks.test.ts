@@ -12,8 +12,8 @@ const ui = useLiveUi({ sessions: [{ id: 's1' }] });
 it('keeps the stopped task in the list while the other task and running count stay current, and drops the count once every task ended', async () => {
   await ui.openSession('s1');
   const tasks = ref<TaskItem[]>([
-    { id: 'build', name: 'Release build', kind: 'bash', state: 'run', timing: '', meta: 'build command' },
-    { id: 'watch', name: 'Watch logs', kind: 'bash', state: 'run', timing: '', meta: 'watch command' },
+    { id: 'build', name: 'Release build', kind: 'bash', state: 'run', meta: 'build command' },
+    { id: 'watch', name: 'Watch logs', kind: 'bash', state: 'run', meta: 'watch command' },
   ]);
   const running = computed(() => tasks.value.filter(task => task.state === 'run').length);
   const panel = ref<'bash' | null>(null);

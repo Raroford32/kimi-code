@@ -13,8 +13,6 @@ export default {
   running: 'running',
   closePanel: 'Close panel',
   openPanel: 'Open in the side panel',
-  timingRunning: 'Running · {time}',
-  timingDone: 'Done · {time}',
   emptyTasks: 'No background tasks running',
   emptyTodo: 'No todos yet',
   openDetail: 'Open',

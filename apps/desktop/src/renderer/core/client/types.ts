@@ -1,8 +1,9 @@
 
-import type { AppTask, SessionPlan } from '../api/types';
-import type { ConversationContinuation, ConversationRequestDebug, ModelContextSource, ModelContextTool } from '../conversation/types';
+import type { AppSubagentPhase, AppTask, AppTaskStatus, SessionPlan } from '../api/types';
+import type { AgentRef, ConversationContinuation, ConversationRequestDebug, ModelContextSource, ModelContextTool } from '../conversation/types';
 import type { SessionDisplayStatus } from '../lib/sessionDisplayStatus';
 import type { SessionEnvironmentKind } from '../lib/sessionWorktree';
+import type { SwarmProgress } from './swarmProgress';
 
 export interface FileData {
   path: string;
@@ -87,6 +88,12 @@ export type McpAuthCard =
   | { phase: 'waiting'; serverName: string; request: McpAuthRequest }
   | { phase: 'approval' | 'preparing' | 'unavailable' | 'reconnecting' | 'connected' | 'failed' | 'cancelled' | 'expired' | 'reconnectFailed'; serverName: string };
 
+export interface SwarmCallState {
+  readonly started: readonly AgentRef[];
+  readonly latestTaskId?: string;
+  readonly progress?: SwarmProgress;
+}
+
 export interface ToolCall {
   mcpAuth?: McpAuthCard;
   id: string;
@@ -97,12 +104,14 @@ export interface ToolCall {
   startedAt?: string;
   timing?: string;
   output?: string[];
+  outputOmittedBytes?: number;
   resultText?: string;
   note?: string;
   media?: ToolMedia;
   defaultExpanded?: boolean;
   planPath?: string;
   plan?: SessionPlan;
+  swarm?: SwarmCallState;
 }
 
 export interface ToolMedia {
@@ -124,7 +133,7 @@ export interface OpenMediaRequest {
   imageIndex?: number;
 }
 
-export type AgentPhase = 'queued' | 'working' | 'suspended' | 'completed' | 'failed' | 'cancelled';
+export type AgentPhase = AppSubagentPhase;
 
 export interface AgentMember {
   id: string;
@@ -135,7 +144,7 @@ export interface AgentMember {
   model?: string;
   thinkingEffort?: string;
   phase: AgentPhase;
-  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  status: AppTaskStatus;
   prompt?: string;
   outputLines?: string[];
   outputLoading?: boolean;
@@ -303,7 +312,7 @@ export interface TaskItem {
   name: string;
   kind: string;
   state: TaskState;
-  timing: string;
+  startedAt?: string;
   durationMs?: number;
   meta?: string;
   output?: string[];

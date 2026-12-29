@@ -42,8 +42,8 @@ describe('detachTask', () => {
   });
 
   it('does nothing when no running foreground task matches the tool call', async () => {
-    tasksStore().upsertTask('s1', 'main', shell('bash-1', { parentToolCallId: 'call-1', state: 'completed' }));
-    tasksStore().upsertTask('s1', 'main', shell('bash-3', { parentToolCallId: 'call-3', detached: true }));
+    tasksStore().upsertTasks('s1', 'main', [shell('bash-1', { parentToolCallId: 'call-1', state: 'completed' })]);
+    tasksStore().upsertTasks('s1', 'main', [shell('bash-3', { parentToolCallId: 'call-3', detached: true })]);
 
     const { detachTask } = useTaskActions();
     await detachTask('call-1');
@@ -55,7 +55,7 @@ describe('detachTask', () => {
   });
 
   it('drops a duplicate detach while the first is still in flight', async () => {
-    tasksStore().upsertTask('s1', 'main', shell('bash-1', { parentToolCallId: 'call-1' }));
+    tasksStore().upsertTasks('s1', 'main', [shell('bash-1', { parentToolCallId: 'call-1' })]);
     let resolveDetach!: (value: TaskCommandResult) => void;
     connection.backgroundTask.mockReturnValue(new Promise((resolve) => { resolveDetach = resolve; }));
 
@@ -69,7 +69,7 @@ describe('detachTask', () => {
   });
 
   it('stays silent when the task is already gone (40406) and reports other failures', async () => {
-    tasksStore().upsertTask('s1', 'main', shell('bash-1', { parentToolCallId: 'call-1' }));
+    tasksStore().upsertTasks('s1', 'main', [shell('bash-1', { parentToolCallId: 'call-1' })]);
     const { detachTask } = useTaskActions();
     connection.backgroundTask.mockResolvedValueOnce({ code: 40406, msg: 'task not found' });
     await detachTask('call-1');
@@ -81,7 +81,7 @@ describe('detachTask', () => {
   });
 
   it('keeps a post-reset detach pending when the pre-reset detach settles', async () => {
-    tasksStore().upsertTask('s1', 'main', shell('bash-1', { parentToolCallId: 'call-1' }));
+    tasksStore().upsertTasks('s1', 'main', [shell('bash-1', { parentToolCallId: 'call-1' })]);
     let resolveFirst!: (value: TaskCommandResult) => void;
     let resolveSecond!: (value: TaskCommandResult) => void;
     connection.backgroundTask
@@ -91,7 +91,7 @@ describe('detachTask', () => {
 
     const first = detachTask('call-1');
     tasksStore().$resetSession('s1');
-    tasksStore().upsertTask('s1', 'main', shell('bash-1', { parentToolCallId: 'call-1' }));
+    tasksStore().upsertTasks('s1', 'main', [shell('bash-1', { parentToolCallId: 'call-1' })]);
     const second = detachTask('call-1');
 
     resolveFirst({ code: 0 });
@@ -109,9 +109,9 @@ describe('detachTask', () => {
 
 describe('task list replacement', () => {
   it('keeps ended tasks it knows, drops running ones the list no longer has, and adds the rest', () => {
-    tasksStore().upsertTask('s1', 'main', shell('done', { state: 'completed', detached: true }));
-    tasksStore().upsertTask('s1', 'main', shell('vanished', { detached: true }));
-    tasksStore().upsertTask('s1', 'main', shell('kept', { detached: true }));
+    tasksStore().upsertTasks('s1', 'main', [shell('done', { state: 'completed', detached: true })]);
+    tasksStore().upsertTasks('s1', 'main', [shell('vanished', { detached: true })]);
+    tasksStore().upsertTasks('s1', 'main', [shell('kept', { detached: true })]);
 
     tasksStore().replaceRunningTasks('s1', 'main', [
       shell('kept', { detached: true, command: 'sleep 60' }),

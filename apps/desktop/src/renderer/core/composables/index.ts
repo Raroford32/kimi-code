@@ -6,6 +6,7 @@ export * from './useFontPrefs';
 export * from './useHostProfile';
 export * from './useIsDark';
 export * from './useLocalFonts';
+export * from './useSecondClock';
 export * from './useSidebarTabs';
 export * from './useSessionMentions';
 export * from './tooltipStack';

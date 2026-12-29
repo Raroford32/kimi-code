@@ -293,9 +293,9 @@ describe('goal, plan and subagents of the open session', () => {
       });
     }
     expect(useConversationViews().goal.value?.objective).toBe('Ship it');
-    expect(useConversationViews().activationBadges.value).toEqual({
+    await vi.waitFor(() => expect(useConversationViews().activationBadges.value).toEqual({
       plan: false, goal: { status: 'active', turnsUsed: 2, elapsedMs: 65_000 }, swarm: { done: 1, total: 2 },
-    });
+    }));
 
     show('goal', {
       type: 'turns',

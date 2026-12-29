@@ -69,7 +69,7 @@ import { panelApiKey, parseCrashRecoveryQuery, stripCrashRecoveryQuery, type Pan
 import { panelLauncherItems } from './lib/panelLauncher';
 import { useIsMobile } from './client/composables';
 import { createAppViewportVarsWriter } from './client/lib';
-import type { FilePreviewRequest, SwarmMember } from './core/client';
+import type { FilePreviewRequest } from './core/client';
 import ServerAuthDialog from './components/ServerAuthDialog.vue';
 import { getCredential, initServerAuth, onAuthRequired, pathRelativeTo } from './core/lib';
 import { clearEmbeddedServerCredential } from './lib/embeddedServerAuth';
@@ -239,10 +239,7 @@ provide(OpenWithDefaultAppKey, canOpenInNative() ? (path: string) => openInNativ
 provide(InsertPathMentionKey, (path: string, kind: 'file' | 'folder') => {
   conversationPaneRef.value?.insertComposerPathMention(path, kind);
 });
-provide(
-  ResolveSwarmMembersKey,
-  (toolCallId: string): SwarmMember[] => swarmMembersByToolCallId.value.get(toolCallId) ?? [],
-);
+provide(ResolveSwarmMembersKey, (toolCallId: string) => swarmMembersByToolCallId.value.get(toolCallId));
 provide(ModelDisplayKey, (alias: string | undefined): string | undefined =>
   modelDisplayName(alias, activeModels.value),
 );

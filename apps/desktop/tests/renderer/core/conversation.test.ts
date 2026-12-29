@@ -139,6 +139,64 @@ describe('chat MCP authorization', () => {
   });
 });
 
+describe('the output of a running call', () => {
+  const LIMIT = 256 * 1024;
+  const command = tool('call-1', { ...running, output: undefined, stage: 'executing' });
+  const start: ConversationView = { turns: [turn(0, [opener('p0', 'build it'), command], running)], hasMore: false };
+  const callOf = (view: ConversationView) => view.turns[0]!.items[1] as ToolCallItem;
+  const print = (view: ConversationView, delta: string) => applyConversationFrame(view, { type: 'item.delta', turn_id: 't0', item_id: 'call-1', field: 'output', delta });
+  const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
+
+  it('keeps only its newest lines and counts what it left out', () => {
+    let view = start;
+    let printed = '';
+    let longest = 0;
+    for (let i = 0; i < 300; i++) {
+      const chunk = `line ${i} ${'compiling 模块 🌏 '.repeat(500)}\n`;
+      printed += chunk;
+      view = print(view, chunk);
+      longest = Math.max(longest, callOf(view).output!.length);
+      expect(bytes(callOf(view).output!) + (callOf(view).output_omitted_bytes ?? 0)).toBe(bytes(printed));
+    }
+    const { output } = callOf(view);
+    expect(printed.length).toBeGreaterThan(LIMIT * 6);
+    expect(longest).toBeLessThanOrEqual(LIMIT * 2);
+    expect(printed.endsWith(output!)).toBe(true);
+    expect(output).toMatch(/^line \d+ /);
+    expect(toolsOf(project([...view.turns]))[0]?.outputOmittedBytes).toBe(callOf(view).output_omitted_bytes);
+  });
+
+  it('keeps short output whole', () => {
+    const view = print(print(start, 'one\n'), 'two\n');
+    expect(callOf(view).output).toBe('one\ntwo\n');
+    expect(callOf(view)).not.toHaveProperty('output_omitted_bytes');
+  });
+
+  it('keeps the end of a very long line that closes the output', () => {
+    const view = print(start, `${'.'.repeat(LIMIT * 2)}\n`);
+    expect(callOf(view).output).toBe(`${'.'.repeat(LIMIT - 1)}\n`);
+  });
+
+  it('adds to what the server left out before, and starts over when the server sends the output again', () => {
+    const joined: ConversationView = { turns: [turn(0, [opener('p0', 'build it'), { ...command, output: 'y'.repeat(LIMIT * 2), output_omitted_bytes: 5_000 }], running)], hasMore: false };
+    const view = print(joined, 'z');
+    expect(callOf(view).output).toHaveLength(LIMIT);
+    expect(callOf(view).output_omitted_bytes).toBe(5_000 + LIMIT + 1);
+
+    const again = applyConversationFrame(view, { type: 'item.updated', turn_id: 't0', item_id: 'call-1', set: { output: 'from the start' } });
+    expect(callOf(again)).toMatchObject({ output: 'from the start', output_omitted_bytes: undefined });
+    const gap = applyConversationFrame(view, { type: 'item.updated', turn_id: 't0', item_id: 'call-1', set: { output: 'after a gap', output_omitted_bytes: 9_000 } });
+    expect(callOf(gap)).toMatchObject({ output: 'after a gap', output_omitted_bytes: 9_000 });
+  });
+
+  it('shows the whole result once the call ended', () => {
+    const view = applyConversationFrame(print(start, 'x'.repeat(LIMIT * 3)), {
+      type: 'item.ended', turn_id: 't0', item: { ...command, status: 'ended', outcome: 'completed', stage: undefined, output: 'the result' },
+    });
+    expect(toolsOf(project([...view.turns]))[0]).toMatchObject({ output: ['the result'], outputOmittedBytes: undefined });
+  });
+});
+
 describe('conversation reducer', () => {
   it('applies turn and item frames while keeping untouched turns by identity', () => {
     const first = turn(0, [opener('p0', 'hello'), answer('s0:0', 'hi')]);
@@ -455,6 +513,40 @@ describe('conversationToTurns', () => {
       expect.objectContaining({ id: 'swarm-started', status: 'error' }),
       expect.objectContaining({ id: 'swarm-cancelled', status: 'cancelled' }),
     ]);
+  });
+
+  it('takes the started members and the progress of a running AgentSwarm call from its frames', () => {
+    const agent_refs = [1, 2].map((index) => ({ agent_id: `agent-${index}`, role: 'member' as const, swarm_index: index }));
+    const swarm = tool('swarm-1', { ...running, name: 'AgentSwarm', output: undefined });
+    const swarmOf = (view: ConversationView) => toolsOf(conversationToTurns([...view.turns], { sessionId: 'session-1' }))[0]?.swarm;
+    const progress = {
+      total: 5, queued: 3, running: 1, suspended: 1, completed: 0, failed: 0, aborted: 0,
+      next_attempt_at: '2026-01-01T00:00:30.000Z', wait_reason: 'rate_limit', last_error: '429 Too Many Requests',
+    };
+    let view: ConversationView = { turns: [turn(0, [opener('p0', 'delegate'), swarm], running)], hasMore: false };
+    expect(swarmOf(view)).toEqual({ started: [] });
+
+    view = applyConversationFrame(view, { type: 'item.updated', turn_id: 't0', item_id: 'swarm-1', set: { agent_refs, task_id: 'agent-1' } });
+    view = applyConversationFrame(view, { type: 'item.updated', turn_id: 't0', item_id: 'swarm-1', set: { fields: { 'swarm.progress': progress } } });
+    expect(swarmOf(view)).toEqual({
+      started: agent_refs,
+      latestTaskId: 'agent-1',
+      progress: {
+        total: 5, queued: 3, running: 1, suspended: 1, completed: 0, failed: 0, aborted: 0,
+        nextAttemptAt: '2026-01-01T00:00:30.000Z', waitReason: 'rate_limit', lastError: '429 Too Many Requests',
+      },
+    });
+
+    view = applyConversationFrame(view, { type: 'item.ended', turn_id: 't0', item: { ...swarm, agent_refs, status: 'ended', outcome: 'completed' } });
+    expect(swarmOf(view)).toEqual({ started: agent_refs });
+  });
+
+  it('ignores swarm progress it cannot read', () => {
+    const swarmOf = (progress: unknown) =>
+      toolsOf(project([turn(0, [opener('p0', 'delegate'), tool('swarm-1', { ...running, name: 'AgentSwarm', agent_refs: [{ agent_id: 'agent-1', role: 'member' }], fields: { 'swarm.progress': progress } })], running)]))[0]?.swarm?.progress;
+    for (const progress of [undefined, null, 'soon', { total: 3 }, { total: '3', queued: 0, running: 0, suspended: 0, completed: 0, failed: 0, aborted: 0 }]) {
+      expect(swarmOf(progress)).toBeUndefined();
+    }
   });
 
   it('reads an ExitPlanMode plan and its review from display.plan_review', () => {

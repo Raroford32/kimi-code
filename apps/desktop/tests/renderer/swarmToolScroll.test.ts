@@ -11,9 +11,11 @@ vi.mock('../../src/renderer/markdown', async () => {
 
 vi.mock('vue-i18n', async (importActual) => {
   const actual = await importActual<typeof import('vue-i18n')>();
+  const { ref } = await import('vue');
   return {
     ...actual,
     useI18n: () => ({
+      locale: ref('en'),
       t: (key: string, named?: Record<string, unknown>) => (named ? `${key}(${JSON.stringify(named)})` : key),
       te: (key: string) => !key.endsWith('.mystery'),
     }),
@@ -46,10 +48,10 @@ const members: SwarmMember[] = Array.from({ length: 12 }, (_, i) => ({
 
 let app: App | null = null;
 let host: HTMLDivElement;
-const resizeCallbacks = new Set<() => void>();
+const resizeCallbacks = new Set<(entries: ResizeObserverEntry[]) => void>();
 
 function fireResize(): void {
-  for (const cb of resizeCallbacks) cb();
+  for (const cb of resizeCallbacks) cb([]);
 }
 
 function mount(list: SwarmMember[] = members, panelApi?: PanelApi): HTMLElement {
@@ -70,7 +72,7 @@ function mount(list: SwarmMember[] = members, panelApi?: PanelApi): HTMLElement 
 beforeEach(() => {
   resizeCallbacks.clear();
   vi.stubGlobal('ResizeObserver', class {
-    constructor(cb: () => void) { resizeCallbacks.add(cb); }
+    constructor(cb: (entries: ResizeObserverEntry[]) => void) { resizeCallbacks.add(cb); }
     observe() {}
     unobserve() {}
     disconnect() {}

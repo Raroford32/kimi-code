@@ -3,21 +3,16 @@ import { useHistoryState } from '../historyState';
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { ToolCall } from '../../../core/client/types';
-import { ModelDisplayKey, ResolveSwarmMembersKey, SubagentEffortKey } from '../../../client/contracts';
+import { ModelDisplayKey, RenderAllRowsKey, ResolveSwarmMembersKey, SubagentEffortKey } from '../../../client/contracts';
 import { panelApiKey } from '../../../client/panel';
 import { toolLabel } from '../../lib/toolMeta';
 import { parseSwarmResult } from '../../../core/lib';
-import { buildSwarmCardRows, type SwarmCardRow } from '../../../core/client';
-import { Icon, ScrollArea, Spinner, Tooltip } from '../../../ui';
-import {
-  canExpandSwarmRow,
-  parseSwarmInput,
-  SWARM_ROW_STATUS_KEYS,
-  swarmHeaderMeta,
-  swarmRowPanelTarget,
-  swarmRowStatus,
-  type SwarmRowStatus,
-} from './toolArgs';
+import { createSwarmCardRows, swarmCardCounts, type SwarmCardInput, type SwarmCardRow, type SwarmMember } from '../../../core/client';
+import { Icon, ScrollArea } from '../../../ui';
+import VirtualList from '../VirtualList.vue';
+import SwarmMemberRow from './SwarmMemberRow.vue';
+import SwarmStatus from './SwarmStatus.vue';
+import { canExpandSwarmRow, parseSwarmInput, swarmHeaderMeta, swarmRowPanelTarget } from './toolArgs';
 import ToolDisclosure from './ToolDisclosure.vue';
 import ToolPanel from './ToolPanel.vue';
 
@@ -30,11 +25,18 @@ const panelApi = inject(panelApiKey, undefined);
 const resolveSwarmMembers =
   inject(ResolveSwarmMembersKey, undefined);
 
-const input = computed(() => parseSwarmInput(props.tool.arg));
+const NO_MEMBERS: readonly SwarmMember[] = [];
+const ROW_HEIGHT = 29;
+
+const renderAllRows = inject(RenderAllRowsKey, undefined);
+
+const arg = computed(() => props.tool.arg);
+const roster = computed(() => parseSwarmInput(arg.value));
 const label = computed(() => toolLabel(t, props.tool.name));
-const description = computed(() => input.value.description ?? '');
-const members = computed(() => resolveSwarmMembers?.(props.tool.id) ?? []);
-const result = computed(() => parseSwarmResult(props.tool.output));
+const description = computed(() => roster.value.description ?? '');
+const members = computed(() => resolveSwarmMembers?.(props.tool.id) ?? NO_MEMBERS);
+const output = computed(() => props.tool.output);
+const result = computed(() => parseSwarmResult(output.value));
 
 const modelDisplay = inject(ModelDisplayKey, undefined);
 const subagentEffort = inject(SubagentEffortKey, undefined);
@@ -47,25 +49,16 @@ const aggregateStatus = computed<'running' | 'ok' | 'error'>(() => {
   return 'ok';
 });
 
-interface PhaseCounts {
-  completed: number;
-  working: number;
-  suspended: number;
-  queued: number;
-  failed: number;
-  cancelled: number;
-}
-
-const rows = computed<SwarmCardRow[]>(() => buildSwarmCardRows(members.value, result.value));
-
-const counts = computed<PhaseCounts>(() => {
-  const c: PhaseCounts = { completed: 0, working: 0, suspended: 0, queued: 0, failed: 0, cancelled: 0 };
-  for (const r of rows.value) c[r.phase]++;
-  return c;
-});
-
-const total = computed(() => Math.max(rows.value.length, input.value.itemCount ?? 0));
-const done = computed(() => counts.value.completed + counts.value.failed + counts.value.cancelled);
+const card = computed<SwarmCardInput>(() => ({
+  members: members.value,
+  result: result.value,
+  roster: roster.value,
+  running: props.tool.status === 'running',
+  call: props.tool.swarm,
+}));
+const rowsOf = createSwarmCardRows();
+const rows = computed(() => rowsOf(card.value));
+const counts = computed(() => swarmCardCounts(rows.value, card.value));
 
 const open = useHistoryState(`tool:${props.tool.id}:open`, true);
 function toggle(): void {
@@ -75,13 +68,14 @@ function toggle(): void {
 const fallbackOutput = computed(() => {
   if (rows.value.length > 0 || result.value) return '';
   if (status.value === 'running') return '';
-  return (props.tool.output ?? []).join('\n').trim();
+  return (output.value ?? []).join('\n').trim();
 });
 
 const openRows = useHistoryState<string[]>(`tool:${props.tool.id}:openRows`, []);
 
-const panelTarget = swarmRowPanelTarget;
-const canExpand = canExpandSwarmRow;
+function rowKey(row: SwarmCardRow): string {
+  return row.id;
+}
 
 function isRowOpen(id: string): boolean {
   return openRows.value.includes(id);
@@ -92,47 +86,13 @@ function toggleRow(id: string): void {
   void nextTick(updateMembersScrollState);
 }
 
-function isOperable(row: SwarmCardRow): boolean {
-  return panelTarget(row) !== undefined || canExpand(row);
-}
-
-const HINT_MAX_CHARS = 400;
-
-function clipHint(text: string, keepEnd: boolean): string {
-  if (text.length <= HINT_MAX_CHARS) return text;
-  return keepEnd
-    ? `…${text.slice(-(HINT_MAX_CHARS - 1)).trimStart()}`
-    : `${text.slice(0, HINT_MAX_CHARS - 1).trimEnd()}…`;
-}
-
-function errorDetail(row: SwarmCardRow): string {
-  const detail = row.detail
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join('\n');
-  if (!detail) return row.activity;
-  return clipHint(detail, !detail.startsWith(row.activity));
-}
-
-function pausedReason(row: SwarmCardRow): string {
-  return rowStatus(row) === 'suspended' ? (row.suspendedReason?.trim() ?? '') : '';
-}
-
-function rowDescription(row: SwarmCardRow): string | undefined {
-  if (rowStatus(row) === 'error' && errorDetail(row)) return errorDetail(row);
-  if (pausedReason(row)) return pausedReason(row);
-  if (panelTarget(row) !== undefined) return t('tasks.openDetail');
-  return undefined;
-}
-
 function openMember(row: SwarmCardRow): void {
-  const target = panelTarget(row);
+  const target = swarmRowPanelTarget(row);
   if (target !== undefined) {
     panelApi?.openAgent(target);
     return;
   }
-  if (canExpand(row)) toggleRow(row.id);
+  if (canExpandSwarmRow(row)) toggleRow(row.id);
 }
 
 const membersArea = ref<InstanceType<typeof ScrollArea> | null>(null);
@@ -157,36 +117,15 @@ watch(
     const resize = new ResizeObserver(updateMembersScrollState);
     resize.observe(el);
     for (const child of el.children) resize.observe(child);
-    const mutations = new MutationObserver(updateMembersScrollState);
-    mutations.observe(el, { childList: true, subtree: true, characterData: true });
     detachMembersScroll = () => {
       el.removeEventListener('scroll', updateMembersScrollState);
       resize.disconnect();
-      mutations.disconnect();
     };
     updateMembersScrollState();
   },
   { immediate: true, flush: 'post' },
 );
 onBeforeUnmount(() => detachMembersScroll?.());
-
-const rowStatus = swarmRowStatus;
-
-function statusLabel(status: SwarmRowStatus): string {
-  return t(SWARM_ROW_STATUS_KEYS[status]);
-}
-
-const ROW_STATUS_ICONS: Record<Exclude<SwarmRowStatus, 'running'>, string> = {
-  queued: 'clock',
-  suspended: 'pause',
-  error: 'alert-triangle',
-  cancelled: 'close',
-  finished: 'circle-check',
-};
-
-function statusIcon(status: SwarmRowStatus): string | undefined {
-  return status === 'running' ? undefined : ROW_STATUS_ICONS[status];
-}
 </script>
 
 <template>
@@ -194,7 +133,7 @@ function statusIcon(status: SwarmRowStatus): string | undefined {
     <template #leading><Icon name="sparkles" size="sm" /></template>
     <span class="tl-name">{{ label }}</span>
     <span v-if="description" class="tl-dim">{{ description }}</span>
-    <span v-if="total > 0" class="tl-faint">{{ done }} / {{ total }}</span>
+    <span v-if="counts.total > 0" class="tl-faint">{{ counts.done }} / {{ counts.total }}</span>
     <template #body>
       <div class="sw-content">
         <ToolPanel>
@@ -204,62 +143,35 @@ function statusIcon(status: SwarmRowStatus): string | undefined {
               <span class="sw-title">{{ description || label }}</span>
               <span v-if="headerMeta" class="sw-model">{{ headerMeta }}</span>
             </span>
-            <span v-if="total > 0" class="sw-count">{{ done }} / {{ total }}</span>
+            <span v-if="counts.total > 0" class="sw-count">{{ counts.done }} / {{ counts.total }}</span>
           </div>
+          <SwarmStatus class="sw-substatus" :counts="counts" :running="card.running" :progress="tool.swarm?.progress" />
         </ToolPanel>
 
         <div v-if="rows.length > 0" class="sw-wrap">
           <ScrollArea ref="membersArea" class="sw-area" overscroll="auto">
-            <div class="sw-members">
-            <div v-for="(row, i) in rows" :key="row.id" class="sw-member">
-              <component
-                :is="isOperable(row) ? 'button' : 'div'"
-                class="sw-row"
-                :type="isOperable(row) ? 'button' : undefined"
-                :aria-expanded="canExpand(row) ? isRowOpen(row.id) : undefined"
-                :aria-description="rowDescription(row)"
-                :title="statusLabel(rowStatus(row))"
-                @click="openMember(row)"
-              >
-                <Tooltip :text="row.name">
-                  <span class="sw-name">{{ row.name }}</span>
-                </Tooltip>
-                <span class="sw-tail">
-                  <Tooltip v-if="rowStatus(row) === 'error'" :text="errorDetail(row) || statusLabel('error')" :max-lines="20">
-                    <span
-                      class="sw-state sw-err"
-                      :tabindex="isOperable(row) ? undefined : 0"
-                      :role="isOperable(row) ? undefined : 'note'"
-                      :aria-label="isOperable(row) ? undefined : errorDetail(row) || statusLabel('error')"
-                    >
-                      <Icon name="alert-triangle" size="sm" aria-hidden="true" />
-                      <span>{{ statusLabel('error') }}</span>
-                    </span>
-                  </Tooltip>
-                  <Tooltip v-else-if="pausedReason(row)" :text="pausedReason(row)" :max-lines="20">
-                    <span class="sw-state sw-paused">
-                      <Icon name="pause" size="sm" aria-hidden="true" />
-                      <span>{{ statusLabel('suspended') }}</span>
-                    </span>
-                  </Tooltip>
-                  <span v-else class="sw-state">
-                    <Spinner v-if="rowStatus(row) === 'running'" class="sw-spin" size="sm" />
-                    <Icon v-else :name="statusIcon(rowStatus(row))!" size="sm" aria-hidden="true" />
-                    <span>{{ statusLabel(rowStatus(row)) }}</span>
-                  </span>
-                  <span class="sw-idx">{{ String(i + 1).padStart(2, '0') }}</span>
-                  <Icon
-                    class="sw-go"
-                    :class="{ 'sw-go-off': !isOperable(row), 'sw-go-open': canExpand(row) && isRowOpen(row.id) }"
-                    name="chevron-right"
-                    size="sm"
-                    aria-hidden="true"
-                  />
-                </span>
-              </component>
-              <div v-if="canExpand(row)" v-show="isRowOpen(row.id)" class="sw-body">{{ row.detail }}</div>
-            </div>
-            </div>
+            <VirtualList
+              v-slot="{ item: row, index }"
+              class="sw-members"
+              role="list"
+              :aria-label="description || label"
+              :items="rows"
+              :item-key="rowKey"
+              :item-size="ROW_HEIGHT"
+              :full="renderAllRows"
+              measured
+              scroll-root=".ui-scroll-area__viewport"
+            >
+              <SwarmMemberRow
+                role="listitem"
+                :aria-setsize="rows.length"
+                :aria-posinset="index + 1"
+                :row="row"
+                :open="isRowOpen(row.id)"
+                :swarm-running="card.running"
+                @activate="openMember(row)"
+              />
+            </VirtualList>
           </ScrollArea>
           <div
             class="sw-edges"
@@ -329,6 +241,11 @@ function statusIcon(status: SwarmRowStatus): string | undefined {
   line-height: var(--leading-normal);
 }
 
+.sw-substatus {
+  margin-top: var(--space-2);
+  padding-left: calc(40px + var(--space-3));
+}
+
 .sw-wrap {
   position: relative;
   display: flex;
@@ -344,9 +261,6 @@ function statusIcon(status: SwarmRowStatus): string | undefined {
   --ui-scroll-area-track-inset: var(--radius-lg);
 }
 .sw-members {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
   padding: var(--space-1);
 }
 
@@ -390,101 +304,10 @@ function statusIcon(status: SwarmRowStatus): string | undefined {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sw-edges,
-  .sw-go {
+  .sw-edges {
     transition: none;
   }
 }
-.sw-member {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.sw-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  min-width: 0;
-  padding: var(--space-1) var(--space-2);
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  text-align: left;
-  font-family: var(--font-ui);
-  font-size: var(--text-base);
-  line-height: var(--leading-normal);
-  cursor: pointer;
-}
-button.sw-row:hover {
-  background: var(--color-hover);
-}
-div.sw-row {
-  cursor: default;
-}
-.sw-row:focus-visible,
-.sw-err:focus-visible {
-  outline: none;
-  border-radius: var(--radius-xs);
-  box-shadow: var(--p-focus-ring);
-}
-.sw-name {
-  display: block;
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--color-text);
-  white-space: nowrap;
-}
-.sw-tail {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex: none;
-}
-.sw-state {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-  gap: var(--space-1);
-  color: var(--color-text-faint);
-}
-.sw-err {
-  color: var(--color-danger);
-}
-.sw-tail .sw-spin {
-  color: var(--color-text-faint);
-}
-.sw-go-off {
-  visibility: hidden;
-}
-.sw-go-open {
-  transform: rotate(90deg);
-}
-.sw-idx {
-  min-width: 20px;
-  text-align: right;
-  color: var(--color-text);
-  font-variant-numeric: tabular-nums;
-}
-.sw-go {
-  color: var(--color-text-faint);
-  transition: transform var(--duration-base) var(--ease-out);
-}
-
-.sw-body {
-  margin: 0 var(--space-2) var(--space-1);
-  color: var(--color-text-muted);
-  font-family: var(--font-mono);
-  font-size: var(--content-font-size);
-  line-height: 1.571;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
 .sw-fallback {
   color: var(--color-text-muted);
   font-family: var(--font-mono);

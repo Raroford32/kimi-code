@@ -14,6 +14,7 @@ import {
   type ConversationView,
 } from '../../core/conversation';
 import { getClientApi } from '../client/api';
+import { cancelNextFrame, onNextFrame } from '../lib/nextFrame';
 import { agentStatesStore } from '../stores/agentStates';
 import { promptStore } from '../stores/prompt';
 import { sessionListStore } from '../stores/sessionList';
@@ -79,29 +80,19 @@ export function createConversationPool(deps: {
   const loadWaiters = new Map<ConversationEntry, Array<() => void>>();
   const dirty = new Set<ConversationEntry>();
   let touchSeq = 0;
-  let frameHandle: number | null = null;
-  let taskHandle: ReturnType<typeof setTimeout> | null = null;
 
   function keyOf(sessionId: string, agentId: string): string {
     return `${sessionId}\0${agentId}`;
   }
 
-  function clearScheduledFlush(): void {
-    if (frameHandle !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frameHandle);
-    if (taskHandle !== null) clearTimeout(taskHandle);
-    frameHandle = null;
-    taskHandle = null;
-  }
-
   function flush(): void {
-    clearScheduledFlush();
     for (const entry of dirty) entry.version.value += 1;
     dirty.clear();
   }
 
   function commit(entry: ConversationEntry): void {
     dirty.delete(entry);
-    if (dirty.size === 0) clearScheduledFlush();
+    if (dirty.size === 0) cancelNextFrame(flush);
     entry.version.value += 1;
     deps.listener?.onChange?.(entry);
   }
@@ -109,9 +100,7 @@ export function createConversationPool(deps: {
   function markDirty(entry: ConversationEntry): void {
     dirty.add(entry);
     deps.listener?.onChange?.(entry);
-    if (frameHandle !== null || taskHandle !== null) return;
-    if (typeof requestAnimationFrame === 'function') frameHandle = requestAnimationFrame(flush);
-    taskHandle = setTimeout(flush, 50);
+    onNextFrame(flush);
   }
 
   function ensure(sessionId: string, agentId: string): ConversationEntry {

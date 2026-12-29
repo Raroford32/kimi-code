@@ -225,13 +225,16 @@ defineExpose({ viewport, updateMetrics });
 <style scoped>
 .ui-scroll-area {
   position: relative;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
 .ui-scroll-area__viewport {
+  flex: 1 1 auto;
   width: 100%;
-  height: 100%;
+  min-height: 0;
   scrollbar-width: none;
 }
 .ui-scroll-area__viewport::-webkit-scrollbar { display: none; }

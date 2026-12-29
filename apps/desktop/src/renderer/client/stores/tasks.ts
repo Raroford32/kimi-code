@@ -1,18 +1,32 @@
-import { ref } from 'vue';
+import { ref, shallowReactive } from 'vue';
 import { defineStore } from 'pinia';
 import type { SessionTask } from '../../core/api';
 import { shallowEqualRecord } from '../../core/api';
+import { endedWithoutOutcome, isSwarmMemberTask, sessionTaskKey } from '../../core/client';
+import { onNextFrame } from '../lib/nextFrame';
 import { clientPinia } from './pinia';
 
 const NO_TASKS: readonly SessionTask[] = Object.freeze([]);
 
+interface QueuedTasks {
+  readonly sessionId: string;
+  readonly agentId: string;
+  readonly tasks: Map<string, SessionTask>;
+}
+
+function listKeyOf(sessionId: string, agentId: string): string {
+  return `${sessionId}\0${agentId}`;
+}
+
 export const useTasksStore = defineStore('kimi.tasks', () => {
-  const tasksBySession = ref<Record<string, Record<string, readonly SessionTask[]>>>({});
+  const taskLists = shallowReactive(new Map<string, readonly SessionTask[]>());
   const pendingTaskCancellations = ref<Record<string, true>>({});
   const pendingTaskDetachments = ref<Record<string, true>>({});
   const actionGenerationBySession = new Map<string, number>();
   const pendingCancellationSessionById = new Map<string, string>();
   const pendingDetachmentSessionById = new Map<string, string>();
+  const positionsByList = new Map<string, Map<string, number>>();
+  const queuedByList = new Map<string, QueuedTasks>();
 
   function actionGeneration(sessionId: string): number {
     return actionGenerationBySession.get(sessionId) ?? 0;
@@ -26,6 +40,7 @@ export const useTasksStore = defineStore('kimi.tasks', () => {
   }
 
   function endTaskCancellation(taskId: string): void {
+    applyQueuedTasks();
     delete pendingTaskCancellations.value[taskId];
     pendingCancellationSessionById.delete(taskId);
   }
@@ -38,40 +53,76 @@ export const useTasksStore = defineStore('kimi.tasks', () => {
   }
 
   function endTaskDetachment(toolCallId: string): void {
+    applyQueuedTasks();
     delete pendingTaskDetachments.value[toolCallId];
     pendingDetachmentSessionById.delete(toolCallId);
   }
 
   function tasksOf(sessionId: string, agentId: string): readonly SessionTask[] {
-    return tasksBySession.value[sessionId]?.[agentId] ?? NO_TASKS;
+    return taskLists.get(listKeyOf(sessionId, agentId)) ?? NO_TASKS;
   }
 
-  function setTasks(sessionId: string, agentId: string, tasks: readonly SessionTask[]): void {
-    const agents = tasksBySession.value[sessionId];
-    if (agents === undefined) tasksBySession.value[sessionId] = { [agentId]: tasks };
-    else agents[agentId] = tasks;
+  function replaceRunningTasks(
+    sessionId: string,
+    agentId: string,
+    running: readonly SessionTask[],
+    endedMembers: readonly SessionTask[] = [],
+  ): void {
+    applyQueuedTasks();
+    const listed = new Map([...endedMembers, ...running].map((task) => [sessionTaskKey(task), task]));
+    const known = tasksOf(sessionId, agentId).flatMap((task) => {
+      const key = sessionTaskKey(task);
+      const next = listed.get(key);
+      if (next !== undefined) {
+        listed.delete(key);
+        return [next.state === 'running' ? next : { ...next, resultSummary: next.resultSummary ?? task.resultSummary }];
+      }
+      if (task.state !== 'running') return [task];
+      return isSwarmMemberTask(task) ? [endedWithoutOutcome(task)] : [];
+    });
+    const tasks = [...known, ...listed.values()];
+    const listKey = listKeyOf(sessionId, agentId);
+    positionsByList.set(listKey, new Map(tasks.map((task, index) => [sessionTaskKey(task), index])));
+    taskLists.set(listKey, tasks);
   }
 
-  function replaceRunningTasks(sessionId: string, agentId: string, running: readonly SessionTask[]): void {
-    const listed = new Set(running.map((task) => task.taskId));
-    const ended = tasksOf(sessionId, agentId).filter(
-      (task) => task.state !== 'running' && !listed.has(task.taskId),
-    );
-    setTasks(sessionId, agentId, [...ended, ...running]);
+  function upsertTasks(sessionId: string, agentId: string, changed: readonly SessionTask[]): void {
+    const listKey = listKeyOf(sessionId, agentId);
+    const positions = positionsByList.get(listKey) ?? new Map<string, number>();
+    const tasks = [...tasksOf(sessionId, agentId)];
+    let updated = false;
+    for (const task of changed) {
+      const key = sessionTaskKey(task);
+      const position = positions.get(key) ?? tasks.length;
+      const existing = tasks[position];
+      if (existing !== undefined && shallowEqualRecord<unknown>({ ...existing }, { ...task })) continue;
+      positions.set(key, position);
+      tasks[position] = task;
+      updated = true;
+    }
+    if (!updated) return;
+    positionsByList.set(listKey, positions);
+    taskLists.set(listKey, tasks);
   }
 
-  function upsertTask(sessionId: string, agentId: string, task: SessionTask): void {
-    const tasks = tasksOf(sessionId, agentId);
-    const index = tasks.findIndex((existing) => existing.taskId === task.taskId);
-    if (index !== -1 && shallowEqualRecord<unknown>({ ...tasks[index]! }, { ...task })) return;
-    setTasks(
-      sessionId,
-      agentId,
-      index === -1 ? [...tasks, task] : tasks.map((existing, i) => (i === index ? task : existing)),
-    );
+  function queueTask(sessionId: string, agentId: string, task: SessionTask): void {
+    const listKey = listKeyOf(sessionId, agentId);
+    let queued = queuedByList.get(listKey);
+    if (queued === undefined) queuedByList.set(listKey, (queued = { sessionId, agentId, tasks: new Map() }));
+    queued.tasks.set(sessionTaskKey(task), task);
+    onNextFrame(applyQueuedTasks);
+  }
+
+  function applyQueuedTasks(): void {
+    const queued = [...queuedByList.values()];
+    queuedByList.clear();
+    for (const { sessionId, agentId, tasks } of queued) upsertTasks(sessionId, agentId, [...tasks.values()]);
   }
 
   function $resetSession(sessionId: string): void {
+    for (const [listKey, queued] of queuedByList) {
+      if (queued.sessionId === sessionId) queuedByList.delete(listKey);
+    }
     actionGenerationBySession.set(sessionId, actionGeneration(sessionId) + 1);
     for (const [taskId, owner] of pendingCancellationSessionById) {
       if (owner === sessionId) endTaskCancellation(taskId);
@@ -79,11 +130,17 @@ export const useTasksStore = defineStore('kimi.tasks', () => {
     for (const [toolCallId, owner] of pendingDetachmentSessionById) {
       if (owner === sessionId) endTaskDetachment(toolCallId);
     }
-    delete tasksBySession.value[sessionId];
+    for (const listKey of taskLists.keys()) {
+      if (!listKey.startsWith(listKeyOf(sessionId, ''))) continue;
+      taskLists.delete(listKey);
+      positionsByList.delete(listKey);
+    }
   }
 
   function resetTasks(): void {
-    tasksBySession.value = {};
+    queuedByList.clear();
+    positionsByList.clear();
+    taskLists.clear();
     pendingTaskCancellations.value = {};
     pendingTaskDetachments.value = {};
     pendingCancellationSessionById.clear();
@@ -92,12 +149,14 @@ export const useTasksStore = defineStore('kimi.tasks', () => {
   }
 
   return {
-    tasksBySession,
+    taskLists,
     pendingTaskCancellations,
     pendingTaskDetachments,
     tasksOf,
     replaceRunningTasks,
-    upsertTask,
+    upsertTasks,
+    queueTask,
+    applyQueuedTasks,
     actionGeneration,
     beginTaskCancellation,
     endTaskCancellation,

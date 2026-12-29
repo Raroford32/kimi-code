@@ -18,3 +18,7 @@ export function shallowEqualArray<T>(a: readonly T[], b: readonly T[]): boolean 
   }
   return true;
 }
+
+export function keepUnchanged<T extends readonly unknown[]>(previous: T | undefined, next: T): T {
+  return previous !== undefined && shallowEqualArray(previous, next) ? previous : next;
+}

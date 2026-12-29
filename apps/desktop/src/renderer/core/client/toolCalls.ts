@@ -305,16 +305,7 @@ export function toAgentMember(task: AppTask, recoveredCommand?: string): AgentMe
     prompt: task.command ?? recoveredCommand,
     model: task.model,
     thinkingEffort: task.thinkingEffort,
-    phase:
-      task.status === 'completed'
-        ? 'completed'
-        : task.status === 'failed'
-          ? 'failed'
-          : task.status === 'cancelled'
-            ?
-              'cancelled'
-            :
-              (task.subagentPhase ?? 'working'),
+    phase: task.status === 'running' ? task.subagentPhase ?? 'working' : task.status,
     status: task.status,
     outputLines: task.outputLines,
     text: task.text,

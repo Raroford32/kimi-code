@@ -13,7 +13,7 @@ let app: App | null = null;
 let host: HTMLDivElement | null = null;
 
 function task(id: string, state: TaskItem['state'], kind = 'bash'): TaskItem {
-  return { id, kind, state, name: `Task ${id}`, timing: '', durationMs: 1000 };
+  return { id, kind, state, name: `Task ${id}`, durationMs: 1000 };
 }
 
 async function mount(component: Component, kind: string): Promise<void> {

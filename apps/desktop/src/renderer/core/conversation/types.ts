@@ -171,6 +171,7 @@ export interface ToolCallItem extends ConversationItemBase {
   readonly fields?: Readonly<Record<string, unknown>>;
   readonly display?: unknown;
   readonly output?: string;
+  readonly output_omitted_bytes?: number;
   readonly media?: readonly ConversationMedia[];
   readonly error?: string;
   readonly note?: string;
