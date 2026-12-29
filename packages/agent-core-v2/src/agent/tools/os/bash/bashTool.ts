@@ -31,7 +31,7 @@ import { ISessionWorkspaceContext } from '#/session/workspaceContext/workspaceCo
 import { acquireOrWhenReady, pinnedGeneration, IAgentEnvironmentService } from '#/agent/environmentBinding/agentEnvironment';
 import { EnvironmentWorkspaceView } from '#/environment/environmentWorkspaceView';
 import { IBashParserService } from '#/app/bashParser/bashParser';
-import { type AdmittedCommand, ICommandMemoryService, type OutOfMemoryKill } from '#/app/commandMemory/commandMemory';
+import { type AdmittedCommand, ICommandAdmissionService, type OutOfMemoryKill } from '#/app/commandAdmission/commandAdmission';
 import { LOCAL_ENVIRONMENT_ID } from '#/environment/environment';
 import { analyzeBashReadOnly } from '#/agent/permissionPolicy/policies/bash-read-only';
 import { DEFAULT_TOOL_RESULT_MAX_CHARS } from '#/tool/toolContract';
@@ -63,7 +63,7 @@ const MAX_OUTPUT_FILE_BYTES = 5 * 1024 * 1024 * 1024;
 const OUTPUT_FILE_SIZE_CHECK_MS = 5_000;
 
 // 0 while the command waits, then how long it waited.
-const MEMORY_WAIT_FIELD = 'bash.memory_wait_ms';
+const START_WAIT_FIELD = 'bash.start_wait_ms';
 
 const READ_ONLY_PARSE_OPTIONS = { timeoutMs: 500, maxNodes: 10_000 } as const;
 
@@ -112,7 +112,7 @@ export class BashTool implements IBashTool {
     @IAgentTaskOutputService private readonly taskOutputs: IAgentTaskOutputService,
     @IConfigService private readonly config: IConfigService,
     @IBashParserService private readonly bashParser?: IBashParserService,
-    @ICommandMemoryService private readonly commandMemory?: ICommandMemoryService,
+    @ICommandAdmissionService private readonly commandAdmission?: ICommandAdmissionService,
   ) {}
 
   private detachTimeoutMs(): number {
@@ -247,12 +247,12 @@ export class BashTool implements IBashTool {
       return { ...timed, durationMs: timed.durationMs! - waitedMs };
     };
     let admitted: AdmittedCommand | undefined;
-    // The memory of a command in another environment is not the memory of this machine.
-    if (this.commandMemory !== undefined && lease.environment.identity.environmentId === LOCAL_ENVIRONMENT_ID) {
+    // A command in another environment takes nothing from this machine.
+    if (this.commandAdmission !== undefined && lease.environment.identity.environmentId === LOCAL_ENVIRONMENT_ID) {
       const askedAt = performance.now();
       let waits = false;
       try {
-        admitted = await this.commandMemory.admit({
+        admitted = await this.commandAdmission.admit({
           command,
           readOnly: prepared.concurrencySafe === true,
           background: startsInBackground,
@@ -260,7 +260,7 @@ export class BashTool implements IBashTool {
           signal,
           onWait: () => {
             waits = true;
-            ctx.set({ status: 'Waiting for memory. The command starts when others have ended.', statusReplace: true, [MEMORY_WAIT_FIELD]: 0 });
+            ctx.set({ status: 'Waiting for other commands. This one starts once there is enough memory and CPU time.', statusReplace: true, [START_WAIT_FIELD]: 0 });
           },
         });
         signal.throwIfAborted();
@@ -271,7 +271,7 @@ export class BashTool implements IBashTool {
       }
       if (waits) {
         waitedMs = performance.now() - askedAt;
-        ctx.set({ status: `Waited ${String(Math.max(1, Math.round(waitedMs / MS_PER_SECOND)))} s for memory.`, statusReplace: true, [MEMORY_WAIT_FIELD]: Math.ceil(waitedMs) });
+        ctx.set({ status: `Waited ${String(Math.max(1, Math.round(waitedMs / MS_PER_SECOND)))} s for other commands.`, statusReplace: true, [START_WAIT_FIELD]: Math.ceil(waitedMs) });
       }
     }
     const candidateOutputFile = this.taskOutputs.openExternalFile === undefined

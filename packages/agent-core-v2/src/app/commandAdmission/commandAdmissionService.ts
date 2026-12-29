@@ -1,12 +1,15 @@
+import { availableParallelism } from 'node:os';
+
 import { Disposable, toDisposable } from '#/_base/di/lifecycle';
 import { ILogService } from '#/_base/log/log';
+import { readCpuWaitMs } from '#/_base/utils/cpuWait';
 import { readMemory, readOutOfMemoryKills, type MemoryRoom } from '#/_base/utils/processMemory';
 import { IBashParserService } from '#/app/bashParser/bashParser';
 import { IConfigService } from '#/app/config/config';
 import { resolveAgentTaskConfig } from '#/features/task/agent/configSection';
 
 import { commandKinds } from './commandKinds';
-import type { AdmittedCommand, CommandRequest, ICommandMemoryService, OutOfMemoryKill } from './commandMemory';
+import type { AdmittedCommand, CommandRequest, ICommandAdmissionService, OutOfMemoryKill } from './commandAdmission';
 import { CommandUses } from './commandUses';
 import { measureSessions, type SessionUse } from './sessionUse';
 
@@ -26,6 +29,11 @@ const OUTGROWN = 1.25;
 const CALM_HALF_LIFE_MS = 40_000;
 const NOTABLE_GROWTH = 4 * MB;
 
+// Commands give way to this process, but hundreds of them together still take most of the CPU. More of them would then not get done any sooner.
+const LARGEST_SHARE_OF_TIME_WAITING_FOR_CPU = 0.1;
+const COMMANDS_PER_CORE_IN_ANY_CASE = 2;
+const LARGEST_GROWTH_BETWEEN_LOOKS = 0.25;
+
 const RECOVERED_BY_EACH_END = 0.5;
 const BUSY_CORES = 0.5;
 const LONGEST_WAIT_MS = 5 * 60_000;
@@ -42,12 +50,16 @@ export interface CommandHost {
   readMemory(): readonly MemoryRoom[];
   readOutOfMemoryKills(): number;
   measureSessions(leaders: ReadonlySet<number>): ReadonlyMap<number, SessionUse>;
+  readonly cores: number;
+  readCpuWaitMs(): number | undefined;
 }
 
 const thisMachine: CommandHost = {
   readMemory: () => (process.platform === 'linux' ? readMemory() : []),
   readOutOfMemoryKills,
   measureSessions,
+  cores: availableParallelism(),
+  readCpuWaitMs,
 };
 
 interface Command {
@@ -72,7 +84,7 @@ interface RunningCommand extends Command {
   calmMs: number;
 }
 
-export class CommandMemoryService extends Disposable implements ICommandMemoryService {
+export class CommandAdmissionService extends Disposable implements ICommandAdmissionService {
   declare readonly _serviceBrand: undefined;
 
   private readonly uses = new CommandUses();
@@ -81,6 +93,7 @@ export class CommandMemoryService extends Disposable implements ICommandMemorySe
   private mostAtOnce = Number.POSITIVE_INFINITY;
   private lookedAt = 0;
   private lookTookMs = 0;
+  private cpu = { lookedAt: Number.NEGATIVE_INFINITY, waitedMs: undefined as number | undefined, crowded: false, startedSince: 0 };
   private busy = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -116,7 +129,7 @@ export class CommandMemoryService extends Disposable implements ICommandMemorySe
         },
       };
       signal.addEventListener('abort', stop, { once: true });
-      if (this.waiting.size === 0) this.log.info('commands wait for memory', { running: this.running.size, availableMb: this.host.readMemory().map(({ availableBytes }) => Math.round(availableBytes / MB)) });
+      if (this.waiting.size === 0) this.log.info('commands wait for running ones', { running: this.running.size, cpuCrowded: this.cpu.crowded, availableMb: this.host.readMemory().map(({ availableBytes }) => Math.round(availableBytes / MB)) });
       this.waiting.add(waiting);
       request.onWait();
       this.startWaiting();
@@ -138,6 +151,7 @@ export class CommandMemoryService extends Disposable implements ICommandMemorySe
       calmMs: 0,
     };
     if (command.kinds.length > 0) {
+      this.cpu.startedSince += 1;
       this.running.add(running);
       this.busy = true;
       this.watch();
@@ -181,11 +195,25 @@ export class CommandMemoryService extends Disposable implements ICommandMemorySe
     if (this.running.size === 0 || rooms.length === 0 || this.configuredReserveMb === 0) return true;
     const foregroundRuns = [...this.running].some((running) => !running.background);
     if (!foregroundRuns && (!background || !this.busy)) return true;
-    if (this.running.size >= Math.floor(this.mostAtOnce)) return false;
+    if (this.running.size >= Math.floor(this.mostAtOnce) || !this.cpuHasRoom()) return false;
     this.look();
     let neededBytes = this.expectedBytes(kinds);
     for (const running of this.running) neededBytes += this.growthOf(running);
     return rooms.every((room) => room.availableBytes - neededBytes >= this.reserveOf(room));
+  }
+
+  /** What a command does to the CPU shows only after it started, so between two looks only some more may start. */
+  private cpuHasRoom(): boolean {
+    const now = performance.now();
+    const elapsedMs = now - this.cpu.lookedAt;
+    if (elapsedMs >= LOOK_INTERVAL_MS) {
+      const waitedMs = this.host.readCpuWaitMs();
+      const crowded = waitedMs !== undefined && this.cpu.waitedMs !== undefined && waitedMs - this.cpu.waitedMs > elapsedMs * LARGEST_SHARE_OF_TIME_WAITING_FOR_CPU;
+      this.cpu = { lookedAt: now, waitedMs, crowded, startedSince: 0 };
+    }
+    const { cores } = this.host;
+    if (this.cpu.waitedMs === undefined || this.running.size < cores * COMMANDS_PER_CORE_IN_ANY_CASE) return true;
+    return !this.cpu.crowded && this.cpu.startedSince < Math.max(cores, this.running.size * LARGEST_GROWTH_BETWEEN_LOOKS);
   }
 
   private expectedBytes(kinds: readonly string[]): number {

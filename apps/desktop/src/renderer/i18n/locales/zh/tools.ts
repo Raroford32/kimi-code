@@ -686,7 +686,7 @@ export default {
   },
   output: {
     waiting: '等待输出…',
-    waitingForMemory: '等待内存',
+    waitingToStart: '等待其他命令',
     empty: '（无输出）',
     omitted: '较早的 {size} 输出未显示',
     unavailable: '无法读取输出',

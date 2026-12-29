@@ -687,7 +687,7 @@ export default {
   },
   output: {
     waiting: 'Waiting for output…',
-    waitingForMemory: 'Waiting for memory',
+    waitingToStart: 'Waiting for other commands',
     empty: 'No output',
     omitted: '{size} of earlier output is not shown',
     unavailable: "Couldn't load output",

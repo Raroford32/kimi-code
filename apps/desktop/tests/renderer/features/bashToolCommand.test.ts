@@ -55,8 +55,8 @@ it('shows the Bash command supplied as CommandLine', () => {
   expect(panel.textContent).not.toContain('CommandLine');
 });
 
-it.each([['en', 'Waiting for memory'], ['zh', '等待内存']] as const)('says that a command waits for memory before anybody opens it (%s)', (locale, text) => {
-  expect(mount(tool('pnpm test', { status: 'running', output: undefined, waitsForMemory: true }), locale).textContent).toContain(text);
+it.each([['en', 'Waiting for other commands'], ['zh', '等待其他命令']] as const)('says that a command waits to start before anybody opens it (%s)', (locale, text) => {
+  expect(mount(tool('pnpm test', { status: 'running', output: undefined, waitsToStart: true }), locale).textContent).toContain(text);
 });
 
 async function copyFrom(panel: Element): Promise<string[]> {

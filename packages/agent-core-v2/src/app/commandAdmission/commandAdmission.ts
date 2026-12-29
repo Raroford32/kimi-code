@@ -27,13 +27,13 @@ export interface AdmittedCommand {
   ended(exitCode: number | null): OutOfMemoryKill | undefined;
 }
 
-/** Decides when a command of an agent starts, so that the commands on this machine do not run out of memory together. */
-export interface ICommandMemoryService {
+/** Decides when a command of an agent starts, so that the commands on this machine do not run out of memory together or leave this process without CPU time. */
+export interface ICommandAdmissionService {
   readonly _serviceBrand: undefined;
 
-  /** Resolves as soon as there is memory for the command, and rejects as soon as its signal aborts. */
+  /** Resolves as soon as there is room for the command, and rejects as soon as its signal aborts. */
   admit(request: CommandRequest): Promise<AdmittedCommand>;
 }
 
-export const ICommandMemoryService: ServiceIdentifier<ICommandMemoryService> =
-  createDecorator<ICommandMemoryService>('commandMemoryService');
+export const ICommandAdmissionService: ServiceIdentifier<ICommandAdmissionService> =
+  createDecorator<ICommandAdmissionService>('commandAdmissionService');

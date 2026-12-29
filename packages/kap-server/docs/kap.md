@@ -152,15 +152,15 @@ Every subagent of a swarm is a task of the agent that made the call. Its `task` 
 
 The `output` of the ended call holds a `<summary>` with the counts and a `<subagent agent_id="..." item="..." outcome="...">` row for every subagent; one that never started has no `agent_id`. When the reports are too long for the model, long ones are cut: their rows have `truncated="true"`, and `lines="first-last"` names the lines of the whole report in the file at `output_path`. In sessions saved by older versions the `output` can be cut in the middle and lack rows.
 
+### Commands that wait to start
+
+While a `Bash` call waits for enough free memory and CPU time before its command starts, its `tool_call` item carries `fields["bash.start_wait_ms"]: 0`. Once the command has started, the value says how long it waited. The field arrives in `item.updated`, and an ended item no longer has it.
+
 ### Agent state
 
 `agent` frames and the `agent` object returned by `POST /api/v1/sessions/{session_id}/profile` carry the same agent state. While the main agent's saved model is no longer configured, `model` is omitted and `missing_model` holds the removed alias. While `compacting` is `true`, `compacting_started_at` carries the ISO-8601 timestamp when the current compaction started (both on change frames and on the initial `subscribe` snapshot); it is omitted when no compaction is running and on older servers. When a manual compaction is scheduled behind the active turn, `pending_compaction` carries `{ prompt_id, instruction? }`; it clears when the compaction starts, is skipped, or is aborted. For a non-main agent, status `"ended"` means the agent was closed and unregistered from the session, whereas an agent that is still registered in the session but only unloaded from memory (such as by idle session reclaim) reports `"idle"` and existing subscriptions to it stay active.
 
 `queue` frames mirror the subscribed agent's waiting prompt queue (`inputs: [{ prompt_id, user_message_id?, content?, skills?, client_metadata?, created_at, steer? }]`) on subscribe and on every change, replacing the client list. `steer` is present only on a prompt that was to be steered into the running turn and has a `UserPromptSubmit` hook to pass: `"checking"` while the hook runs, `"refused"` once the prompt was not let in and waits like any other queued prompt. Live updates also carry `canceled_prompt_ids` for prompts withdrawn since the previous frame, so other connected clients can drop optimistic entries; prompts that leave the queue to start a turn do not appear in `canceled_prompt_ids`. Manual compactions are not queue items: `:compact` holds scheduling at the end of the active turn, runs compaction while queued prompts wait, and then resumes the queue automatically.
-
-### Commands that wait for memory
-
-While a `Bash` call waits for free memory before its command starts, its `tool_call` item carries `fields["bash.memory_wait_ms"]: 0`. Once the command has started, the value says how long it waited. The field arrives in `item.updated`, and an ended item no longer has it.
 
 `profile_revision` orders the agent's settings (`model`, `missing_model`, `thinking`, `permission_mode`, `plan_mode`, `swarm_mode`, `tower_mode`) across the HTTP response and the WebSocket frames, which can arrive in either order. Within one server process it increases whenever those settings change and stays the same otherwise. Apply settings from a state only when its `profile_revision` is not lower than the one already applied; take `status`, `compacting`, and the `*_available` flags from the latest state. Revisions are not persisted, so a restarted server whose clock was set back can issue lower values: when the WebSocket connection closes, forget the revisions already applied, and take the state that follows the next `subscribe` as the new baseline. Older servers omit `profile_revision`; apply their states in arrival order.
 

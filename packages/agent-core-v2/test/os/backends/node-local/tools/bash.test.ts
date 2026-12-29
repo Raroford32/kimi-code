@@ -14,7 +14,7 @@ import {
 } from '#/features/task/agent/task';
 import { userCancellationReason } from '#/_base/utils/abort';
 import { Event } from '#/_base/event';
-import type { AdmittedCommand, CommandRequest, ICommandMemoryService } from '#/app/commandMemory/commandMemory';
+import type { AdmittedCommand, CommandRequest, ICommandAdmissionService } from '#/app/commandAdmission/commandAdmission';
 import type { IConfigService } from '#/app/config/config';
 import type { IHostEnvironment } from '#/os/interface/hostEnvironment';
 import { EnvironmentRegistry } from '#/environment/environmentRegistry';
@@ -404,7 +404,7 @@ function bashTool(
   background: IAgentTaskService = createTaskChannel().service,
   config: IConfigService = stubConfig(),
   registry?: EnvironmentRegistry,
-  commandMemory?: ICommandMemoryService,
+  commandAdmission?: ICommandAdmissionService,
   environmentId = 'local',
 ): BashTool {
   const channel = channelsByService.get(background)!;
@@ -431,7 +431,7 @@ function bashTool(
     acquire: (required) => registry.acquire(binding, required),
     acquireWhenReady: (required) => registry.acquireWhenReady(binding, required),
   };
-  const tool = new BashTool(environment, ctx, stubWorkspaceContext(ctx.cwd), channel.toolExecutor, channel.outputs, config, commandMemory === undefined ? undefined : new BashParserService(), commandMemory);
+  const tool = new BashTool(environment, ctx, stubWorkspaceContext(ctx.cwd), channel.toolExecutor, channel.outputs, config, commandAdmission === undefined ? undefined : new BashParserService(), commandAdmission);
   channel.raw.addExecute(tool);
   channelsByTool.set(tool, channel);
   return tool;
@@ -2009,12 +2009,12 @@ describe('BashTool prompt / environment consistency', () => {
   });
 });
 
-describe('BashTool and the memory of the machine', () => {
-  function commandMemory(kill?: ReturnType<AdmittedCommand['ended']>) {
+describe('BashTool and the room left on the machine', () => {
+  function commandAdmission(kill?: ReturnType<AdmittedCommand['ended']>) {
     const requests: CommandRequest[] = [];
     const starts: (() => void)[] = [];
     const admitted = { started: vi.fn(), movedToBackground: vi.fn(), ended: vi.fn((_exitCode: number | null) => kill) };
-    const service: ICommandMemoryService = {
+    const service: ICommandAdmissionService = {
       _serviceBrand: undefined,
       admit: (request) => {
         requests.push(request);
@@ -2027,10 +2027,10 @@ describe('BashTool and the memory of the machine', () => {
     return { service, requests, admitted, start: () => starts.shift()!() };
   }
 
-  function open(memory: ReturnType<typeof commandMemory>, proc: IHostProcess = processWithOutput({ stdout: 'done' }), environmentId = 'local') {
+  function open(admission: ReturnType<typeof commandAdmission>, proc: IHostProcess = processWithOutput({ stdout: 'done' }), environmentId = 'local') {
     const { service } = createTaskChannel();
     const { runner, exec } = createTestRunner(proc);
-    const tool = bashTool(runner, createTestEnv(), createTestCtx(), service, stubConfig(), undefined, memory.service, environmentId);
+    const tool = bashTool(runner, createTestEnv(), createTestCtx(), service, stubConfig(), undefined, admission.service, environmentId);
     const channel = channelsByTool.get(tool)!;
     const call = (args: BashInput, origin: 'loop' | 'shellCommand' = 'loop') =>
       channel.raw.execute({ type: 'function', id: 'call_bash', name: 'Bash', arguments: JSON.stringify(args) }, { origin, turnId: 0 });
@@ -2040,35 +2040,35 @@ describe('BashTool and the memory of the machine', () => {
   it('says why a command waits, and counts neither its timeout nor its run time from before the start', async () => {
     vi.useFakeTimers();
     try {
-      const memory = commandMemory();
-      const { call, exec } = open(memory);
+      const admission = commandAdmission();
+      const { call, exec } = open(admission);
       const handler = call({ command: 'pnpm test', timeout: 1 });
       await vi.advanceTimersByTimeAsync(0);
-      memory.requests[0]!.onWait();
-      expect(handler.fields()).toMatchObject({ status: 'Waiting for memory. The command starts when others have ended.', statusReplace: true, 'bash.memory_wait_ms': 0 });
+      admission.requests[0]!.onWait();
+      expect(handler.fields()).toMatchObject({ status: 'Waiting for other commands. This one starts once there is enough memory and CPU time.', statusReplace: true, 'bash.start_wait_ms': 0 });
       expect(handler.fields()['task']).toBeUndefined();
       await vi.advanceTimersByTimeAsync(90_000);
       expect(exec).not.toHaveBeenCalled();
-      memory.start();
+      admission.start();
       const response = await handler;
       expect(isToolDetachAck(response)).toBe(false);
       expect(response).toMatchObject({ outcome: { type: 'success' }, durationMs: 0 });
-      expect(handler.fields()).toMatchObject({ status: 'Waited 90 s for memory.', 'bash.memory_wait_ms': 90_000 });
-      expect(memory.admitted.started).toHaveBeenCalledWith(123);
-      expect(memory.admitted.ended.mock.calls[0]).toEqual([0]);
+      expect(handler.fields()).toMatchObject({ status: 'Waited 90 s for other commands.', 'bash.start_wait_ms': 90_000 });
+      expect(admission.admitted.started).toHaveBeenCalledWith(123);
+      expect(admission.admitted.ended.mock.calls[0]).toEqual([0]);
     } finally {
       vi.useRealTimers();
     }
   });
 
   it('can be stopped at once while the command waits, and then never starts it', async () => {
-    const memory = commandMemory();
-    const { call, exec } = open(memory);
+    const admission = commandAdmission();
+    const { call, exec } = open(admission);
     const handler = call({ command: 'pnpm test' });
-    await vi.waitFor(() => expect(memory.requests).toHaveLength(1));
+    await vi.waitFor(() => expect(admission.requests).toHaveLength(1));
     const result = await handler.stop(userCancellationReason());
     expect(result).toMatchObject({ outcome: { type: 'aborted' }, content: [{ type: 'text', text: 'Aborted before command started' }] });
-    expect(memory.requests[0]!.signal.aborted).toBe(true);
+    expect(admission.requests[0]!.signal.aborted).toBe(true);
     expect(exec).not.toHaveBeenCalled();
   });
 
@@ -2076,41 +2076,41 @@ describe('BashTool and the memory of the machine', () => {
     { alone: false, usedBytes: 300 * 1024 ** 2, text: 'The system killed this command when it was using about 300 MB, because memory ran out. Other commands were running at the same time, so running it again can work.' },
     { alone: true, usedBytes: undefined, text: 'The system killed this command, because memory ran out. No other command was running, so run it with less memory, for example with fewer parallel jobs or on a smaller part.' },
   ])('tells the agent when the system killed the command for lack of memory (alone: $alone)', async ({ alone, usedBytes, text }) => {
-    const memory = commandMemory({ alone, usedBytes });
-    const { call } = open(memory, processWithOutput({ stdout: 'compiling', exitCode: 137 }));
+    const admission = commandAdmission({ alone, usedBytes });
+    const { call } = open(admission, processWithOutput({ stdout: 'compiling', exitCode: 137 }));
     const handler = call({ command: 'pnpm build' });
-    await vi.waitFor(() => memory.start());
+    await vi.waitFor(() => admission.start());
     const response = await handler;
     expect(response).toMatchObject({ outcome: { type: 'failed' } });
     expect(JSON.stringify(response)).toContain(text);
-    expect(memory.admitted.ended.mock.calls[0]).toEqual([137]);
+    expect(admission.admitted.ended.mock.calls[0]).toEqual([137]);
   });
 
   it('says what kind of command asks, and leaves commands on other machines alone', async () => {
-    const memory = commandMemory();
-    const { call } = open(memory);
+    const admission = commandAdmission();
+    const { call } = open(admission);
     void call({ command: 'git log | head -5' });
     void call({ command: 'pnpm dev', run_in_background: true, description: 'dev server' });
     void call({ command: 'pnpm build' }, 'shellCommand');
-    await vi.waitFor(() => expect(memory.requests).toHaveLength(3));
-    expect(memory.requests.map(({ readOnly, background, fromUser }) => ({ readOnly, background, fromUser }))).toEqual([
+    await vi.waitFor(() => expect(admission.requests).toHaveLength(3));
+    expect(admission.requests.map(({ readOnly, background, fromUser }) => ({ readOnly, background, fromUser }))).toEqual([
       { readOnly: true, background: false, fromUser: false },
       { readOnly: false, background: true, fromUser: false },
       { readOnly: false, background: false, fromUser: true },
     ]);
 
-    const elsewhere = commandMemory();
+    const elsewhere = commandAdmission();
     await expect(open(elsewhere, undefined, 'ssh:build-host').call({ command: 'pnpm build' })).resolves.toMatchObject({ outcome: { type: 'success' } });
     expect(elsewhere.requests).toEqual([]);
   });
 
   it('frees the place of a command that could not start', async () => {
-    const memory = commandMemory();
-    const { call, exec } = open(memory);
+    const admission = commandAdmission();
+    const { call, exec } = open(admission);
     exec.mockRejectedValue(new Error('no such shell'));
     const handler = call({ command: 'pnpm build' });
-    await vi.waitFor(() => memory.start());
+    await vi.waitFor(() => admission.start());
     await expect(handler).resolves.toMatchObject({ outcome: { type: 'failed' } });
-    expect(memory.admitted.ended).toHaveBeenCalledWith(null);
+    expect(admission.admitted.ended).toHaveBeenCalledWith(null);
   });
 });

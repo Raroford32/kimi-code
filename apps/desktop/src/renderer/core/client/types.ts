@@ -100,7 +100,7 @@ export interface ToolCall {
   name: string;
   arg: string;
   status: ToolStatus;
-  waitsForMemory?: boolean;
+  waitsToStart?: boolean;
   agentId?: string;
   startedAt?: string;
   timing?: string;

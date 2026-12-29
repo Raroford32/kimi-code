@@ -20,8 +20,8 @@ import { IBashParserService } from '#/app/bashParser/bashParser';
 import { BashParserService } from '#/app/bashParser/bashParserService';
 import { ICapabilityService } from '#/app/capability/capability';
 import { CapabilityService } from '#/app/capability/capabilityService';
-import { ICommandMemoryService } from '#/app/commandMemory/commandMemory';
-import { CommandMemoryService } from '#/app/commandMemory/commandMemoryService';
+import { ICommandAdmissionService } from '#/app/commandAdmission/commandAdmission';
+import { CommandAdmissionService } from '#/app/commandAdmission/commandAdmissionService';
 import { IEnvironmentService } from '#/app/environment/environment';
 import { EnvironmentService } from '#/app/environment/environmentService';
 import { IEnvironmentDeclarationService } from '#/app/environmentDeclaration/environmentDeclaration';
@@ -51,7 +51,7 @@ export function environmentModule(): CompositionModule {
       add(IHostProcessService, HostProcessService, ScopeActivation.OnScopeCreated, 'hostProcess');
       add(ICapabilityService, CapabilityService, ScopeActivation.OnScopeCreated, 'capability');
       add(IBashParserService, BashParserService, ScopeActivation.OnScopeCreated, 'bashParser');
-      add(ICommandMemoryService, CommandMemoryService, ScopeActivation.OnScopeCreated, 'commandMemory');
+      add(ICommandAdmissionService, CommandAdmissionService, ScopeActivation.OnScopeCreated, 'commandAdmission');
       add(IHostFolderBrowser, HostFolderBrowser, ScopeActivation.OnScopeCreated, 'hostFolderBrowser');
       add(IRegionService, RegionService, ScopeActivation.OnScopeCreated, 'region');
     },

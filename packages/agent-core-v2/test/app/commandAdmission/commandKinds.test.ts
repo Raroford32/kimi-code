@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 
 import { BashParserService } from '#/app/bashParser/bashParserService';
-import { commandKinds } from '#/app/commandMemory/commandKinds';
+import { commandKinds } from '#/app/commandAdmission/commandKinds';
 
 const parser = new BashParserService();
 

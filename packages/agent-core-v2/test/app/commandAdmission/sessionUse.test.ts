@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { until } from '@moonshot-ai/testkit/fixtures';
 import { expect, it } from 'vitest';
 
-import { measureSessions } from '#/app/commandMemory/sessionUse';
+import { measureSessions } from '#/app/commandAdmission/sessionUse';
 
 const MB = 1024 ** 2;
 

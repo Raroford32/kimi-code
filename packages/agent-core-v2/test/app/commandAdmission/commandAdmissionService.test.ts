@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { userCancellationReason } from '#/_base/utils/abort';
 import { BashParserService } from '#/app/bashParser/bashParserService';
-import type { AdmittedCommand, CommandRequest, OutOfMemoryKill } from '#/app/commandMemory/commandMemory';
-import { CommandMemoryService } from '#/app/commandMemory/commandMemoryService';
-import type { SessionUse } from '#/app/commandMemory/sessionUse';
+import type { AdmittedCommand, CommandRequest, OutOfMemoryKill } from '#/app/commandAdmission/commandAdmission';
+import { CommandAdmissionService } from '#/app/commandAdmission/commandAdmissionService';
+import type { SessionUse } from '#/app/commandAdmission/sessionUse';
 import type { IConfigService } from '#/app/config/config';
 
 import { stubLog } from '../../_base/log/stubs';
@@ -37,6 +37,10 @@ class Machine {
   kills = 0;
   lookMs = 0;
   spentLookingMs = 0;
+  mostAtOnce = 0;
+  /** How long this process, which is always busy, waited for a CPU. A command has a hundredth of its weight. */
+  waitedMs = 0;
+  waitingForOthers = 0;
   private pids = 100;
 
   constructor(readonly cores: number, readonly totalMb: number, public otherMb: number) {}
@@ -48,11 +52,14 @@ class Machine {
   run(work: Work, end: Process['end']): number {
     this.pids += 1;
     this.processes.set(this.pids, { work, end, cpuS: 0, bytes: 0 });
+    this.mostAtOnce = Math.max(this.mostAtOnce, this.processes.size);
     return this.pids;
   }
 
   tick(): void {
     const busy = [...this.processes.values()].filter(({ work, cpuS }) => cpuS < work.cpuS);
+    const load = busy.length / this.cores / 100;
+    this.waitedMs += TICK_MS * Math.max(this.waitingForOthers, load / (1 + load));
     for (const process of busy) process.cpuS += Math.min(1, this.cores / busy.length) * (TICK_MS / 1000);
     for (const process of this.processes.values()) process.bytes = process.work.mb * MB * Math.min(1, process.cpuS / (process.work.growS ?? 0.1));
     while (this.usedBytes > this.totalMb * MB && this.processes.size > 0) {
@@ -85,10 +92,12 @@ afterEach(() => {
 });
 
 function open(machine: Machine, task: { commandMinAvailableMemoryMb?: number } = {}, measurable = true) {
-  const service = new CommandMemoryService({ get: (section: string) => (section === 'task' ? task : undefined) } as unknown as IConfigService, parser, stubLog(), {
+  const service = new CommandAdmissionService({ get: (section: string) => (section === 'task' ? task : undefined) } as unknown as IConfigService, parser, stubLog(), {
     readMemory: () => (measurable ? [{ availableBytes: machine.totalMb * MB - machine.usedBytes, totalBytes: machine.totalMb * MB }] : []),
     readOutOfMemoryKills: () => machine.kills,
     measureSessions: (leaders) => machine.look(leaders),
+    cores: machine.cores,
+    readCpuWaitMs: () => (measurable ? machine.waitedMs : undefined),
   });
   const started: string[] = [];
   const waited: string[] = [];
@@ -203,6 +212,34 @@ describe('commands that need more memory together than there is', () => {
     machine.end(running.get('serve-3')!.pid, 0);
     await pass(1);
     expect(started.at(-1)).toBe('serve-8');
+  });
+});
+
+describe('commands that need more CPU time together than there is', () => {
+  const plenty = 10_000_000;
+
+  it('do not take it from this process, and finish as fast as the cores allow', async () => {
+    const machine = new Machine(4, plenty, 2500);
+    const seconds = await open(machine).swarm(400, () => [{ command: 'pnpm test', cpuS: 4, mb: 100 }]);
+    expect(machine.waitedMs / (seconds * 1000)).toBeLessThan(0.12);
+    expect(machine.mostAtOnce).toBeLessThan(60);
+    expect(seconds).toBeLessThan(400 * 1.05);
+  });
+
+  it('still run side by side when something else takes the CPU', async () => {
+    const machine = new Machine(4, plenty, 2500);
+    machine.waitingForOthers = 0.9;
+    const { run, pass, started } = open(machine);
+    for (let index = 0; index < 20; index += 1) void run({ command: 'pnpm test', cpuS: 100, mb: 100 });
+    await pass(5);
+    expect(started).toHaveLength(8);
+  });
+
+  it('all start within seconds while they only wait for something', async () => {
+    const { run, pass, started } = open(new Machine(4, plenty, 2500));
+    for (let index = 0; index < 1000; index += 1) void run({ command: 'sleep 600', cpuS: 0.01, mb: 1, neverEnds: true });
+    await pass(15);
+    expect(started).toHaveLength(1000);
   });
 });
 

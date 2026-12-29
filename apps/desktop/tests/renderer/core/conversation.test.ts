@@ -1778,10 +1778,10 @@ describe('tool and compaction cards', () => {
   });
 });
 
-it('marks a command as waiting for memory only until it starts', () => {
+it('marks a command as waiting only until it starts', () => {
   const waits = (waitedMs: number) => {
-    const call = tool('bash-1', { ...running, output: undefined, fields: { 'bash.memory_wait_ms': waitedMs } });
-    return toolsOf(project([turn(0, [opener('p0', 'build'), call], running)]))[0]?.waitsForMemory;
+    const call = tool('bash-1', { ...running, output: undefined, fields: { 'bash.start_wait_ms': waitedMs } });
+    return toolsOf(project([turn(0, [opener('p0', 'build'), call], running)]))[0]?.waitsToStart;
   };
   expect([waits(0), waits(90_000)]).toEqual([true, undefined]);
 });
