@@ -18,14 +18,14 @@ export function applyTaskOutputChunk(
 ): TaskOutputBuffer {
   const endOffset = offset + utf8ByteLength(text);
   const merged = buffer !== undefined && buffer.endOffset === offset ? buffer.text + text : text;
-  return { text: trimTaskOutput(merged), endOffset };
+  return { text: newestOutput(merged), endOffset };
 }
 
-function trimTaskOutput(text: string): string {
+export function newestOutput(text: string): string {
   if (text.length <= TASK_OUTPUT_STREAM_MAX_CHARS) return text;
   const cut = text.length - TASK_OUTPUT_STREAM_MAX_CHARS;
-  const lineStart = text.indexOf('\n', cut);
-  if (lineStart !== -1) return text.slice(lineStart + 1);
+  const lineStart = text.indexOf('\n', cut) + 1;
+  if (lineStart > 0 && lineStart < text.length) return text.slice(lineStart);
   return text.slice(isLowSurrogate(text.charCodeAt(cut)) ? cut + 1 : cut);
 }
 

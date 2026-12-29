@@ -7,6 +7,7 @@ import MediaTool from './MediaTool.vue';
 import ToolDisclosure from './ToolDisclosure.vue';
 import ToolPanel from './ToolPanel.vue';
 import OutputPanel from './OutputPanel.vue';
+import { omittedOutputNote } from './omittedOutput';
 import { useToolCard, useToolCardExpansion, type ToolCardProps } from './useToolCard';
 
 const props = withDefaults(defineProps<ToolCardProps>(), { mobile: false });
@@ -60,6 +61,7 @@ const { open } = useToolCardExpansion(props, canExpand);
         <OutputPanel
           v-if="outputLines || !hasMedia"
           :lines="outputLines"
+          :note="omittedOutputNote(t, tool)"
           :empty-text="emptyText"
         />
       </ToolPanel>

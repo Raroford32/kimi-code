@@ -21,6 +21,7 @@ import type { AssistantRenderBlock } from '../../../src/renderer/features/chatTu
 import TurnFold from '../../../src/renderer/features/chat/TurnFold.vue';
 import NotifyUserTool from '../../../src/renderer/features/chat/tool-calls/NotifyUserTool.vue';
 import CronTool from '../../../src/renderer/features/chat/tool-calls/CronTool.vue';
+import BashTool from '../../../src/renderer/features/chat/tool-calls/BashTool.vue';
 import SwarmTool from '../../../src/renderer/features/chat/tool-calls/SwarmTool.vue';
 import WaitForTool from '../../../src/renderer/features/chat/tool-calls/WaitForTool.vue';
 import EditTool from '../../../src/renderer/features/chat/tool-calls/EditTool.vue';
@@ -449,6 +450,20 @@ describe('mounted component DOM vs offscreen search model parity', () => {
     for (const q of queries) {
       expect(domCount(host, q), q).toBeGreaterThan(0);
       expect(modelCount(turn, q, { resolveSwarmMembers }), q).toBe(domCount(host, q));
+    }
+  });
+
+  it('matches the mounted output of a running command whose first part was left out against offscreen turnSearchText', async () => {
+    const tool: ToolCall = {
+      id: 'bash-parity', name: 'Bash', arg: '{"command":"pnpm build"}', status: 'running', defaultExpanded: true,
+      output: ['compiling a.ts', 'compiling b.ts'], outputOmittedBytes: 3 * 1024 * 1024 + 512 * 1024,
+    };
+    mountComponent(BashTool, { tool });
+    await nextTick();
+    const turn: ChatTurn = { id: 'a-bash-parity', role: 'assistant', no: 1, text: '', blocks: [{ kind: 'tool', tool }] };
+    for (const q of ['3.5 MB of earlier output is not shown', 'compiling', 'pnpm build']) {
+      expect(domCount(host, q), q).toBeGreaterThan(0);
+      expect(modelCount(turn, q), q).toBe(domCount(host, q));
     }
   });
 

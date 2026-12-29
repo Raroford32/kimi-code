@@ -687,6 +687,7 @@ export default {
   output: {
     waiting: '等待输出…',
     empty: '（无输出）',
+    omitted: '较早的 {size} 输出未显示',
     unavailable: '无法读取输出',
   },
   plan: {

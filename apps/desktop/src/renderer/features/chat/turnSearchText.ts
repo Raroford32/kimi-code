@@ -100,6 +100,7 @@ import {
   type BrowserValue,
 } from './tool-calls/browserToolView';
 import { answerFor, clipAskSummary, formatAskQuestionSummary, parseAskBackground, parseAskInput, parseAskOutput, resolveAnswer } from './tool-calls/askUserToolParse';
+import { omittedOutputNote } from './tool-calls/omittedOutput';
 import { swarmRowStateText, swarmStatusTexts } from './tool-calls/swarmStatus';
 import { GOAL_TOOL_KIND, goalHeadline, goalVisibleOutput } from './tool-calls/goalToolOutput';
 import { parseSelectToolsNames, parseSelectToolsResult } from './tool-calls/selectToolsTool';
@@ -832,6 +833,12 @@ function pushToolOutput(builder: SegmentBuilder, output: readonly string[] | und
   }
 }
 
+function pushLiveOutput(builder: SegmentBuilder, t: Translator, tool: ToolCall, lines: readonly string[] | undefined): void {
+  const note = omittedOutputNote(t, tool);
+  if (note) builder.pushBlock(note);
+  pushToolOutput(builder, lines);
+}
+
 function diffLineSign(line: DiffViewLine): string {
   return line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' ';
 }
@@ -1286,7 +1293,7 @@ function pushToolCall(
       for (const line of splitLines(command)) builder.pushBlock(line, 'preserve');
     }
     builder.pushBlock(t('tasks.fieldOutput'));
-    if (hasOutput) pushToolOutput(builder, tool.output);
+    if (hasOutput) pushLiveOutput(builder, t, tool, tool.output);
     else builder.pushBlock(isRunning ? t('tools.output.waiting') : t('tools.output.empty'));
     return;
   }
@@ -1722,7 +1729,7 @@ function pushToolCall(
       builder.pushBlock(summaryFull, 'preserve');
     }
     if (outputLines && outputLines.length > 0) {
-      pushToolOutput(builder, outputLines);
+      pushLiveOutput(builder, t, tool, outputLines);
     }
   }
 }

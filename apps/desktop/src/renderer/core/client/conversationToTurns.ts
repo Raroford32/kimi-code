@@ -716,6 +716,7 @@ function toolCallOf(item: ToolCallItem, options: ConversationProjectionOptions):
       agentIdFromOutput(item.name, output),
     startedAt: isNotifyUserTool(item.name) ? item.started_at : undefined,
     output,
+    outputOmittedBytes: ended ? undefined : item.output_omitted_bytes,
     resultText: ended ? toolResultText(result) : undefined,
     note: item.note,
     media: ended && completed

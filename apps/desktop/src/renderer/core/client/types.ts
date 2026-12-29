@@ -104,6 +104,7 @@ export interface ToolCall {
   startedAt?: string;
   timing?: string;
   output?: string[];
+  outputOmittedBytes?: number;
   resultText?: string;
   note?: string;
   media?: ToolMedia;

@@ -5,8 +5,9 @@ const props = withDefaults(
   defineProps<{
     lines?: string[];
     emptyText?: string;
+    note?: string;
   }>(),
-  { lines: undefined, emptyText: '' },
+  { lines: undefined, emptyText: '', note: '' },
 );
 
 const outputLines = computed(() => props.lines ?? []);
@@ -15,6 +16,7 @@ const outputLines = computed(() => props.lines ?? []);
 <template>
   <div class="op">
     <div v-if="outputLines.length === 0 && emptyText" class="op-empty">{{ emptyText }}</div>
+    <div v-if="note" class="op-note">{{ note }}</div>
     <div v-for="(line, i) in outputLines" :key="i">{{ line }}</div>
   </div>
 </template>
@@ -35,7 +37,8 @@ const outputLines = computed(() => props.lines ?? []);
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }
-.op-empty {
+.op-empty,
+.op-note {
   color: var(--color-text-faint);
   font-style: italic;
 }

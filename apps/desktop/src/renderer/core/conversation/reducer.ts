@@ -7,8 +7,10 @@ import type {
   ConversationTurnsPage,
   ItemDeltaField,
   ModelContextSnapshot,
+  ToolCallItem,
   UserMessageItem,
 } from './types';
+import { newestOutput, TASK_OUTPUT_STREAM_MAX_CHARS, utf8ByteLength } from '../lib/taskOutput';
 
 export interface ConversationView {
   readonly turns: readonly ConversationTurn[];
@@ -33,7 +35,10 @@ export function applyConversationFrame(view: ConversationView, frame: Conversati
     case 'item.ended':
       return updateTurn(view, frame.turn_id, (turn) => ({ ...turn, items: upsertItem(turn.items, frame.item) }));
     case 'item.updated':
-      return updateItem(view, frame.turn_id, frame.item_id, (item) => ({ ...item, ...frame.set }) as ConversationItem);
+      return updateItem(view, frame.turn_id, frame.item_id, (item) => {
+        const replaced = 'output' in frame.set ? { output_omitted_bytes: undefined } : {};
+        return { ...item, ...replaced, ...frame.set } as ConversationItem;
+      });
     case 'item.delta':
       return updateItem(view, frame.turn_id, frame.item_id, (item) => appendDelta(item, frame.field, frame.delta));
     case 'item.removed':
@@ -175,5 +180,13 @@ function upsertStep(steps: readonly ConversationStep[], step: ConversationStep):
 function appendDelta(item: ConversationItem, field: ItemDeltaField, delta: string): ConversationItem {
   const current: unknown = (item as Partial<Record<ItemDeltaField, unknown>>)[field];
   if (current !== undefined && typeof current !== 'string') return item;
-  return { ...item, [field]: (current ?? '') + delta } as ConversationItem;
+  const next = { ...item, [field]: (current ?? '') + delta } as ConversationItem;
+  return next.type === 'tool_call' && field === 'output' ? withNewestOutput(next) : next;
+}
+
+function withNewestOutput(item: ToolCallItem): ToolCallItem {
+  const { output = '', output_omitted_bytes: omitted = 0 } = item;
+  if (output.length <= TASK_OUTPUT_STREAM_MAX_CHARS * 2) return item;
+  const kept = newestOutput(output);
+  return { ...item, output: kept, output_omitted_bytes: omitted + utf8ByteLength(output.slice(0, output.length - kept.length)) };
 }
