@@ -204,6 +204,9 @@ describe('the server behind `kimi web`', { timeout: 3 * TIMEOUTS.server }, () =>
     const low = await KapProcess.start({ home });
     let commands: readonly number[] = [];
     try {
+      const helper = / __start_commands$/;
+      await until('the command helper, before there is a command', async () => ((await childProcessTree(low.pid)).some(({ command }) => helper.test(command)) ? true : undefined));
+      await until('the helper to start the commands', async () => (helper.test((await runInSession(low, model, `tr '\\0' ' ' </proc/$PPID/cmdline`)).trimEnd()) ? true : undefined));
       await expect(runInSession(low, model, probe)).resolves.toBe('19\n1000\n19\n');
       const { id } = await low.createSession();
       model.script(bash('sleep 611 & sleep 612; wait'));
