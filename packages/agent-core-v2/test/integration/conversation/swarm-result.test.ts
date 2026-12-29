@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
 import { deferred } from '@moonshot-ai/testkit/fixtures';
-import { call, say, type StepFactory } from '@moonshot-ai/testkit/model';
+import { call, say, type ScriptedStep } from '@moonshot-ai/testkit/model';
 import { join } from 'pathe';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -63,7 +63,7 @@ const swarmOf = (count: number) => call('AgentSwarm', {
   items: Array.from({ length: count }, (_, index) => `src/module-${index}.ts`),
 });
 
-async function ask(...steps: Parameters<ReturnType<typeof model>['script']>): Promise<string> {
+async function ask(...steps: ScriptedStep[]): Promise<string> {
   const ended = session.untilTurnEnd();
   model().script(...steps);
   await session.rpc.prompt({ input: [{ type: 'text', text: 'Go on.' }] });
@@ -124,8 +124,7 @@ it('a report stays whole in a small swarm until the result passes the size of an
 it('the less room the conversation has left, the shorter the reports, but never a missing row', async () => {
   runSwarm = async ({ tasks }) => settle(tasks, (index) => ({ agentId: `agent-${index}`, status: 'completed', result: reportOf(index, 90) }));
   const roomy = await ask(swarmOf(100), say('Done.'));
-  const filler: StepFactory = () => say('x '.repeat(200_000));
-  await ask(filler);
+  await ask(say('x '.repeat(200_000)));
   const tight = await ask(swarmOf(100), say('Done.'));
 
   expect(rowsOf(roomy)).toHaveLength(100);
@@ -133,6 +132,15 @@ it('the less room the conversation has left, the shorter the reports, but never 
   expect(tight.length).toBeLessThan(roomy.length);
   expect(tight.length).toBeGreaterThan(45_000);
   expect(tight.length).toBeLessThanOrEqual(50_000 + 'Wall time: 0.000 seconds\n'.length);
+});
+
+it('a swarm of 1,000 still gives the model a row for each subagent within half of the free context', async () => {
+  runSwarm = async ({ tasks }) => settle(tasks, (index) => ({ agentId: `agent-${index}`, status: 'completed', result: reportOf(index, 30) }));
+  const text = await ask(swarmOf(1000), say('Done.'));
+  const rows = rowsOf(text);
+  expect(rows.map(({ attributes }) => attributes['agent_id'])).toEqual(Array.from({ length: 1000 }, (_, index) => `agent-${index}`));
+  expect(rows.every(({ attributes }) => attributes['lines'] !== undefined)).toBe(true);
+  expect(session.tokenCounting.estimateText(text)).toBeLessThan(FREE_BEFORE_COMPACTION / 2);
 });
 
 it('stopping a swarm hands the model the same bounded result', async () => {

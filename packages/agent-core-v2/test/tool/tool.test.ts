@@ -32,7 +32,7 @@ import { agentContextOf, IAgentScopeContext } from '#/agent/scopeContext/scopeCo
 import { IAgentUserToolService, type UserToolRegistration } from '#/agent/userTool/userTool';
 import { IAgentSwarmService } from '#/features/swarm/agent/swarm';
 import {
-  AgentSwarmToolInputSchema,
+  agentSwarmToolInputSchema,
   SWARM_RESUME_ONLY_WITH_MODEL_UNAVAILABLE,
   type AgentSwarmToolInput,
 } from '#/features/swarm/tools/agent-swarm/agent-swarm';
@@ -125,7 +125,7 @@ function agentSchemaProperties<T = unknown>(): Record<string, T> {
 
 function agentSwarmSchemaProperties<T = unknown>(): Record<string, T> {
   return (
-    toInputJsonSchema(AgentSwarmToolInputSchema) as { properties: Record<string, T> }
+    toInputJsonSchema(agentSwarmToolInputSchema(1000)) as { properties: Record<string, T> }
   ).properties;
 }
 
@@ -3987,7 +3987,8 @@ describe('Agent tool execution contract', () => {
   });
 });
 
-describe('AgentSwarmToolInputSchema', () => {
+describe('agentSwarmToolInputSchema', () => {
+  const schema = agentSwarmToolInputSchema(200);
   const spawnInput: AgentSwarmToolInput = {
     description: 'Review files',
     prompt_template: 'Review {{item}}',
@@ -3995,28 +3996,28 @@ describe('AgentSwarmToolInputSchema', () => {
     subagent_type: 'explore',
   };
 
-  it('accepts item-based swarms up to 128 subagents', () => {
-    expect(AgentSwarmToolInputSchema.safeParse(spawnInput).success).toBe(true);
+  it('accepts item-based swarms up to the configured size', () => {
+    expect(schema.safeParse(spawnInput).success).toBe(true);
     expect(
-      AgentSwarmToolInputSchema.safeParse({
+      schema.safeParse({
         ...spawnInput,
-        items: Array.from({ length: 128 }, (_, index) => `src/${String(index + 1)}.ts`),
+        items: Array.from({ length: 200 }, (_, index) => `src/${String(index + 1)}.ts`),
       }).success,
     ).toBe(true);
   });
 
-  it('rejects more than 128 item-based subagents in the JSON args schema', () => {
+  it('rejects more item-based subagents than configured in the JSON args schema', () => {
     expect(
-      AgentSwarmToolInputSchema.safeParse({
+      schema.safeParse({
         ...spawnInput,
-        items: Array.from({ length: 129 }, (_, index) => `src/${String(index + 1)}.ts`),
+        items: Array.from({ length: 201 }, (_, index) => `src/${String(index + 1)}.ts`),
       }).success,
     ).toBe(false);
   });
 
   it('allows resumed subagents without item-based spawns', () => {
     expect(
-      AgentSwarmToolInputSchema.safeParse({
+      schema.safeParse({
         description: 'Resume one agent',
         resume_agent_ids: {
           'agent-old-1': 'Continue previous review',
@@ -4024,7 +4025,7 @@ describe('AgentSwarmToolInputSchema', () => {
       }).success,
     ).toBe(true);
     expect(
-      AgentSwarmToolInputSchema.safeParse({
+      schema.safeParse({
         description: 'Resume two agents',
         resume_agent_ids: {
           'agent-old-1': 'Continue previous review A',
