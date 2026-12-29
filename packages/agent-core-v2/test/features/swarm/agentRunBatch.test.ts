@@ -1,5 +1,5 @@
 import { DEFAULT_TASK_STOP_GRACE_MS } from '@moonshot-ai/core/task/control';
-import { deferred, type Deferred } from '@moonshot-ai/testkit/fixtures';
+import { deferred } from '@moonshot-ai/testkit/fixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { abortError, userCancellationReason } from '#/_base/utils/abort';
@@ -20,16 +20,21 @@ interface Attempt {
   readonly member: number;
   readonly at: number;
   readonly signal: AbortSignal;
-  readonly start: Deferred<void>;
+  /** The launch returns and the subagent is about to send its first request. */
   begin(): void;
+  /** The model starts to answer. */
   answer(): void;
+  /** The provider refuses a request, and the subagent asks again by itself. */
+  throttle(retryAfterMs?: number): void;
   finish(): void;
+  /** The run ends with an error, by default because the provider refused every request. */
   refuse(error?: Error): void;
 }
 
 interface Swarm {
   readonly attempts: Attempt[];
   readonly started: number[];
+  readonly suspended: { readonly member: number; readonly at: number; readonly attempt: number | undefined; readonly retryIn: number }[];
   readonly abandoned: AgentRunAbandonedEvent[];
   readonly settled: AgentRunResult<number>[];
   readonly result: Promise<AgentRunResult<number>[]>;
@@ -54,13 +59,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const slowDown = (): Error => new APIProviderRateLimitError('Slow down.');
+const slowDown = (retryAfterMs?: number): Error => new APIProviderRateLimitError('Slow down.', null, retryAfterMs);
 
 function run(size: number, options: SwarmOptions = {}): Swarm {
   const { memberSignal, timeout, holdStart, ignoresStop, onLaunch, ...batchOptions } = options;
   const startedAt = Date.now();
   const attempts: Attempt[] = [];
   const started: number[] = [];
+  const suspended: Swarm['suspended'][number][] = [];
   const abandoned: AgentRunAbandonedEvent[] = [];
   const settled: AgentRunResult<number>[] = [];
   const tasks = Array.from({ length: size }, (_, index): SessionSwarmTask<number> => ({
@@ -76,9 +82,11 @@ function run(size: number, options: SwarmOptions = {}): Swarm {
     signal: memberSignal?.(index + 1),
     timeout,
   }));
-  const launch = async (member: number, { signal, onReady }: AgentRunAttemptOptions): Promise<AgentRunAttemptHandle> => {
+  const launch = async (
+    member: number,
+    { signal, onReady, onModelAnswered, onModelRefused }: AgentRunAttemptOptions,
+  ): Promise<AgentRunAttemptHandle> => {
     const start = deferred();
-    const firstToken = deferred();
     const completion = deferred<Completion>();
     void completion.promise.catch(() => {});
     if (ignoresStop?.(member) !== true) {
@@ -91,12 +99,12 @@ function run(size: number, options: SwarmOptions = {}): Swarm {
       member,
       at: Date.now() - startedAt,
       signal,
-      start,
       begin: () => {
         start.resolve();
         onReady?.();
       },
-      answer: () => firstToken.resolve(),
+      answer: () => onModelAnswered?.(),
+      throttle: (retryAfterMs) => onModelRefused?.(retryAfterMs),
       finish: () => completion.resolve({ result: `${member} is fine` }),
       refuse: (error = slowDown()) => completion.reject(error),
     };
@@ -104,7 +112,7 @@ function run(size: number, options: SwarmOptions = {}): Swarm {
     if (holdStart?.(member) !== true) attempt.begin();
     if (onLaunch !== undefined) queueMicrotask(() => onLaunch(attempt));
     await start.promise;
-    return { agentId: `agent-${member}`, profileName: 'coder', firstToken: firstToken.promise, completion: completion.promise };
+    return { agentId: `agent-${member}`, profileName: 'coder', completion: completion.promise };
   };
   const memberOf = (agentId: string) => Number(agentId.split('-')[1]);
   const result = new AgentRunBatch<number>(
@@ -112,6 +120,8 @@ function run(size: number, options: SwarmOptions = {}): Swarm {
       spawn: (attempt) => launch(attempt.swarmIndex!, attempt),
       resume: (_agentId, attempt) => launch(attempt.swarmIndex!, attempt),
       retry: (agentId, attempt) => launch(memberOf(agentId), attempt),
+      suspended: ({ agentId, attempt, retryAt }) =>
+        suspended.push({ member: memberOf(agentId), at: Date.now() - startedAt, attempt, retryIn: retryAt! - Date.now() }),
       abandoned: (event) => abandoned.push(event),
     },
     tasks,
@@ -121,6 +131,7 @@ function run(size: number, options: SwarmOptions = {}): Swarm {
   return {
     attempts,
     started,
+    suspended,
     abandoned,
     settled,
     result,
@@ -160,6 +171,7 @@ describe('stopping a swarm', () => {
   it('also reaches a subagent that is still being launched and leaves the others unstarted', async () => {
     const tool = new AbortController();
     const swarm = run(6, {
+      launchIntervalMs: 700,
       memberSignal: () => tool.signal,
       holdStart: (member) => member === 4,
       onLaunch: (attempt) => attempt.answer(),
@@ -253,7 +265,7 @@ describe('a subagent that does not stop when it is told to', () => {
 
 it('the user gets every report soon after stopping a swarm, even while some subagents are still stopping', async () => {
   const tool = new AbortController();
-  const swarm = run(4, { memberSignal: () => tool.signal, ignoresStop: (member) => member === 3, onLaunch: (attempt) => attempt.answer() });
+  const swarm = run(4, { launchIntervalMs: 700, memberSignal: () => tool.signal, ignoresStop: (member) => member === 3, onLaunch: (attempt) => attempt.answer() });
   await pass(700);
   swarm.latest(1).finish();
   await pass(0);
@@ -268,4 +280,236 @@ it('the user gets every report soon after stopping a swarm, even while some suba
   ]);
   await swarm.result;
   expect(vi.getTimerCount()).toBe(0);
+});
+
+const MINUTE = 60_000;
+const lastLaunchOf = (swarm: Swarm) => swarm.attempts.at(-1)!.at;
+const answerAfter = (ms: number) => (attempt: Attempt) => {
+  setTimeout(() => attempt.answer(), ms);
+};
+
+describe('the pace of a large swarm', () => {
+  it('doubles each time a subagent launched at the current pace gets an answer', async () => {
+    const swarm = run(14, { onLaunch: (attempt) => attempt.answer() });
+    await pass(MINUTE);
+    expect(swarm.launches()).toEqual([
+      [0, 1], [0, 2], [350, 3], [525, 4], [612, 5], [655, 6], [676, 7], [686, 8], [691, 9], [693, 10], [694, 11], [694, 12], [694, 13], [694, 14],
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    { size: 127, latency: 2, seconds: 13 },
+    { size: 1000, latency: 2, seconds: 19 },
+    { size: 127, latency: 10, seconds: 34 },
+    { size: 1000, latency: 10, seconds: 62 },
+  ])('launches $size subagents within $seconds s when the model takes $latency s to answer', async ({ size, latency, seconds }) => {
+    const swarm = run(size, { onLaunch: answerAfter(latency * 1000) });
+    await pass(seconds * 1000);
+    expect(swarm.attempts).toHaveLength(size);
+  });
+
+  it('stays at one launch every 700 ms while the model does not answer', async () => {
+    const swarm = run(20);
+    await pass(MINUTE);
+    expect(swarm.launches()).toEqual([[0, 1], ...Array.from({ length: 19 }, (_, index) => [10_000 + index * 700, index + 2])]);
+  });
+
+  it.each([
+    { startup: 40, expected: 'one after the other', gaps: [40] },
+    { startup: 5000, expected: 'every 700 ms', gaps: [700] },
+  ])('at full speed starts subagents that take $startup ms to start $expected', async ({ startup, gaps }) => {
+    const swarm = run(60, {
+      holdStart: () => true,
+      onLaunch: (attempt) => {
+        setTimeout(() => {
+          attempt.begin();
+          attempt.answer();
+        }, startup);
+      },
+    });
+    await pass(5 * MINUTE);
+    const at = swarm.attempts.map((attempt) => attempt.at);
+    expect(at).toHaveLength(60);
+    expect(new Set(at.slice(40).map((time, index) => time - at[39 + index]!))).toEqual(new Set(gaps));
+  });
+
+  it('is fixed when the user sets an interval, and 0 starts everything after the warmup', async () => {
+    const fixed = run(127, { launchIntervalMs: 700, onLaunch: (attempt) => attempt.answer() });
+    await pass(2 * MINUTE);
+    expect(fixed.launches()).toEqual([[0, 1], ...Array.from({ length: 126 }, (_, index) => [index * 700, index + 2])]);
+
+    const atOnce = run(127, { launchIntervalMs: 0, onLaunch: answerAfter(500) });
+    await pass(2 * MINUTE);
+    expect(atOnce.launches()).toEqual([[0, 1], ...Array.from({ length: 126 }, (_, index) => [500, index + 2])]);
+  });
+
+  it('fills a freed place at once when the user limits how many run', async () => {
+    const swarm = run(4, { maxConcurrency: 2, launchIntervalMs: 700 });
+    await pass(10_000);
+    swarm.latest(1).finish();
+    await pass(0);
+    await pass(5000);
+    swarm.latest(2).finish();
+    await pass(0);
+    expect(swarm.launches()).toEqual([[0, 1], [10_000, 2], [10_700, 3], [15_000, 4]]);
+  });
+
+  it('does not depend on the clock of the machine being set back', async () => {
+    const swarm = run(5, { onLaunch: (attempt) => attempt.answer() });
+    await pass(400);
+    vi.setSystemTime(Date.now() - 60 * MINUTE);
+    await pass(400);
+    expect(swarm.attempts).toHaveLength(5);
+  });
+
+  it('launches nothing more while a stop is still reaching the queued subagents', async () => {
+    const tool = new AbortController();
+    const swarm = run(200, { memberSignal: () => tool.signal, maxConcurrency: 50, launchIntervalMs: 0, onLaunch: (attempt) => attempt.answer() });
+    await pass(1000);
+    expect(swarm.attempts).toHaveLength(50);
+    tool.abort(userCancellationReason());
+    expect((await swarm.result).map(({ status }) => status)).toEqual(Array.from({ length: 200 }, () => 'aborted'));
+    expect(swarm.attempts).toHaveLength(50);
+  });
+});
+
+describe('a rate limit', () => {
+  const refuseFirst = (refused: (attempt: Attempt) => boolean) => {
+    const seen = new Set<number>();
+    return (attempt: Attempt) => {
+      if (refused(attempt) && !seen.has(attempt.member)) {
+        seen.add(attempt.member);
+        attempt.refuse();
+        return;
+      }
+      attempt.answer();
+      attempt.finish();
+    };
+  };
+
+  it('seen once early on costs a swarm of 127 six seconds', async () => {
+    const swarm = run(127, { onLaunch: refuseFirst(({ member }) => member === 1) });
+    await pass(6000);
+    expect((await swarm.result).map(({ status }) => status)).toEqual(Array.from({ length: 127 }, () => 'completed'));
+    expect(swarm.attempts).toHaveLength(128);
+    expect(swarm.suspended).toEqual([{ member: 1, at: 0, attempt: 2, retryIn: 3000 }]);
+  });
+
+  it('stops new launches at once while a running subagent is refused, then starts again slowly', async () => {
+    const swarm = run(40, { onLaunch: (attempt) => attempt.answer() });
+    await pass(690);
+    const before = swarm.attempts.length;
+    swarm.latest(3).throttle();
+    await pass(20_000);
+    expect(swarm.attempts).toHaveLength(before);
+    swarm.latest(3).answer();
+    await pass(0);
+    await pass(1500 + 750 + 375);
+    expect(swarm.launches().slice(before)).toEqual([[20_690, before + 1], [22_190, before + 2], [22_940, before + 3], [23_315, before + 4]]);
+  });
+
+  it('makes a refused subagent try again at least once a minute, however often it was refused', async () => {
+    const swarm = run(127, {
+      onLaunch: (attempt) => {
+        if (attempt.member >= 126) {
+          attempt.refuse();
+          return;
+        }
+        attempt.answer();
+        attempt.finish();
+      },
+    });
+    await pass(122 * MINUTE);
+    const tries = swarm.attempts.filter(({ member }) => member === 127).map(({ at }) => at);
+    expect(tries.length).toBeGreaterThan(120);
+    expect(Math.max(...tries.slice(1).map((at, index) => at - tries[index]!))).toBeLessThanOrEqual(MINUTE);
+    expect(swarm.suspended.filter(({ member }) => member === 127).slice(0, 8).map(({ attempt, retryIn }) => [attempt, retryIn])).toEqual([
+      [2, 3000], [3, 6000], [4, 12_000], [5, 24_000], [6, 48_000], [7, 60_000], [8, 60_000], [9, 60_000],
+    ]);
+  });
+
+  it('is waited out for as long as the provider asks', async () => {
+    let refused = false;
+    const swarm = run(3, {
+      onLaunch: (attempt) => {
+        if (attempt.member === 2 && !refused) {
+          refused = true;
+          attempt.refuse(slowDown(20_000));
+          return;
+        }
+        attempt.answer();
+      },
+    });
+    await pass(MINUTE);
+    expect(swarm.launches()).toEqual([[0, 1], [0, 2], [20_000, 2], [21_500, 3]]);
+    expect(swarm.suspended).toEqual([{ member: 2, at: 0, attempt: 2, retryIn: 20_000 }]);
+  });
+
+  it('that lasts an hour for one subagent does not hold the others for longer than a minute', async () => {
+    let refused = false;
+    const swarm = run(5, {
+      onLaunch: (attempt) => {
+        if (attempt.member === 1 && !refused) {
+          refused = true;
+          attempt.refuse(slowDown(60 * MINUTE));
+          return;
+        }
+        attempt.answer();
+      },
+    });
+    await pass(61 * MINUTE);
+    expect(swarm.launches()).toEqual([[0, 1], [60_000, 2], [61_500, 3], [62_250, 4], [62_625, 5], [60 * MINUTE, 1]]);
+  });
+
+  it('that one subagent never gets past does not hold the others once they get answers', async () => {
+    const swarm = run(100, {
+      onLaunch: (attempt) => {
+        if (attempt.member !== 2) {
+          attempt.answer();
+          return;
+        }
+        attempt.throttle();
+        const again = setInterval(() => attempt.throttle(), 30_000);
+        attempt.signal.addEventListener('abort', () => clearInterval(again));
+      },
+    });
+    await pass(3 * MINUTE);
+    expect(swarm.attempts).toHaveLength(100);
+    expect(lastLaunchOf(swarm)).toBeLessThan(65_000);
+  });
+
+  it('counts from the start again after the subagent made progress', async () => {
+    const swarm = run(2);
+    await pass(0);
+    swarm.latest(1).refuse();
+    await pass(3000);
+    swarm.latest(1).refuse();
+    await pass(6000);
+    swarm.latest(1).answer();
+    swarm.latest(1).refuse();
+    expect(swarm.suspended).toHaveLength(2);
+    await pass(0);
+    expect(swarm.suspended.map(({ retryIn }) => retryIn)).toEqual([3000, 6000, 3000]);
+  });
+
+  it('ends a subagent whose retry budget is used up, and tells why', async () => {
+    const swarm = run(2, { retryBudgetMs: 30_000, onLaunch: (attempt) => (attempt.member === 1 ? attempt.refuse() : attempt.answer()) });
+    await pass(5 * MINUTE);
+    const gaveUp = 'Slow down. (gave up: the retry budget of 30 s is used up)';
+    expect(outcomes(swarm.settled)).toEqual([[1, 'failed', 'started', gaveUp]]);
+    expect(swarm.abandoned).toMatchObject([{ agentId: 'agent-1', outcome: 'failed', error: gaveUp }]);
+    expect(swarm.attempts.filter(({ member }) => member === 1).map(({ at }) => at)).toEqual([0, 3000, 9000, 21_000]);
+    swarm.latest(2).finish();
+    await swarm.result;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('never asks for a timer longer than the platform can keep', async () => {
+    const delays = vi.spyOn(globalThis, 'setTimeout');
+    const swarm = run(2, { retryMaxDelayMs: 0, onLaunch: (attempt) => attempt.refuse() });
+    await pass(400 * 24 * 60 * MINUTE);
+    expect(swarm.attempts.length).toBeGreaterThan(40);
+    expect(Math.max(...delays.mock.calls.map(([, delay]) => delay ?? 0))).toBeLessThanOrEqual(0x7fffffff);
+  });
 });

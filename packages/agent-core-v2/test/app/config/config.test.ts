@@ -106,12 +106,20 @@ import {
 } from '#/features/subagent/session/configSection';
 import {
   DEFAULT_SWARM_MAX_SUBAGENTS,
+  DEFAULT_SWARM_RETRY_BUDGET_MS,
+  DEFAULT_SWARM_RETRY_MAX_DELAY_MS,
   DEFAULT_SWARM_STOP_GRACE_MS,
   DEFAULT_SWARM_TIMEOUT_MS,
+  resolveSwarmLaunchIntervalMs,
   resolveSwarmMaxSubagents,
+  resolveSwarmRetryBudgetMs,
+  resolveSwarmRetryMaxDelayMs,
   resolveSwarmStopGraceMs,
   resolveSwarmTimeoutMs,
+  SWARM_LAUNCH_INTERVAL_ENV,
   SWARM_MAX_SUBAGENTS_ENV,
+  SWARM_RETRY_BUDGET_ENV,
+  SWARM_RETRY_MAX_DELAY_ENV,
   SWARM_SECTION,
   SWARM_STOP_GRACE_ENV,
   SWARM_TIMEOUT_ENV,
@@ -2598,6 +2606,9 @@ describe('swarm config section', () => {
 
   describe.each([
     { key: 'stop_grace_ms', env: SWARM_STOP_GRACE_ENV, read: resolveSwarmStopGraceMs, byDefault: DEFAULT_SWARM_STOP_GRACE_MS },
+    { key: 'launch_interval_ms', env: SWARM_LAUNCH_INTERVAL_ENV, read: resolveSwarmLaunchIntervalMs, byDefault: undefined },
+    { key: 'retry_max_delay_ms', env: SWARM_RETRY_MAX_DELAY_ENV, read: resolveSwarmRetryMaxDelayMs, byDefault: DEFAULT_SWARM_RETRY_MAX_DELAY_MS },
+    { key: 'retry_budget_ms', env: SWARM_RETRY_BUDGET_ENV, read: resolveSwarmRetryBudgetMs, byDefault: DEFAULT_SWARM_RETRY_BUDGET_MS },
   ])('$key', ({ key, env: name, read, byDefault }) => {
     it('has a default, takes 0 and other whole numbers from config.toml, and lets the env var win', async () => {
       const unset = await createConfig({});
@@ -2660,6 +2671,8 @@ describe('swarm config section', () => {
       timeoutMs: DEFAULT_SWARM_TIMEOUT_MS,
       maxSubagents: DEFAULT_SWARM_MAX_SUBAGENTS,
       stopGraceMs: DEFAULT_SWARM_STOP_GRACE_MS,
+      retryMaxDelayMs: DEFAULT_SWARM_RETRY_MAX_DELAY_MS,
+      retryBudgetMs: DEFAULT_SWARM_RETRY_BUDGET_MS,
     });
 
     disposables.dispose();

@@ -15,6 +15,9 @@ export const SwarmConfigSchema = z.object({
   timeoutMs: z.number().int().min(0).optional(),
   maxSubagents: z.number().int().min(1).optional(),
   stopGraceMs: z.number().int().min(0).optional(),
+  launchIntervalMs: z.number().int().min(0).optional(),
+  retryMaxDelayMs: z.number().int().min(0).optional(),
+  retryBudgetMs: z.number().int().min(0).optional(),
 });
 
 export type SwarmConfig = z.infer<typeof SwarmConfigSchema>;
@@ -31,6 +34,16 @@ export const DEFAULT_SWARM_STOP_GRACE_MS = 15_000;
 
 export const SWARM_STOP_GRACE_ENV = 'KIMI_CODE_SWARM_STOP_GRACE_MS';
 
+export const SWARM_LAUNCH_INTERVAL_ENV = 'KIMI_CODE_SWARM_LAUNCH_INTERVAL_MS';
+
+export const DEFAULT_SWARM_RETRY_MAX_DELAY_MS = 60_000;
+
+export const SWARM_RETRY_MAX_DELAY_ENV = 'KIMI_CODE_SWARM_RETRY_MAX_DELAY_MS';
+
+export const DEFAULT_SWARM_RETRY_BUDGET_MS = 0;
+
+export const SWARM_RETRY_BUDGET_ENV = 'KIMI_CODE_SWARM_RETRY_BUDGET_MS';
+
 function parsePositiveIntegerEnv(raw: string): number | undefined {
   const parsed = Number(raw);
   return Number.isInteger(parsed) && parsed >= 1 ? parsed : undefined;
@@ -46,13 +59,17 @@ export const swarmEnvBindings: EnvBindings<SwarmConfig> = envBindings(SwarmConfi
   timeoutMs: { env: SWARM_TIMEOUT_ENV, parse: parsePositiveIntegerEnv },
   maxSubagents: { env: SWARM_MAX_SUBAGENTS_ENV, parse: parsePositiveIntegerEnv },
   stopGraceMs: { env: SWARM_STOP_GRACE_ENV, parse: parseNonNegativeIntegerEnv },
+  launchIntervalMs: { env: SWARM_LAUNCH_INTERVAL_ENV, parse: parseNonNegativeIntegerEnv },
+  retryMaxDelayMs: { env: SWARM_RETRY_MAX_DELAY_ENV, parse: parseNonNegativeIntegerEnv },
+  retryBudgetMs: { env: SWARM_RETRY_BUDGET_ENV, parse: parseNonNegativeIntegerEnv },
 });
 
 export const stripSwarmEnv = stripEnvBoundFields(swarmEnvBindings);
 
 const REPORTED_ENV = [
   { env: SWARM_MAX_SUBAGENTS_ENV, parse: parsePositiveIntegerEnv, accepts: 'a positive integer' },
-  { env: SWARM_STOP_GRACE_ENV, parse: parseNonNegativeIntegerEnv, accepts: 'a non-negative integer' },
+  ...[SWARM_STOP_GRACE_ENV, SWARM_LAUNCH_INTERVAL_ENV, SWARM_RETRY_MAX_DELAY_ENV, SWARM_RETRY_BUDGET_ENV]
+    .map((env) => ({ env, parse: parseNonNegativeIntegerEnv, accepts: 'a non-negative integer' })),
 ];
 
 function collectInvalidEnv(
@@ -75,6 +92,8 @@ registerConfigSection(SWARM_SECTION, SwarmConfigSchema, {
     timeoutMs: DEFAULT_SWARM_TIMEOUT_MS,
     maxSubagents: DEFAULT_SWARM_MAX_SUBAGENTS,
     stopGraceMs: DEFAULT_SWARM_STOP_GRACE_MS,
+    retryMaxDelayMs: DEFAULT_SWARM_RETRY_MAX_DELAY_MS,
+    retryBudgetMs: DEFAULT_SWARM_RETRY_BUDGET_MS,
   },
   env: swarmEnvBindings,
   stripEnv: stripSwarmEnv,
@@ -96,5 +115,21 @@ export function resolveSwarmMaxSubagents(config: IConfigService): number {
 export function resolveSwarmStopGraceMs(config: IConfigService): number {
   return (
     config.get<SwarmConfig | undefined>(SWARM_SECTION)?.stopGraceMs ?? DEFAULT_SWARM_STOP_GRACE_MS
+  );
+}
+
+export function resolveSwarmLaunchIntervalMs(config: IConfigService): number | undefined {
+  return config.get<SwarmConfig | undefined>(SWARM_SECTION)?.launchIntervalMs;
+}
+
+export function resolveSwarmRetryMaxDelayMs(config: IConfigService): number {
+  return (
+    config.get<SwarmConfig | undefined>(SWARM_SECTION)?.retryMaxDelayMs ?? DEFAULT_SWARM_RETRY_MAX_DELAY_MS
+  );
+}
+
+export function resolveSwarmRetryBudgetMs(config: IConfigService): number {
+  return (
+    config.get<SwarmConfig | undefined>(SWARM_SECTION)?.retryBudgetMs ?? DEFAULT_SWARM_RETRY_BUDGET_MS
   );
 }
