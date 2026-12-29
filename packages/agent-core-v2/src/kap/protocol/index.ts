@@ -45,6 +45,7 @@ export * from './rest-worktree';
 export * from './session';
 export * from './session-profile';
 export * from './skill';
+export * from './swarm';
 export * from './tool';
 export * from './workspace';
 export * from './worktree';

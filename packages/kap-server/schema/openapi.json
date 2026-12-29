@@ -21376,6 +21376,11 @@
                                             "output": {
                                               "type": "string"
                                             },
+                                            "output_omitted_bytes": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 0,
+                                              "type": "integer"
+                                            },
                                             "stage": {
                                               "enum": [
                                                 "input",

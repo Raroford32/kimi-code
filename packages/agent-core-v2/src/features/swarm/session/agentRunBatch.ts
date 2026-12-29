@@ -7,6 +7,7 @@ import { setClampedTimeout } from '#/_base/utils/timer';
 import { BugIndicatingError, Error2, ErrorCodes } from '#/errors';
 import type { SubagentSpawnPlan } from '#/features/subagent/session/spawn';
 import type { SessionSwarmRunResult, SessionSwarmTask } from './sessionSwarm';
+import type { SwarmProgress } from './swarmProgress';
 
 export interface AgentRunAttemptOptions {
   readonly parentToolCallId: string;
@@ -60,6 +61,8 @@ export type AgentRunSuspendedEvent = {
   readonly task: QueuedAgentRunTask;
   readonly agentId: string;
   readonly reason: string;
+  readonly attempt?: number;
+  readonly retryAt?: number;
 };
 
 export type AgentRunAbandonedEvent = {
@@ -108,6 +111,7 @@ export type AgentRunBatchOptions<T = unknown> = {
   readonly signal?: AbortSignal;
   readonly onStarted?: (task: QueuedAgentRunTask<T>, handle: AgentRunAttemptHandle) => void;
   readonly onSettled?: (result: AgentRunResult<T>) => void;
+  readonly onProgress?: (progress: SwarmProgress) => void;
 };
 
 export class AgentRunBatch<T> {
