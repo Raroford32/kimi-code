@@ -1285,6 +1285,7 @@ function pushToolCall(
     const isOpen = isToolCardOpen(state, tool.id, tool.defaultExpanded === true && canExpand);
     builder.pushBlock(t('tools.label.bash'));
     if (command && !isOpen) builder.pushBlock(command);
+    if (tool.waitsForMemory) builder.pushBlock(t('tools.output.waitingForMemory'));
     if (tool.timing) builder.pushBlock(tool.timing);
     if (!isOpen) return;
     if (command) {

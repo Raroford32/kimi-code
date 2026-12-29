@@ -467,6 +467,17 @@ describe('mounted component DOM vs offscreen search model parity', () => {
     }
   });
 
+  it('matches the mounted row of a command that waits for memory against offscreen turnSearchText', async () => {
+    const tool: ToolCall = { id: 'bash-waits', name: 'Bash', arg: '{"command":"pnpm build"}', status: 'running', waitsForMemory: true, timing: '12s' };
+    mountComponent(BashTool, { tool });
+    await nextTick();
+    const turn: ChatTurn = { id: 'a-bash-waits', role: 'assistant', no: 1, text: '', blocks: [{ kind: 'tool', tool }] };
+    for (const q of [msg('tools.output.waitingForMemory'), '12s', 'pnpm build']) {
+      expect(domCount(host, q), q).toBeGreaterThan(0);
+      expect(modelCount(turn, q), q).toBe(domCount(host, q));
+    }
+  });
+
   it('matches mounted EditTool diff block boundaries and OutputPanel line boundaries', async () => {
     const editTool: ToolCall = {
       id: 'edit-parity',
