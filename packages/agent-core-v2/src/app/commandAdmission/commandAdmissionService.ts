@@ -155,9 +155,8 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
   private startedLastAt = 0;
   private mostAtOnce = Number.POSITIVE_INFINITY;
   private busy = false;
-  /** For how long this process had waited for a CPU when the commands were last looked at, and for which share of the time lately. */
-  private waitedMs: number | undefined;
-  private waitShare = 0;
+  /** For how long this process had waited for a CPU when it last read that, and for which share of the time lately. */
+  private cpuWait = { readAt: Number.NEGATIVE_INFINITY, totalMs: undefined as number | undefined, share: 0 };
   private looking = false;
   private lookedAt = 0;
   private nextLookAt = 0;
@@ -217,10 +216,7 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
 
   private start(command: Command, overtook = false): AdmittedCommand {
     const now = performance.now();
-    if (this.running.size === 0) {
-      this.lookedAt = now;
-      this.waitedMs = this.host.readCpuWaitMs();
-    }
+    if (this.running.size === 0) this.lookedAt = now;
     const quick = this.isQuick(command);
     const commandCpus = this.processes.agentCommandCpus;
     const running: RunningCommand = {
@@ -353,8 +349,20 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
     const most = this.cpus * WANTED_FOR_EACH_CPU;
     const growth = this.running.size * LARGEST_GROWTH_BETWEEN_LOOKS;
     // Fewer at a time the closer the limit is, and none beyond it.
-    if (this.totals.unseen >= Math.max(most, growth) * (1 - this.waitShare / LARGEST_SHARE_OF_TIME_WAITING_FOR_CPU)) return false;
+    if (this.totals.unseen >= Math.max(most, growth) * (1 - this.readCpuWaitShare() / LARGEST_SHARE_OF_TIME_WAITING_FOR_CPU)) return false;
     return others.expected + expected <= Math.max(most - others.wanted, (1 - others.wanted / most) * growth * CPUS_OF_NEW_KIND);
+  }
+
+  private readCpuWaitShare(): number {
+    const now = performance.now();
+    const elapsedMs = now - this.cpuWait.readAt;
+    if (elapsedMs < LOOK_INTERVAL_MS) return this.cpuWait.share;
+    const before = this.cpuWait;
+    const totalMs = this.host.readCpuWaitMs();
+    const share = totalMs === undefined || before.totalMs === undefined ? 0 : (totalMs - before.totalMs) / elapsedMs;
+    // It counts at once and fades slowly, because this process has nothing to do now and then, and then does not wait either.
+    this.cpuWait = { readAt: now, totalMs, share: Math.max(share, before.share * 0.5 ** (elapsedMs / CPU_WAIT_HALF_LIFE_MS)) };
+    return this.cpuWait.share;
   }
 
   private get totals(): Totals {
@@ -465,11 +473,10 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
     const leaders = new Set([...this.running].flatMap(({ pid }) => pid ?? []));
     if (!worthIt || leaders.size === 0 || this.host.readMemory().length === 0) return;
     this.looking = true;
-    const waitedMs = this.host.readCpuWaitMs();
     void this.host.measureSessions(leaders).then((measured) => {
       this.looking = false;
       if (this._store.isDisposed) return;
-      this.learnFrom(measured, now, waitedMs);
+      this.learnFrom(measured, now);
       this.startWaiting();
     }, (error: unknown) => {
       this.looking = false;
@@ -478,10 +485,8 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
     });
   }
 
-  private learnFrom({ uses, tookMs }: SessionUses, now: number, waitedMs: number | undefined): void {
+  private learnFrom({ uses, tookMs }: SessionUses, now: number): void {
     const elapsedMs = now - this.lookedAt;
-    // Meanwhile, all commands that it saw have ended, and another one has started.
-    if (elapsedMs <= 0) return;
     this.lookedAt = now;
     this.nextLookAt = now + tookMs / LARGEST_SHARE_OF_TIME_LOOKING;
     this.knownTotals = undefined;
@@ -489,6 +494,7 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
     for (const running of this.running) {
       const use = running.pid === undefined ? undefined : uses.get(running.pid);
       const sinceMs = Math.min(elapsedMs, now - running.startedAt);
+      // It can have started while this look was under way.
       if (use === undefined || sinceMs <= 0) continue;
       const cpuMs = Math.max(0, use.cpuMs - running.cpuMs);
       running.wantedCpus = Math.min(running.share?.size ?? this.cpus, Math.max(use.runnable, cpuMs / sinceMs));
@@ -502,10 +508,6 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
       running.peakBytes = Math.max(running.peakBytes, use.bytes);
     }
     this.busy = used > BUSY_CPUS;
-    const waitShare = waitedMs === undefined || this.waitedMs === undefined ? 0 : (waitedMs - this.waitedMs) / elapsedMs;
-    // It counts at once and fades slowly, because this process has nothing to do now and then, and then does not wait either.
-    this.waitShare = Math.max(waitShare, this.waitShare * 0.5 ** (elapsedMs / CPU_WAIT_HALF_LIFE_MS));
-    this.waitedMs = waitedMs;
   }
 
   private watch(): void {
@@ -528,7 +530,7 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
       waiting: this.waiting.size,
       cpus: this.cpus,
       wantedCpus: Math.round(this.totals.all.wanted),
-      cpuWaitPercent: Math.round(this.waitShare * 100),
+      cpuWaitPercent: Math.round(this.cpuWait.share * 100),
       availableMb: this.host.readMemory().map(({ availableBytes }) => Math.round(availableBytes / MB)),
     });
   }

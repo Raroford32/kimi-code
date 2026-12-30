@@ -316,6 +316,15 @@ describe('commands that need more CPU time together than there is', () => {
     expect([started.slice(5), waited]).toEqual([['grep -r TODO /', 'grep -r TODO /', 'git log'], ['grep -r TODO /', 'grep -r TODO /']]);
   });
 
+  it('get fewer CPUs when others wait, even if only one runs at a time', async () => {
+    const { run, pass, running, started } = open(new Machine(128, 64_000, 57_000), { commandCpus: range(124) });
+    for (let index = 0; index < 40; index += 1) void run({ command: `make ${String(index)}`, cpuS: 10, mb: 5000 });
+    await pass(0);
+    expect([started, running.get('make 0')!.admitted.cpus]).toEqual([['make 0'], undefined]);
+    await pass(11);
+    expect([started, running.get('make 1')!.admitted.cpus]).toEqual([['make 0', 'make 1'], range(8)]);
+  });
+
   it('get fewer CPUs the more of them run, so that they start fewer workers', async () => {
     const { service, pass } = open(new Machine(128, plenty, 2500), { commandCpus: range(124) });
     const admitted = [];
@@ -340,6 +349,8 @@ describe('commands that need more CPU time together than there is', () => {
     await pass(15);
     expect(machine.processes.size).toBeGreaterThan(20);
     expect(machine.processes.size).toBeLessThan(40);
+    await pass(45);
+    expect(machine.processes.size).toBeGreaterThan(40);
   });
 
   it.each([
@@ -369,9 +380,11 @@ describe('commands that need more CPU time together than there is', () => {
     const machine = new Machine(4, plenty, 2500);
     machine.takenByOthers = 0.9;
     const { run, pass, started } = open(machine);
-    for (let index = 0; index < 20; index += 1) void run(test(100));
+    for (let index = 0; index < 20; index += 1) void run(test(2));
     await pass(5);
     expect(started).toHaveLength(4);
+    await pass(20);
+    expect([started.length, machine.processes.size]).toEqual([8, 4]);
   });
 
   it('all start within seconds while they only wait for something', async () => {
@@ -427,6 +440,20 @@ describe('a command that has to wait', () => {
     machine.end(first!.pid, 0);
     await pass(0);
     expect(started.slice(22)).toEqual(['pnpm build']);
+  });
+
+  it('is not overtaken by one in the background that would take the memory it waits for', async () => {
+    const { run, pass, swarm, started } = open(new Machine(4, 16_000, 2500));
+    const lint: Work = { command: 'pnpm lint', cpuS: 1, mb: 1000 };
+    await swarm(1, () => [{ command: 'pnpm build', cpuS: 1, mb: 7000 }, lint]);
+    void run({ command: 'pnpm build', cpuS: 8, mb: 7000 });
+    await pass(2);
+    void run({ command: 'pnpm build', cpuS: 1, mb: 7000 });
+    void run({ ...lint, background: true });
+    await pass(3);
+    expect(started.slice(3)).toEqual([]);
+    await pass(10);
+    expect(started.slice(3)).toEqual(['pnpm build', 'pnpm lint']);
   });
 
   it('is overtaken by a kind of command that has always ended soon, by more of them the longer it does', async () => {
