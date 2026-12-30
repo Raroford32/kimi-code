@@ -119,7 +119,6 @@ function open(machine: Machine, { task = {}, measurable = true, commandCpus }: {
     measureSessions: async (leaders) => machine.look(leaders),
     parallelism: machine.cores,
     readCpuWaitMs: () => (measurable ? machine.waitedMs : undefined),
-    readOwnCpuMs: () => machine.ownCpus * performance.now(),
   });
   const started: string[] = [];
   const waited: string[] = [];
@@ -359,16 +358,6 @@ describe('commands that need more CPU time together than there is', () => {
     expect(machine.processes.size).toBe(hogs);
   });
 
-  it('are not mistaken for ones that something else keeps from the CPU when they have just started', async () => {
-    const machine = new Machine(4, plenty, 2500);
-    const { run, pass, started } = open(machine);
-    void run(test(100, 1, 'pnpm lint'));
-    await pass(0.45);
-    for (let index = 0; index < 40; index += 1) void run(test(100));
-    await pass(3);
-    expect(started.length).toBeLessThanOrEqual(8);
-  });
-
   it('do not add up while this process has nothing to do for a moment', async () => {
     const machine = new Machine(4, plenty, 2500);
     machine.pauseMs = 1000;
@@ -382,7 +371,7 @@ describe('commands that need more CPU time together than there is', () => {
     const { run, pass, started } = open(machine);
     for (let index = 0; index < 20; index += 1) void run(test(100));
     await pass(5);
-    expect(started).toHaveLength(20);
+    expect(started).toHaveLength(4);
   });
 
   it('all start within seconds while they only wait for something', async () => {
