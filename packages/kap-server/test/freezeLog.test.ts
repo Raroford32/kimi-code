@@ -26,6 +26,7 @@ function open() {
     },
     readPressure: () => PRESSURE,
   });
+  log.start();
   return { log, lines, watching, freeze: (parts: Partial<EventLoopFreeze>) => tell(freeze(parts)) };
 }
 
@@ -58,4 +59,9 @@ it('names its own work where the system does not tell more', () => {
   const { lines, freeze: freezes } = open();
   freezes({ workMs: 600, cpuWaitMs: undefined, blockedMs: undefined });
   expect(lines[0]).toEqual([expect.any(String), expect.objectContaining({ mostly: 'own_work', cpu_wait_ms: 0, blocked_ms: 0 })]);
+});
+
+it('can be disposed when the server never got to start it', () => {
+  new FreezeLog({ log: { warn: () => {} } }).dispose();
+  expect(vi.getTimerCount()).toBe(0);
 });

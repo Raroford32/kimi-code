@@ -19,19 +19,21 @@ export interface FreezeLogOptions {
 }
 
 export class FreezeLog implements IDisposable {
-  private readonly watch: IDisposable;
+  private watching: IDisposable | undefined;
   private unreported: EventLoopFreeze[] = [];
   private pause: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly options: FreezeLogOptions) {
-    this.watch = (options.watch ?? watchEventLoopFreezes)(LONGER_THAN_MS, (freeze) => {
+  constructor(private readonly options: FreezeLogOptions) {}
+
+  start(): void {
+    this.watching ??= (this.options.watch ?? watchEventLoopFreezes)(LONGER_THAN_MS, (freeze) => {
       this.unreported.push(freeze);
       if (this.pause === undefined) this.report();
     });
   }
 
   dispose(): void {
-    this.watch.dispose();
+    this.watching?.dispose();
     clearTimeout(this.pause);
   }
 

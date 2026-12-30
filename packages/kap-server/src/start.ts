@@ -413,11 +413,11 @@ export async function startServer(opts: ServerStartOptions): Promise<RunningServ
   prepareAppShutdown(core);
   const appendLogStore = core.accessor.get(IAppendLogStore);
   let memorySampler: EngineMemorySampler | undefined;
-  let freezeLog: FreezeLog | undefined;
+  const freezeLog = new FreezeLog({ log: core.accessor.get(ILogService) });
 
   const close = async (): Promise<void> => {
     memorySampler?.dispose();
-    freezeLog?.dispose();
+    freezeLog.dispose();
     await rpcServer?.close();
     configChangedPublisher.close();
     await pluginMcpCaller.close();
@@ -769,7 +769,7 @@ export async function startServer(opts: ServerStartOptions): Promise<RunningServ
   sessionIdleReaper.start();
   managedIdleExit?.start();
   const engineLog = core.accessor.get(ILogService);
-  freezeLog = new FreezeLog({ log: engineLog });
+  freezeLog.start();
   if (engineLog.level === 'info' || engineLog.level === 'debug') {
     try {
       memorySampler = new EngineMemorySampler({
