@@ -46,6 +46,10 @@ class Machine {
   keepsFree = false;
   /** For which share of the time it waits while commands keep all CPUs busy, whatever their weight. */
   waitsForCommands = 0;
+  /** For which share of the time it waits because of each command, however little that needs, because all of them wake up again and again. */
+  waitsForEach = 0;
+  /** How many CPUs this process uses itself. */
+  ownCpus = 0;
   /** The share of all CPUs that other programs take, which do not give way. */
   takenByOthers = 0;
   /** This process has nothing to do in every other period of this length. */
@@ -70,8 +74,8 @@ class Machine {
     const threads = busy.reduce((sum, { work }) => sum + (work.threads ?? 1), 0);
     const load = this.keepsFree ? 0 : threads / this.cores / 100;
     const pauses = this.pauseMs > 0 && Math.floor(performance.now() / this.pauseMs) % 2 === 1;
-    if (!pauses) this.waitedMs += TICK_MS * Math.max(this.takenByOthers, threads < this.cores ? 0 : this.waitsForCommands, load / (1 + load));
-    const left = this.cores * (1 - this.takenByOthers);
+    if (!pauses) this.waitedMs += TICK_MS * Math.max(this.takenByOthers, threads < this.cores ? 0 : this.waitsForCommands, load / (1 + load), Math.min(0.9, busy.length * this.waitsForEach));
+    const left = (this.cores - this.ownCpus) * (1 - this.takenByOthers);
     for (const process of busy) process.cpuS += (process.work.threads ?? 1) * Math.min(1, left / threads) * (TICK_MS / 1000);
     for (const process of this.processes.values()) process.bytes = process.work.mb * MB * Math.min(1, process.cpuS / (process.work.growS ?? 0.1));
     while (this.usedBytes > this.totalMb * MB && this.processes.size > 0) {
@@ -115,6 +119,7 @@ function open(machine: Machine, { task = {}, measurable = true, commandCpus }: {
     measureSessions: async (leaders) => machine.look(leaders),
     parallelism: machine.cores,
     readCpuWaitMs: () => (measurable ? machine.waitedMs : undefined),
+    readOwnCpuMs: () => machine.ownCpus * performance.now(),
   });
   const started: string[] = [];
   const waited: string[] = [];
@@ -275,6 +280,15 @@ describe('commands that need more CPU time together than there is', () => {
     for (let member = 0; member < members; member += 1) void run(test(10_000));
     await pass(20);
     expect(started).toHaveLength(cores);
+  });
+
+  it.each([0, 1.5, 2.2])('wait for each other also when each needs little, but hundreds of them keep this process waiting, which uses %d of 4 CPUs itself', async (ownCpus) => {
+    const machine = new Machine(4, plenty, 2500);
+    machine.waitsForEach = 0.0003;
+    machine.ownCpus = ownCpus;
+    const seconds = await open(machine).swarm(1000, () => [{ command: 'python3 report.py', cpuS: 0.6, mb: 6, threads: 0.0067 }]);
+    expect(machine.mostAtOnce).toBeLessThan(450);
+    expect(seconds).toBeLessThan(700);
   });
 
   it('take turns on a large machine, instead of slowing each other down with eight threads for each CPU', async () => {
