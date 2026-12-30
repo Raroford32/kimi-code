@@ -3,6 +3,15 @@ import type { Session, WorkspaceGroup } from './types';
 
 export type RowMemo<T> = (next: readonly T[]) => T[];
 
+export function memoByList<T, R>(derive: (list: readonly T[]) => R): (list: readonly T[]) => R {
+  const results = new WeakMap<readonly T[], { readonly value: R }>();
+  return (list) => {
+    let result = results.get(list);
+    if (result === undefined) results.set(list, (result = { value: derive(list) }));
+    return result.value;
+  };
+}
+
 function shallowEqualRow<T>(a: T, b: T): boolean {
   return shallowEqualRecord(a as Record<string, unknown>, b as Record<string, unknown>);
 }

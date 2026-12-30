@@ -124,6 +124,19 @@ Web 支持的斜杠命令见上文 [常用斜杠命令](#常用斜杠命令)，�
 如果用 systemd 运行 `kimi web`，请在单元文件的 `[Service]` 部分加上 `OOMPolicy=continue`。在 Linux 上内存用尽时，系统会先结束 Agent 的命令再轮到服务，但 systemd 默认会因此停止整个服务。
 :::
 
+### 服务响应变慢怎么办
+
+如果服务有半秒或更长时间没有响应，它会在 `~/.kimi-code/logs/kimi-code.log` 里写入一行 `the server did not respond for a while`。其中的 `mostly` 字段给出主要原因：
+
+| `mostly` | 发生了什么 | 处理方法 |
+| --- | --- | --- |
+| `cpu_wait` | 其他程序占用了 CPU | 关闭其他程序，或减少同时运行的 subagent |
+| `own_work` | 服务自身一次要处理的工作太多 | 减少同时运行的 subagent |
+| `garbage_collection` | 服务正在释放不再需要的内存 | 减少同时运行的 subagent，或新建会话 |
+| `blocked` | 服务在等待磁盘或空闲内存 | 检查磁盘是否过慢或已满，以及是否有程序占用大量内存 |
+
+减少同时运行的 subagent 时，设置 [`KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY`](../configuration/env-vars.md#运行时开关)。
+
 ## 下一步
 
 - [print 模式](../reference/kimi-command.md#print-模式) — 单次执行、结构化输出与退出码

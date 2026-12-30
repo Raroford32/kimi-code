@@ -11,7 +11,10 @@ export interface HostReading {
   readonly liveHeapPercent: number | undefined;
   readonly heapCollections: number;
   readonly memory: readonly MemoryRoom[];
+  /** The longest that the event loop was late since the last reading. The mean hides freezes: it was 20 ms for one of half a second. */
   readonly loopDelayMs: number;
+  /** The share of that time in which the event loop was not idle, which includes waiting for a CPU. */
+  readonly loopBusyPercent: number;
 }
 
 export interface HostReader extends IDisposable {
@@ -28,14 +31,19 @@ export function openHostReader(): HostReader {
   const loopDelay = monitorEventLoopDelay({ resolution: LOOP_DELAY_RESOLUTION_MS });
   loopDelay.enable();
   let readAt = performance.now();
+  let loopUse = performance.eventLoopUtilization();
 
-  const takeLoopDelayMs = (): number => {
+  const takeLoop = (): Pick<HostReading, 'loopDelayMs' | 'loopBusyPercent'> => {
     const now = performance.now();
-    const elapsedMs = now - readAt;
-    readAt = now;
-    const delayMs = loopDelay.count === 0 ? elapsedMs : loopDelay.mean / NS_PER_MS;
+    const delayMs = loopDelay.count === 0 ? now - readAt : loopDelay.max / NS_PER_MS;
     loopDelay.reset();
-    return Math.max(0, delayMs - LOOP_DELAY_RESOLUTION_MS);
+    readAt = now;
+    const before = loopUse;
+    loopUse = performance.eventLoopUtilization();
+    return {
+      loopDelayMs: Math.max(0, delayMs - LOOP_DELAY_RESOLUTION_MS),
+      loopBusyPercent: performance.eventLoopUtilization(loopUse, before).utilization * 100,
+    };
   };
 
   return {
@@ -45,7 +53,7 @@ export function openHostReader(): HostReader {
         : (liveHeapBytes / getHeapStatistics().heap_size_limit) * 100,
       heapCollections,
       memory: readMemory(),
-      loopDelayMs: takeLoopDelayMs(),
+      ...takeLoop(),
     }),
     dispose: () => {
       liveHeap.dispose();

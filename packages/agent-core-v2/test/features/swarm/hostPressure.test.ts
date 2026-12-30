@@ -2,6 +2,7 @@ import { until } from '@moonshot-ai/testkit/fixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { IConfigService } from '#/app/config/config';
+import type { HostPressure } from '#/features/swarm/app/hostPressure';
 import { HostPressureService } from '#/features/swarm/app/hostPressureService';
 import { openHostReader, type HostReading } from '#/features/swarm/app/hostReader';
 import type { SwarmConfig } from '#/features/swarm/configSection';
@@ -15,6 +16,7 @@ const CALM: HostReading = {
   heapCollections: 1,
   memory: [{ availableBytes: 12 * GB, totalBytes: 16 * GB }],
   loopDelayMs: 1,
+  loopBusyPercent: 60,
 };
 
 describe('host pressure', () => {
@@ -38,14 +40,14 @@ describe('host pressure', () => {
         return { read: () => reading, dispose: () => { open -= 1; } };
       },
     );
-    const told: boolean[] = [];
+    const told: HostPressure[] = [];
     return {
       service,
       told,
-      watch: () => service.watch((high) => told.push(high)),
+      watch: () => service.watch((pressure) => told.push(pressure)),
       readers: () => open,
       configure: (next: SwarmConfig) => { config = next; },
-      async reads(change: Partial<HostReading>): Promise<boolean[]> {
+      async reads(change: Partial<HostReading>): Promise<HostPressure[]> {
         reading = { ...CALM, heapCollections: reading.heapCollections, ...change };
         told.length = 0;
         await vi.advanceTimersByTimeAsync(1000);
@@ -57,17 +59,17 @@ describe('host pressure', () => {
   const memory = (availableBytes: number, totalBytes = 16 * GB) => ({ memory: [{ availableBytes, totalBytes }] });
 
   it.each([
-    { what: 'the live heap', high: { liveHeapPercent: 70, heapCollections: 2 }, between: { liveHeapPercent: 65, heapCollections: 3 }, over: { liveHeapPercent: 59, heapCollections: 4 } },
-    { what: 'free memory', high: memory(1.5 * GB), between: memory(2 * GB), over: memory(2.5 * GB) },
-    { what: 'free memory on a large machine', high: memory(3.9 * GB, 512 * GB), between: memory(5 * GB, 512 * GB), over: memory(6.1 * GB, 512 * GB) },
-    { what: 'the event loop', high: { loopDelayMs: 250 }, between: { loopDelayMs: 150 }, over: { loopDelayMs: 99 } },
-  ])('of $what begins at its limit and ends only well before it', async ({ high, between, over }) => {
+    { what: 'the live heap', pressure: 'full', high: { liveHeapPercent: 70, heapCollections: 2 }, between: { liveHeapPercent: 65, heapCollections: 3 }, over: { liveHeapPercent: 59, heapCollections: 4 } },
+    { what: 'free memory', pressure: 'full', high: memory(1.5 * GB), between: memory(2 * GB), over: memory(2.5 * GB) },
+    { what: 'free memory on a large machine', pressure: 'full', high: memory(3.9 * GB, 512 * GB), between: memory(5 * GB, 512 * GB), over: memory(6.1 * GB, 512 * GB) },
+    { what: 'the event loop', pressure: 'slow', high: { loopDelayMs: 250 }, between: { loopDelayMs: 150 }, over: { loopDelayMs: 99 } },
+  ])('of $what begins at its limit and ends only well before it', async ({ pressure, high, between, over }) => {
     const { watch, reads } = host();
     watch();
     expect(await reads(between)).toEqual([]);
-    expect(await reads(high)).toEqual([true]);
-    expect(await reads(between)).toEqual([true]);
-    expect(await reads(over)).toEqual([false]);
+    expect(await reads(high)).toEqual([pressure]);
+    expect(await reads(between)).toEqual([pressure]);
+    expect(await reads(over)).toEqual(['none']);
     expect(await reads(between)).toEqual([]);
   });
 
@@ -76,19 +78,19 @@ describe('host pressure', () => {
     watch();
     expect(await reads({ liveHeapPercent: undefined, heapCollections: 0 })).toEqual([]);
     expect(await reads({ memory: [{ availableBytes: 40 * GB, totalBytes: 64 * GB }, { availableBytes: 300 * MB, totalBytes: 2 * GB }] })).toEqual([]);
-    expect(await reads({ memory: [{ availableBytes: 40 * GB, totalBytes: 64 * GB }, { availableBytes: 200 * MB, totalBytes: 2 * GB }] })).toEqual([true]);
+    expect(await reads({ memory: [{ availableBytes: 40 * GB, totalBytes: 64 * GB }, { availableBytes: 200 * MB, totalBytes: 2 * GB }] })).toEqual(['full']);
   });
 
   it('is confirmed by each reading, but for the heap only by a new collection', async () => {
     const { watch, reads } = host();
     watch();
-    expect(await reads({ liveHeapPercent: 80, heapCollections: 2 })).toEqual([true]);
+    expect(await reads({ liveHeapPercent: 80, heapCollections: 2 })).toEqual(['full']);
     expect(await reads({ liveHeapPercent: 80, heapCollections: 2 })).toEqual([]);
-    expect(await reads({ liveHeapPercent: 80, heapCollections: 3 })).toEqual([true]);
-    expect(await reads({ liveHeapPercent: 80, heapCollections: 3, loopDelayMs: 900 })).toEqual([true]);
-    expect(await reads({ liveHeapPercent: 80, heapCollections: 3, loopDelayMs: 900 })).toEqual([true]);
+    expect(await reads({ liveHeapPercent: 80, heapCollections: 3 })).toEqual(['full']);
+    expect(await reads({ liveHeapPercent: 80, heapCollections: 3, loopDelayMs: 900 })).toEqual(['full']);
+    expect(await reads({ liveHeapPercent: 80, heapCollections: 3, loopDelayMs: 900 })).toEqual(['full']);
     expect(await reads({ liveHeapPercent: 80, heapCollections: 3 })).toEqual([]);
-    expect(await reads({ liveHeapPercent: 20, heapCollections: 4 })).toEqual([false]);
+    expect(await reads({ liveHeapPercent: 20, heapCollections: 4 })).toEqual(['none']);
   });
 
   it.each([
@@ -101,26 +103,34 @@ describe('host pressure', () => {
     expect(await reads(reading)).toEqual([]);
   });
 
+  it('does not come from one pause of a server that has little else to do', async () => {
+    const { watch, reads } = host();
+    watch();
+    expect(await reads({ loopDelayMs: 300, loopBusyPercent: 35 })).toEqual([]);
+    expect(await reads({ loopDelayMs: 500, loopBusyPercent: 52 })).toEqual(['slow']);
+    expect(await reads({ loopDelayMs: 300, loopBusyPercent: 35 })).toEqual(['none']);
+  });
+
   it('follows the limits the user set', async () => {
     const { watch, reads } = host({ maxHeapPercent: 40, minAvailableMemoryMb: 6000, maxLoopDelayMs: 50 });
     watch();
-    expect(await reads({ liveHeapPercent: 41, heapCollections: 2 })).toEqual([true]);
-    expect(await reads({ liveHeapPercent: 10, heapCollections: 3 })).toEqual([false]);
-    expect(await reads(memory(5999 * MB))).toEqual([true]);
-    expect(await reads(memory(9001 * MB))).toEqual([false]);
-    expect(await reads({ loopDelayMs: 51 })).toEqual([true]);
+    expect(await reads({ liveHeapPercent: 41, heapCollections: 2 })).toEqual(['full']);
+    expect(await reads({ liveHeapPercent: 10, heapCollections: 3 })).toEqual(['none']);
+    expect(await reads(memory(5999 * MB))).toEqual(['full']);
+    expect(await reads(memory(9001 * MB))).toEqual(['none']);
+    expect(await reads({ loopDelayMs: 51 })).toEqual(['slow']);
   });
 
   it('ends at once when the user raises the limit that a running swarm waits for', async () => {
     const { watch, reads, configure } = host();
     watch();
-    expect(await reads({ loopDelayMs: 300 })).toEqual([true]);
+    expect(await reads({ loopDelayMs: 300 })).toEqual(['slow']);
     configure({ maxLoopDelayMs: 1000 });
-    expect(await reads({ loopDelayMs: 300 })).toEqual([false]);
+    expect(await reads({ loopDelayMs: 300 })).toEqual(['none']);
     configure({ maxLoopDelayMs: 200 });
-    expect(await reads({ loopDelayMs: 300 })).toEqual([true]);
+    expect(await reads({ loopDelayMs: 300 })).toEqual(['slow']);
     configure({ maxLoopDelayMs: 0 });
-    expect(await reads({ loopDelayMs: 300 })).toEqual([false]);
+    expect(await reads({ loopDelayMs: 300 })).toEqual(['none']);
   });
 
   it('is read only while a swarm runs, and a swarm that starts under pressure is told at once', async () => {
@@ -129,13 +139,13 @@ describe('host pressure', () => {
     const first = watch();
     expect([readers(), vi.getTimerCount()]).toEqual([1, 1]);
     await reads({ loopDelayMs: 500 });
-    const second: boolean[] = [];
-    const other = service.watch((high) => second.push(high));
-    expect(second).toEqual([true]);
+    const second: HostPressure[] = [];
+    const other = service.watch((pressure) => second.push(pressure));
+    expect(second).toEqual(['slow']);
     first.dispose();
     told.length = 0;
     await reads({ loopDelayMs: 500 });
-    expect([told, second, readers()]).toEqual([[], [true, true], 1]);
+    expect([told, second, readers()]).toEqual([[], ['slow', 'slow'], 1]);
     other.dispose();
     expect([readers(), vi.getTimerCount()]).toEqual([0, 0]);
   });
@@ -148,7 +158,11 @@ describe('the readings of this machine', () => {
       reader.read();
       const blockedUntil = performance.now() + 250;
       while (performance.now() < blockedUntil);
-      await until('the blocked event loop to be measured', () => reader.read().loopDelayMs > 50, { intervalMs: 1 });
+      const frozen = await until('the frozen event loop to be measured', () => {
+        const reading = reader.read();
+        return reading.loopDelayMs > 200 ? reading : undefined;
+      }, { intervalMs: 1 });
+      expect(frozen.loopBusyPercent).toBeGreaterThan(90);
       expect(reader.read().memory.length > 0).toBe(process.platform !== 'darwin');
 
       const fill = (): unknown[] => Array.from({ length: 200_000 }, (_, index) => ({ index, text: String(index) }));

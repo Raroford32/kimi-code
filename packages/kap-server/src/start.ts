@@ -96,6 +96,7 @@ import { HostBridgeManager, hostSnapshots } from './services/hosts/hostBridgeMan
 import { matchHostProxyPath, proxyHostWebSocket, registerHostProxyRoutes } from './services/hosts/hostProxy';
 import { DEFAULT_MANAGED_IDLE_EXIT_MS, ManagedIdleExit } from './services/managedIdleExit';
 import { EngineMemorySampler } from './services/engineMemorySampler';
+import { FreezeLog } from './services/freezeLog';
 import { SessionIdleReaper, closeIdleSessions, resolveSessionIdleReclaimMs } from './services/sessionIdleReaper';
 import { heldPromptDispatcher } from './routes/heldPromptDispatcher';
 import { SessionWorktreeService } from './services/worktrees/sessionWorktreeService';
@@ -412,9 +413,11 @@ export async function startServer(opts: ServerStartOptions): Promise<RunningServ
   prepareAppShutdown(core);
   const appendLogStore = core.accessor.get(IAppendLogStore);
   let memorySampler: EngineMemorySampler | undefined;
+  const freezeLog = new FreezeLog({ log: core.accessor.get(ILogService) });
 
   const close = async (): Promise<void> => {
     memorySampler?.dispose();
+    freezeLog.dispose();
     await rpcServer?.close();
     configChangedPublisher.close();
     await pluginMcpCaller.close();
@@ -766,6 +769,7 @@ export async function startServer(opts: ServerStartOptions): Promise<RunningServ
   sessionIdleReaper.start();
   managedIdleExit?.start();
   const engineLog = core.accessor.get(ILogService);
+  freezeLog.start();
   if (engineLog.level === 'info' || engineLog.level === 'debug') {
     try {
       memorySampler = new EngineMemorySampler({

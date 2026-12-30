@@ -24,7 +24,7 @@ import type { FinishReason } from '@moonshot-ai/core/llm/response';
 import { emptyUsage, type TokenUsage } from '@moonshot-ai/core/llm/usage';
 import { PromptAborted, PromptCompleted, PromptQueued } from '#/agent/prompt/promptEvents';
 import type { AgentTaskInfo } from '#/features/task/agent/task';
-import { taskKey, TaskStarted } from '#/features/task/agent/taskOps';
+import { taskIn, taskKey, TaskStarted } from '#/features/task/agent/taskOps';
 import {
   buildAgentTaskNotification,
   IAgentTaskOutputService,
@@ -551,7 +551,7 @@ export class AgentExternalHooksService extends Service implements IAgentExternal
   }
 
   private async notifyTaskNotification(origin: TaskOrigin): Promise<void> {
-    const task = this.states.get(taskKey).get(origin.taskId);
+    const task = taskIn(this.states.get(taskKey), origin.taskId);
     if (task === undefined) return;
     const answer = task.kind === 'question'
       ? await this.taskOutputs.readTaskOutputSnapshot(task.taskId, QUESTION_ANSWER_INLINE_BYTES)

@@ -59,7 +59,7 @@ function toSwarmMember(task: AppTask): SwarmMember {
   return member;
 }
 
-function inSwarmOrder(members: readonly SwarmMember[]): SwarmMember[] {
+export function inSwarmOrder(members: readonly SwarmMember[]): SwarmMember[] {
   return members.toSorted((a, b) => a.swarmIndex - b.swarmIndex || a.id.localeCompare(b.id));
 }
 
@@ -75,7 +75,7 @@ function emptyCounts(): Record<AppSubagentPhase, number> {
   };
 }
 
-export function buildSwarmGroups(tasks: AppTask[]): SwarmGroup[] {
+export function buildSwarmGroups(tasks: readonly AppTask[]): SwarmGroup[] {
   const buckets = new Map<string, SwarmMember[]>();
 
   for (const task of tasks) {
@@ -102,7 +102,7 @@ export function buildSwarmGroups(tasks: AppTask[]): SwarmGroup[] {
     });
 }
 
-export function countSwarmMembers(groups: SwarmGroup[]): { done: number; total: number } {
+export function countSwarmMembers(groups: readonly SwarmGroup[]): { done: number; total: number } {
   let done = 0;
   let total = 0;
   for (const group of groups) {

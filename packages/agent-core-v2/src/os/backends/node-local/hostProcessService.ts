@@ -7,6 +7,7 @@ import { Readable, type Writable } from 'node:stream';
 import spawn from 'cross-spawn';
 
 import { BufferedReadable } from '#/_base/execEnv/bufferedReadable';
+import { type CpuLayout, cpuList, readCpuLayout } from '#/_base/utils/cpuLayout';
 import {
   killProcessTree,
   killProcessTreeSync,
@@ -278,17 +279,36 @@ class HostProcess implements IHostProcess {
 export interface HostProcessServiceOptions {
   /** Starts commands without blocking this process. */
   readonly starter?: Pick<ProcessStarter, 'start'>;
-  /** Whether agent commands give way to this process for CPU time and memory. */
+  /** Whether agent commands give way to this process for CPU time and memory, and leave some CPUs to it on large machines. */
   readonly yieldingAgentCommands?: boolean;
 }
 
-// Applied before the command runs, so that everything it starts inherits both.
-const YIELD_TO_HOST = '{ echo 1000 >/proc/self/oom_score_adj; } 2>/dev/null; command -v nice >/dev/null 2>&1 && exec nice -n 19 "$@"; exec "$@"';
+// Applied before the command runs, so that everything it starts inherits it. The command also runs where one of these does not work.
+function yieldToHost(cpus: readonly number[] | undefined): string {
+  return [
+    '{ echo 1000 >/proc/self/oom_score_adj; } 2>/dev/null',
+    ...(cpus === undefined ? [] : [`taskset -pc ${cpuList(cpus)} $$ >/dev/null 2>&1`]),
+    'command -v nice >/dev/null 2>&1 && exec nice -n 19 "$@"',
+    'exec "$@"',
+  ].join('; ');
+}
 
 export class HostProcessService implements IHostProcessService {
   declare readonly _serviceBrand: undefined;
 
+  private readLayout: { readonly result: CpuLayout | undefined } | undefined;
+
   constructor(private readonly hostOptions: HostProcessServiceOptions = {}) {}
+
+  get agentCommandCpus(): readonly number[] | undefined {
+    return this.cpuLayout?.commandCpus;
+  }
+
+  private get cpuLayout(): CpuLayout | undefined {
+    if (this.hostOptions.yieldingAgentCommands !== true) return undefined;
+    this.readLayout ??= { result: readCpuLayout() };
+    return this.readLayout.result;
+  }
 
   /** Undefined when this process has to start the command itself, right away or because the helper is gone. */
   private startInHelper(
@@ -340,7 +360,8 @@ export class HostProcessService implements IHostProcessService {
     const shell = isWindows && WINDOWS_POSIX_SHELL.test(command) ? { path: command, id: randomUUID() } : undefined;
     const spawnOptions = shell === undefined ? options : { ...options, env: { ...options.env, [SHELL_ID_ENV]: shell.id } };
     const yielding = !isWindows && this.hostOptions.yieldingAgentCommands === true && options.agentCommand === true;
-    const [program, programArgs] = yielding ? ['/bin/sh', ['-c', YIELD_TO_HOST, 'sh', command, ...args]] : [command, args];
+    const cpus = options.cpus ?? (this.cpuLayout?.keptFree.length === 0 ? undefined : this.agentCommandCpus);
+    const [program, programArgs] = yielding ? ['/bin/sh', ['-c', yieldToHost(cpus), 'sh', command, ...args]] : [command, args];
     let child: StartedProcess;
     try {
       if (options.outputFile === undefined) {

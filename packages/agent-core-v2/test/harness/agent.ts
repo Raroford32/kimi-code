@@ -1350,7 +1350,7 @@ export class AgentTestContext {
           );
           reg.defineDescriptor(IGoalDeadlineScheduler, new SyncDescriptor(GoalDeadlineSchedulerService));
           reg.defineInstance(IHostPressureService, { _serviceBrand: undefined, watch: () => toDisposable(() => {}) });
-          reg.defineInstance(ICommandAdmissionService, { _serviceBrand: undefined, admit: async () => ({ started: () => {}, movedToBackground: () => {}, ended: () => undefined }) });
+          reg.defineInstance(ICommandAdmissionService, { _serviceBrand: undefined, admit: async () => ({ cpus: undefined, started: () => {}, movedToBackground: () => {}, ended: () => undefined }) });
           reg.defineInstance(IManagedPolicyOptions, {
             _serviceBrand: undefined,
             rootDir: `${TEST_HOME_DIR}/managed-policy`,

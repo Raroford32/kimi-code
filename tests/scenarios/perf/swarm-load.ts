@@ -19,6 +19,7 @@ const LOADS: Readonly<Record<string, SwarmLoad>> = {
   '512': { members: 512 },
   '1000': { members: 1_000 },
   rounds: { members: 127, rounds: [127, 127, 127, 127] },
+  steps: { members: 127, rounds: Array.from({ length: 30 }, () => 127), member: { toolSteps: 3, firstTokenMs: 300, deltasPerStep: 20 }, limitMs: 60 * MINUTE },
   resume: { members: 48, resumes: 2 },
   'parent-failure': { members: 40, interruption: { type: 'cancel-goal', afterReports: 0.3 } },
   cancel: { members: 40, interruption: { type: 'cancel', afterReports: 0.3 } },

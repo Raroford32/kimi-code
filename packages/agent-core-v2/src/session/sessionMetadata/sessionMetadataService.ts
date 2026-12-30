@@ -38,14 +38,26 @@ const META_KEY = 'state.json';
 // Not part of the session summary, so the read model does not change with them.
 const UNLISTED_FIELDS: ReadonlySet<string> = new Set(['agents', 'snapshot']);
 
+// Every save writes all agents of the session. With hundreds of them, one save for each new agent would keep the main thread busy for longer with every swarm.
+const AGENTS_SAVED_AT_ONCE = 500;
+const PAUSE_PER_SAVED_AGENT_MS = 0.1;
+
 interface AgentRegistrations {
   readonly agents: Map<string, AgentMeta>;
   readonly saved: Promise<void>;
 }
 
+/** Registrations that wait until the list is saved again. */
+interface PausedRegistrations {
+  readonly agents: Map<string, AgentMeta>;
+  readonly save: () => void;
+}
+
 const pendingWrites = new Set<Promise<void>>();
+const pausedSaves = new Set<() => void>();
 
 export async function drainSessionMetadataWrites(): Promise<void> {
+  for (const save of pausedSaves) save();
   await Promise.all(pendingWrites);
 }
 
@@ -77,6 +89,8 @@ export class SessionMetadata extends Service implements ISessionMetadata {
   private readonly scope: string;
   private updateQueue: Promise<void> = Promise.resolve();
   private waitingRegistrations: AgentRegistrations | undefined;
+  private pausedRegistrations: PausedRegistrations | undefined;
+  private registrationsPauseUntil = Number.NEGATIVE_INFINITY;
   private unsaved = false;
   private lockGeneration = 0;
   private refreshedGeneration = -1;
@@ -293,23 +307,49 @@ export class SessionMetadata extends Service implements ISessionMetadata {
   }
 
   registerAgent(agentId: string, meta: AgentMeta): Promise<void> {
-    const waiting = this.waitingRegistrations ?? this.enqueueRegistrations();
+    if (this.waitingRegistrations === undefined && performance.now() < this.registrationsPauseUntil) {
+      this.pausedRegistrations ??= this.pauseRegistrations();
+      this.pausedRegistrations.agents.set(agentId, meta);
+      this.data = { ...this.data, agents: addAgents(this.data.agents, [[agentId, meta]]) };
+      this.unsaved = true;
+      return Promise.resolve();
+    }
+    const waiting = this.waitingRegistrations ?? this.enqueueRegistrations(new Map());
     waiting.agents.set(agentId, meta);
     return waiting.saved;
   }
 
-  // Every write saves the whole document. Registrations that queue up while one is running therefore share the next one.
-  private enqueueRegistrations(): AgentRegistrations {
+  private pauseRegistrations(): PausedRegistrations {
     const agents = new Map<string, AgentMeta>();
+    const save = (): void => {
+      clearTimeout(timer);
+      pausedSaves.delete(save);
+      this.pausedRegistrations = undefined;
+      this.enqueueRegistrations(agents).saved.catch((error: unknown) => {
+        this.log.warn('saving new agents of the session failed', {
+          sessionId: this.ctx.sessionId,
+          agents: agents.size,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    };
+    const timer = setTimeout(save, this.registrationsPauseUntil - performance.now());
+    timer.unref?.();
+    pausedSaves.add(save);
+    return { agents, save };
+  }
+
+  // Every write saves the whole document. Registrations that queue up while one is running therefore share the next one.
+  private enqueueRegistrations(agents: Map<string, AgentMeta>): AgentRegistrations {
     const close = (): void => {
       if (this.waitingRegistrations === registrations) this.waitingRegistrations = undefined;
     };
     const saved = this.enqueueUpdate(async () => {
       close();
-      await this.applyUpdate(
-        { agents: { ...this.data.agents, ...Object.fromEntries(agents) } },
-        { touchUpdatedAt: false },
-      );
+      const known = addAgents(this.data.agents, agents);
+      const count = Object.keys(known).length;
+      if (count >= AGENTS_SAVED_AT_ONCE) this.registrationsPauseUntil = performance.now() + count * PAUSE_PER_SAVED_AGENT_MS;
+      await this.applyUpdate({ agents: known }, { touchUpdatedAt: false });
     }, {
       shouldWrite: () => {
         const changed = [...agents].filter(([agentId, meta]) => {
@@ -358,7 +398,8 @@ export class SessionMetadata extends Service implements ISessionMetadata {
       readonly onSettled?: () => void;
     },
   ): Promise<T | undefined> {
-    // A registration must not overtake this update by joining a write that is queued before it.
+    // A registration must not overtake this update by joining a write that is queued before it, and those before it must not come after it.
+    this.pausedRegistrations?.save();
     this.waitingRegistrations = undefined;
     const write = async () => {
       try {
@@ -466,6 +507,11 @@ export class SessionMetadata extends Service implements ISessionMetadata {
     this.mirrorToReadModel();
     this.log.debug('session metadata created', { sessionId: this.ctx.sessionId });
   }
+}
+
+// Adds in place, because copying thousands of entries for every new one takes longer than saving a small session.
+function addAgents(known: Readonly<Record<string, AgentMeta>> | undefined, added: Iterable<readonly [string, AgentMeta]>): Readonly<Record<string, AgentMeta>> {
+  return Object.assign(known ?? {}, Object.fromEntries(added));
 }
 
 function agentMetaEquals(a: AgentMeta, b: AgentMeta): boolean {

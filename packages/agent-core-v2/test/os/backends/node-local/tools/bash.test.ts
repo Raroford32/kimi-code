@@ -2010,10 +2010,10 @@ describe('BashTool prompt / environment consistency', () => {
 });
 
 describe('BashTool and the room left on the machine', () => {
-  function commandAdmission(kill?: ReturnType<AdmittedCommand['ended']>) {
+  function commandAdmission(kill?: ReturnType<AdmittedCommand['ended']>, cpus?: readonly number[]) {
     const requests: CommandRequest[] = [];
     const starts: (() => void)[] = [];
-    const admitted = { started: vi.fn(), movedToBackground: vi.fn(), ended: vi.fn((_exitCode: number | null) => kill) };
+    const admitted = { cpus, started: vi.fn(), movedToBackground: vi.fn(), ended: vi.fn((_exitCode: number | null) => kill) };
     const service: ICommandAdmissionService = {
       _serviceBrand: undefined,
       admit: (request) => {
@@ -2102,6 +2102,15 @@ describe('BashTool and the room left on the machine', () => {
     const elsewhere = commandAdmission();
     await expect(open(elsewhere, undefined, 'ssh:build-host').call({ command: 'pnpm build' })).resolves.toMatchObject({ outcome: { type: 'success' } });
     expect(elsewhere.requests).toEqual([]);
+  });
+
+  it('runs a command on the CPUs that it gets', async () => {
+    const admission = commandAdmission(undefined, [8, 9]);
+    const { call, exec } = open(admission);
+    const handler = call({ command: 'pnpm test' });
+    await vi.waitFor(() => admission.start());
+    await handler;
+    expect(exec).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ agentCommand: true, cpus: [8, 9] }));
   });
 
   it('frees the place of a command that could not start', async () => {

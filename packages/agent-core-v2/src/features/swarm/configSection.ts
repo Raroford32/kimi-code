@@ -43,8 +43,6 @@ export const DEFAULT_SWARM_RETRY_MAX_DELAY_MS = 60_000;
 
 export const SWARM_RETRY_MAX_DELAY_ENV = 'KIMI_CODE_SWARM_RETRY_MAX_DELAY_MS';
 
-export const DEFAULT_SWARM_RETRY_BUDGET_MS = 0;
-
 export const SWARM_RETRY_BUDGET_ENV = 'KIMI_CODE_SWARM_RETRY_BUDGET_MS';
 
 export const DEFAULT_SWARM_MAX_HEAP_PERCENT = 70;
@@ -53,7 +51,7 @@ export const SWARM_MAX_HEAP_PERCENT_ENV = 'KIMI_CODE_SWARM_MAX_HEAP_PERCENT';
 
 export const SWARM_MIN_AVAILABLE_MEMORY_ENV = 'KIMI_CODE_SWARM_MIN_AVAILABLE_MEMORY_MB';
 
-// With 127 members at work, no single delay in a healthy server was longer than 217 ms. The limit applies to the mean over a second.
+// With 127 members at work, delays in a healthy server stayed below this. The limit applies to the longest one within a second.
 export const DEFAULT_SWARM_MAX_LOOP_DELAY_MS = 250;
 
 export const SWARM_MAX_LOOP_DELAY_ENV = 'KIMI_CODE_SWARM_MAX_LOOP_DELAY_MS';
@@ -122,7 +120,6 @@ registerConfigSection(SWARM_SECTION, SwarmConfigSchema, {
     maxSubagents: DEFAULT_SWARM_MAX_SUBAGENTS,
     stopGraceMs: DEFAULT_SWARM_STOP_GRACE_MS,
     retryMaxDelayMs: DEFAULT_SWARM_RETRY_MAX_DELAY_MS,
-    retryBudgetMs: DEFAULT_SWARM_RETRY_BUDGET_MS,
     maxHeapPercent: DEFAULT_SWARM_MAX_HEAP_PERCENT,
     maxLoopDelayMs: DEFAULT_SWARM_MAX_LOOP_DELAY_MS,
   },
@@ -146,7 +143,7 @@ export function resolveSwarmMaxSubagents(config: IConfigService): number {
 export interface SwarmScheduling {
   readonly launchIntervalMs: number | undefined;
   readonly retryMaxDelayMs: number;
-  readonly retryBudgetMs: number;
+  readonly retryBudgetMs: number | undefined;
   readonly stopGraceMs: number;
 }
 
@@ -155,7 +152,7 @@ export function resolveSwarmScheduling(config: IConfigService): SwarmScheduling 
   return {
     launchIntervalMs: section?.launchIntervalMs,
     retryMaxDelayMs: section?.retryMaxDelayMs ?? DEFAULT_SWARM_RETRY_MAX_DELAY_MS,
-    retryBudgetMs: section?.retryBudgetMs ?? DEFAULT_SWARM_RETRY_BUDGET_MS,
+    retryBudgetMs: section?.retryBudgetMs,
     stopGraceMs: section?.stopGraceMs ?? DEFAULT_SWARM_STOP_GRACE_MS,
   };
 }

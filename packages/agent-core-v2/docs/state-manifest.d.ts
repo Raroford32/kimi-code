@@ -1357,62 +1357,64 @@ export interface AgentStateSnapshot {
   'swarm': 'manual' | 'task' | 'tool' | null;
   // src/features/task/agent/taskOps.ts
   // replayable · durable — folds: TaskStarted, TaskUpdated, TaskTerminated
-  'task': /* TaskModelState — packages/agent-core-v2/src/features/task/agent/taskOps.ts */ Map<string, /* AgentTaskInfo — packages/agent-core-v2/src/features/task/agent/types.ts */ /* QuestionTaskInfo — packages/agent-core-v2/src/features/task/agent/types.ts */ {
-    readonly kind: 'question';
-    readonly questionCount: number;
-    readonly toolCallId?: string;
-    readonly taskId: string;
-    readonly description: string;
-    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/features/task/agent/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
-    readonly detached?: boolean;
-    readonly startedAt: number;
-    readonly endedAt: number | null;
-    readonly stopReason?: string;
-    readonly terminalNotificationSuppressed?: boolean;
-    readonly resumeReminded?: boolean;
-    readonly timeoutMs?: number;
-  } | /* ProcessTaskInfo — packages/agent-core-v2/src/features/task/agent/types.ts */ {
-    readonly kind: 'process';
-    readonly command: string;
-    readonly pid: number;
-    readonly exitCode: number | null;
-    readonly outputMayGrow?: boolean;
-    readonly stopCode?: string;
-    readonly parentToolCallId?: string;
-    readonly taskId: string;
-    readonly description: string;
-    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/features/task/agent/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
-    readonly detached?: boolean;
-    readonly startedAt: number;
-    readonly endedAt: number | null;
-    readonly stopReason?: string;
-    readonly terminalNotificationSuppressed?: boolean;
-    readonly resumeReminded?: boolean;
-    readonly timeoutMs?: number;
-  } | /* SubagentTaskInfo — packages/agent-core-v2/src/features/task/agent/types.ts */ {
-    readonly kind: 'agent';
-    readonly agentId?: string;
-    readonly subagentType?: string;
-    readonly parentToolCallId?: string;
-    readonly model?: string;
-    readonly thinkingEffort?: string;
-    readonly stopCode?: string;
-    readonly swarmIndex?: number;
-    readonly stateReason?: string;
-    readonly attempt?: number;
-    readonly retryAt?: number;
-    readonly resultSummary?: string;
-    readonly taskId: string;
-    readonly description: string;
-    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/features/task/agent/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
-    readonly detached?: boolean;
-    readonly startedAt: number;
-    readonly endedAt: number | null;
-    readonly stopReason?: string;
-    readonly terminalNotificationSuppressed?: boolean;
-    readonly resumeReminded?: boolean;
-    readonly timeoutMs?: number;
-  }>;
+  'task': /* TaskModelState — packages/agent-core-v2/src/features/task/agent/taskOps.ts */ {
+    chunks: Map<string, /* AgentTaskInfo — packages/agent-core-v2/src/features/task/agent/types.ts */ /* QuestionTaskInfo — packages/agent-core-v2/src/features/task/agent/types.ts */ {
+      readonly kind: 'question';
+      readonly questionCount: number;
+      readonly toolCallId?: string;
+      readonly taskId: string;
+      readonly description: string;
+      readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/features/task/agent/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+      readonly detached?: boolean;
+      readonly startedAt: number;
+      readonly endedAt: number | null;
+      readonly stopReason?: string;
+      readonly terminalNotificationSuppressed?: boolean;
+      readonly resumeReminded?: boolean;
+      readonly timeoutMs?: number;
+    } | /* ProcessTaskInfo — packages/agent-core-v2/src/features/task/agent/types.ts */ {
+      readonly kind: 'process';
+      readonly command: string;
+      readonly pid: number;
+      readonly exitCode: number | null;
+      readonly outputMayGrow?: boolean;
+      readonly stopCode?: string;
+      readonly parentToolCallId?: string;
+      readonly taskId: string;
+      readonly description: string;
+      readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/features/task/agent/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+      readonly detached?: boolean;
+      readonly startedAt: number;
+      readonly endedAt: number | null;
+      readonly stopReason?: string;
+      readonly terminalNotificationSuppressed?: boolean;
+      readonly resumeReminded?: boolean;
+      readonly timeoutMs?: number;
+    } | /* SubagentTaskInfo — packages/agent-core-v2/src/features/task/agent/types.ts */ {
+      readonly kind: 'agent';
+      readonly agentId?: string;
+      readonly subagentType?: string;
+      readonly parentToolCallId?: string;
+      readonly model?: string;
+      readonly thinkingEffort?: string;
+      readonly stopCode?: string;
+      readonly swarmIndex?: number;
+      readonly stateReason?: string;
+      readonly attempt?: number;
+      readonly retryAt?: number;
+      readonly resultSummary?: string;
+      readonly taskId: string;
+      readonly description: string;
+      readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/features/task/agent/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+      readonly detached?: boolean;
+      readonly startedAt: number;
+      readonly endedAt: number | null;
+      readonly stopReason?: string;
+      readonly terminalNotificationSuppressed?: boolean;
+      readonly resumeReminded?: boolean;
+      readonly timeoutMs?: number;
+    }>[];
+  };
   // src/features/toolSelect/toolSelectOps.ts
   // replayable · durable — folds: ToolSelectInitialized, ToolSelectToolsChanged, ContextApplyCompaction, ContextClear
   'toolSelect': /* ToolSelectModelState — packages/agent-core-v2/src/features/toolSelect/toolSelectOps.ts */ {

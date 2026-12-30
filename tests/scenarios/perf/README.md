@@ -70,6 +70,7 @@ pnpm exec tsx tests/scenarios/perf/swarm-load.ts --compare /tmp/swarm/before /tm
 |---|---|
 | `32`、`127`、`256`、`512`、`1000` | 这么多成员，每人 10 次模型请求，32 人里有一人打印 8 MiB 日志 |
 | `rounds`、`resume` | 连续四轮 127 个新成员；48 个成员，再恢复两次 |
+| `steps` | 连续 30 轮 127 个新成员，每人 4 次模型请求，看会话越来越长时每一轮是否变慢 |
 | `parent-failure`、`cancel`、`reconnect`、`rate-limit` | 40 个成员，中途取消目标、取消回合、断开页面 4 秒，或者让模型连续三分钟回 429 |
 | `histories` | 127 个成员，每人 45 次请求，上下文涨到约 560 KB |
 | `logs`、`logs-2g` | 127 个成员，每人用约 90 秒打印 8 MiB 日志；后一种放进 2 GiB 的内存 cgroup |

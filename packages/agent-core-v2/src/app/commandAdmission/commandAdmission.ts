@@ -9,25 +9,30 @@ export interface CommandRequest {
   /** The user typed the command, so it starts at once. */
   readonly fromUser: boolean;
   readonly signal: AbortSignal;
-  /** Called once if the command has to wait. */
+  /** Called once if the command has to wait for more than a moment. */
   readonly onWait: () => void;
 }
 
 export interface OutOfMemoryKill {
   /** What the command took when it was last looked at. */
   readonly usedBytes: number | undefined;
-  /** No other command was running, so running it again is not likely to help. */
+  /** No other command that takes notable memory was running, so running it again is not likely to help. */
   readonly alone: boolean;
 }
 
 export interface AdmittedCommand {
+  /** The CPUs for the command. Undefined when it may use all that commands get. */
+  readonly cpus: readonly number[] | undefined;
   started(pid: number): void;
   movedToBackground(): void;
   /** Takes the exit code, or null when somebody stopped the command. Tells whether the kernel killed it for lack of memory. */
   ended(exitCode: number | null): OutOfMemoryKill | undefined;
 }
 
-/** Decides when a command of an agent starts, so that the commands on this machine do not run out of memory together or leave this process without CPU time. */
+/**
+ * Decides when a command of an agent starts and on which CPUs it runs, so that the commands on this machine do not run
+ * out of memory together, do not leave this process without CPU time and do not slow each other down.
+ */
 export interface ICommandAdmissionService {
   readonly _serviceBrand: undefined;
 

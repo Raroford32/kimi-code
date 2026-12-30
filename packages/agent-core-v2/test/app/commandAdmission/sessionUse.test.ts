@@ -1,27 +1,58 @@
 import { spawn } from 'node:child_process';
 
 import { until } from '@moonshot-ai/testkit/fixtures';
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { measureSessions } from '#/app/commandAdmission/sessionUse';
+import { SessionMeter } from '#/app/commandAdmission/sessionUse';
 
 const MB = 1024 ** 2;
 
-it.runIf(process.platform === 'linux')('adds up what all processes of a command take, and nothing of other commands', async () => {
-  const fill = (mb: number): string => `${process.execPath} -e 'const kept = Buffer.alloc(${String(mb)} * 2 ** 20, 1); setTimeout(() => kept, 60000)'`;
-  const commands = [`${fill(120)} & ${fill(60)}`, 'sleep 60', 'sleep 60 & while :; do :; done'].map((command) => spawn('/bin/sh', ['-c', command], { detached: true, stdio: 'ignore' }));
-  const [filling, sleeping, spinning] = commands.map(({ pid }) => pid!) as [number, number, number];
-  try {
-    const uses = await until('both processes to fill their memory', () => {
-      const measured = measureSessions(new Set([filling, sleeping, spinning]));
-      return (measured.get(filling)?.bytes ?? 0) > 180 * MB && measured;
-    });
-    expect(uses.get(filling)!.bytes).toBeLessThan(400 * MB);
-    expect(uses.get(filling)!.cpuMs).toBeGreaterThan(0);
-    expect(uses.get(sleeping)!.bytes).toBeLessThan(5 * MB);
-    expect([uses.get(sleeping)!.working, uses.get(spinning)!.working]).toEqual([false, true]);
-    expect([...measureSessions(new Set([sleeping])).keys()]).toEqual([sleeping]);
-  } finally {
-    for (const pid of [filling, sleeping, spinning]) process.kill(-pid, 'SIGKILL');
+describe.runIf(process.platform === 'linux')('SessionMeter', () => {
+  async function running<T>(commands: readonly string[], check: (pids: readonly number[]) => Promise<T>): Promise<T> {
+    const pids = commands.map((command) => spawn('/bin/sh', ['-c', command], { detached: true, stdio: 'ignore' }).pid!);
+    try {
+      return await check(pids);
+    } finally {
+      for (const pid of pids) process.kill(-pid, 'SIGKILL');
+    }
   }
+
+  it('adds up what all processes of a command take, and nothing of other commands', async () => {
+    const fill = (mb: number): string => `${process.execPath} -e 'const kept = Buffer.alloc(${String(mb)} * 2 ** 20, 1); setTimeout(() => kept, 60000)'`;
+    const spin = 'while :; do :; done';
+    await running([`${fill(120)} & ${fill(60)}`, 'sleep 60', `sleep 60 & (${spin}) & ${spin}`], async ([filling, sleeping, spinning]) => {
+      const meter = new SessionMeter();
+      const uses = await until('both processes to fill their memory, and both loops to run', async () => {
+        const measured = (await meter.measure(new Set([filling!, sleeping!, spinning!]))).uses;
+        return (measured.get(filling!)?.bytes ?? 0) > 180 * MB && measured.get(spinning!)?.runnable === 2 && measured;
+      });
+      expect(uses.get(filling!)!.bytes).toBeLessThan(400 * MB);
+      expect(uses.get(filling!)!.cpuMs).toBeGreaterThan(0);
+      expect(uses.get(sleeping!)!.bytes).toBeLessThan(5 * MB);
+      expect(uses.get(sleeping!)).toMatchObject({ runnable: 0, working: false });
+      expect(uses.get(spinning!)!.working).toBe(true);
+      expect([...(await meter.measure(new Set([sleeping!]))).uses.keys()]).toEqual([sleeping]);
+    });
+  });
+
+  it('lets other work run in between, and finds the same', async () => {
+    await running(['sleep 60 & sleep 60 & sleep 60'], async ([pid]) => {
+      const leaders = new Set([pid!]);
+      const inOneSlice = await until('the command to start all of its processes', async () => {
+        const measured = await new SessionMeter(60_000).measure(leaders);
+        return (measured.uses.get(pid!)?.bytes ?? 0) > 0 && measured;
+      });
+      let turns = 0;
+      const count = (): void => {
+        turns += 1;
+        counting = setImmediate(count);
+      };
+      let counting = setImmediate(count);
+      const { uses, tookMs } = await new SessionMeter(0).measure(leaders);
+      clearImmediate(counting);
+      expect([...uses.keys()]).toEqual([...inOneSlice.uses.keys()]);
+      expect(turns).toBeGreaterThan(4);
+      expect(tookMs).toBeGreaterThan(0);
+    });
+  });
 });
