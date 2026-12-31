@@ -142,7 +142,9 @@ While swarm mode is on, `AgentSwarm` is auto-approved. Permission rules match it
 
 `AgentSwarm` starts one subagent first so later requests can reuse the cached prompt prefix. The others start as soon as the first receives streaming model output, immediately if the first fails early, or after 10 seconds if the first has not finished. A swarm that starts within a few minutes of another one with the same kind of subagents does not wait, because the prefix is still cached. The others start one after the other, which takes a few seconds for 100 subagents.
 
-Many model providers answer only a certain number of requests at once, for example 30. When a provider refuses several requests in a row, Kimi Code keeps as many open as the provider still answers. The other subagents wait in line, and the next request is sent as soon as an open one ends. From time to time Kimi Code tries whether the provider takes more. The progress of the swarm shows how many subagents wait in line, and the wait does not count toward their time limit. To let every subagent ask again by itself instead, set [`KIMI_CODE_MODEL_REQUEST_QUEUE`](../configuration/env-vars.md#environment-switches) to `off`.
+Many model providers answer only a certain number of requests at once, for example 30. When a provider refuses several requests in a row, Kimi Code keeps as many open as the provider still answers. The other subagents wait in line, and the next request is sent as soon as an open one ends. From time to time Kimi Code tries whether the provider takes more.
+
+The progress of the swarm shows how many subagents wait in line, and the wait does not count toward their time limit. To let every subagent ask again by itself instead, set [`KIMI_CODE_MODEL_REQUEST_QUEUE`](../configuration/env-vars.md#environment-switches) to `off`.
 
 A subagent whose request the provider keeps refusing is paused. It is tried again when the provider says so, or otherwise after 3 seconds, doubling each time up to one minute. Until subagents get answers again, new ones start only every 3 seconds.
 

@@ -476,7 +476,7 @@ timeout_ms = 30000
 
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `timeout_ms` | `integer` | `7200000`（2 小时） | `AgentSwarm` 单个 subagent 允许运行的最长时间（毫秒），不包括请求为等待模型供应商而排队的时间；超时后中止，聚合报告标记 `Subagent timed out.`；0 为无超时 |
+| `timeout_ms` | `integer` | `7200000`（2 小时） | `AgentSwarm` 单个 subagent 允许运行的最长时间（毫秒），请求排队等待模型供应商的时间不计入；超时后中止，聚合报告标记 `Subagent timed out.`；0 为无超时 |
 | `max_subagents` | `integer` | `1000` | 一次 `AgentSwarm` 调用最多包含的 subagent 数量，新启动和恢复的合并计算。修改后对之后新建或恢复的会话生效 |
 | `launch_interval_ms` | `integer` | — | 两次启动之间的固定间隔（毫秒）。未设置时自动调整：从 700 毫秒开始，每启动好一个 subagent 就减半，有 subagent 因供应商限流而暂停时恢复到 3 秒。设为 `0` 时，第 1 个 subagent 收到模型回复后立即启动其余全部 subagent |
 | `retry_max_delay_ms` | `integer` | `60000`（1 分钟） | 被限流的 subagent 重试前的最长等待时间（毫秒），供应商要求等待更久时以供应商为准；`0` 表示不设上限 |
