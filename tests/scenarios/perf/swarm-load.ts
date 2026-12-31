@@ -19,6 +19,7 @@ const LOADS: Readonly<Record<string, SwarmLoad>> = {
   '512': { members: 512 },
   '1000': { members: 1_000 },
   project: { members: 127, member: { work: 'project', toolSteps: 12, firstTokenMs: 6_500, compile: { cpuSeconds: 0.5, memoryMiB: 60 } } },
+  capped: { members: 127, maxStreams: 30, member: { work: 'project', toolSteps: 6, firstTokenMs: 6_500, compile: { cpuSeconds: 0.5, memoryMiB: 60 } } },
   rounds: { members: 127, rounds: [127, 127, 127, 127] },
   steps: { members: 127, rounds: Array.from({ length: 30 }, () => 127), member: { toolSteps: 3, firstTokenMs: 300, deltasPerStep: 20 }, limitMs: 60 * MINUTE },
   resume: { members: 48, resumes: 2 },

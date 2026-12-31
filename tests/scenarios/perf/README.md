@@ -71,6 +71,7 @@ pnpm exec tsx tests/scenarios/perf/swarm-load.ts --compare /tmp/swarm/before /tm
 |---|---|
 | `32`、`127`、`256`、`512`、`1000` | 这么多成员，每人 10 次模型请求，32 人里有一人打印 8 MiB 日志 |
 | `project` | 127 个成员，第一个 token 要等 3 到 10 秒，命令有快的、单线程的、每个 CPU 一个进程的，也有基本在等待的 |
+| `capped` | 同样的命令，但模型同时只接受 30 个请求，其余的回 429，和有并发上限的套餐一样 |
 | `rounds`、`resume` | 连续四轮 127 个新成员；48 个成员，再恢复两次 |
 | `steps` | 连续 30 轮 127 个新成员，每人 4 次模型请求，看会话越来越长时每一轮是否变慢 |
 | `parent-failure`、`cancel`、`reconnect`、`rate-limit` | 40 个成员，中途取消目标、取消回合、断开页面 4 秒，或者让模型连续三分钟回 429 |

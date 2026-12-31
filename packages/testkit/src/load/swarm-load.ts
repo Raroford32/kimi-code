@@ -32,6 +32,7 @@ export interface SwarmLoad {
   readonly memoryMiB?: number;
   readonly member?: Partial<SwarmMemberProfile>;
   readonly interruption?: SwarmInterruption;
+  readonly maxStreams?: number;
   readonly limitMs?: number;
 }
 
@@ -175,6 +176,7 @@ export async function runSwarmLoad(options: SwarmLoadOptions): Promise<SwarmLoad
   const model = await LoadModel.start({ member: profile });
   const cgroup = options.load.memoryMiB === undefined ? undefined : memoryCgroup(`testkit-swarm-${process.pid}`, options.load.memoryMiB);
   try {
+    if (options.load.maxStreams !== undefined) await model.rateLimit({ maxStreams: options.load.maxStreams });
     await writeWorkspace(home);
     await writeKimiConfig(home.dataDir, mergeKimiConfig(fakeModelConfig(model), { defaultPermissionMode: 'yolo' }));
     const inspected: NodeCommand = { ...command, imports: [...(command.imports ?? []), INSPECTOR_PRELOAD.href] };
