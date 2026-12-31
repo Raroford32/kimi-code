@@ -366,11 +366,11 @@ function addLogEntry(log, at, text) {
   }
 }
 
-function versionOf({ limit = LIMIT_BEFORE_THE_UPDATES, from }, log) {
-  const server = log.servers.findLast(({ startedAt }) => startedAt <= from);
-  if (server?.version !== undefined) return server.version;
+function versionOf({ limit, from }, log) {
+  const logged = log.servers.findLast(({ startedAt }) => startedAt <= from)?.version;
+  if (limit === undefined) return logged ?? 'old';
   if (limit <= LIMIT_BEFORE_THE_UPDATES) return 'old';
-  return from < SECOND_UPDATE_MERGED_AT ? 'new1' : 'new';
+  return logged ?? (from < SECOND_UPDATE_MERGED_AT ? 'new1' : 'new');
 }
 
 async function swarmsOf({ id, agents }, readers) {
@@ -659,12 +659,12 @@ function comparisonRows(log) {
   const lastSpent = (name) => seconds(each((swarm) => swarm.lastToEnd.spent[name]));
   const beforeNext = (read) => (group) => median(group.filter(({ next }) => next.exists).map(({ next }) => read(next)));
   const during = (entries, { from, totalMs }) => entries.filter(({ at }) => at >= from && at <= from + totalMs);
-  const logged = (read) => (group) => {
-    const known = group.filter(({ from }) => from >= log.startsAt);
+  const logged = (read, versionsThatTell = ['new1', 'new2', 'new']) => (group) => {
+    const known = group.filter(({ from, version }) => from >= log.startsAt && versionsThatTell.includes(version));
     return known.length === 0 ? undefined : read(known);
   };
   const waits = (read, share = 0.5) => logged(pooled((swarm) => during(log.waits, swarm).map(read), share));
-  const perSwarm = (read) => logged((group) => sum(group, read) / group.length);
+  const perSwarm = (read, versionsThatTell) => logged((group) => sum(group, read) / group.length, versionsThatTell);
   const heldBackMs = (swarm) => sum(during(log.holds, swarm), ({ at, to }) => Math.min(to ?? Number.POSITIVE_INFINITY, swarm.from + swarm.totalMs) - at);
   const classes = [...COMMAND_CLASSES.map(([name]) => name), 'file tools', 'other tools'];
   return [
@@ -719,8 +719,8 @@ function comparisonRows(log) {
     ['  input tokens of its first request (count)', beforeNext(({ firstInput }) => firstInput)],
     ['  compactions, after all swarms (count)', total(({ next }) => next.compactions)],
     ['THE SERVER, PER SWARM: started no new subagents for', seconds(perSwarm(heldBackMs))],
-    ['  froze for half a second or more (count)', perSwarm((swarm) => sum(during(log.freezes, swarm), ({ count }) => count))],
-    ['  longest freeze', seconds(logged(pooled((swarm) => [0, ...during(log.freezes, swarm).map(({ longestMs }) => longestMs)], 1)))],
+    ['  froze for half a second or more (count)', perSwarm((swarm) => sum(during(log.freezes, swarm), ({ count }) => count), ['new2'])],
+    ['  longest freeze', seconds(logged(pooled((swarm) => [0, ...during(log.freezes, swarm).map(({ longestMs }) => longestMs)], 1), ['new2']))],
     ['  commands killed for lack of memory, in all swarms (count)', logged(total((swarm) => during(log.kills, swarm).length))],
     ['WHILE COMMANDS WAITED: others ran, median (count)', waits(({ running }) => running)],
     ['  others waited, most (count)', waits(({ waiting }) => waiting, 1)],
@@ -734,7 +734,7 @@ function comparisonRows(log) {
 function changeIn(values) {
   const first = values[0];
   const last = values.at(-1);
-  if (first === undefined || last === undefined || first === 0) return '';
+  if (first === undefined || last === undefined || Number(short(first)) === 0) return '';
   const percent = Math.round((last / first - 1) * 100);
   return `${percent >= 0 ? '+' : ''}${percent}%`;
 }

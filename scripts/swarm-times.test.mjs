@@ -139,6 +139,7 @@ void test('compares the swarms from before and after the updates', async () => {
   }, {
     log: [
       [0, server(0)],
+      [90, 'commands wait for running ones  running=9 cpuWaitPercent=1 availableMb=[4096]'],
       [200, server(200)],
       [310, 'commands wait for running ones  running=7 cpuWaitPercent=1 availableMb=[5120,6144]'],
       [400, server(400)],
@@ -155,8 +156,8 @@ void test('compares the swarms from before and after the updates', async () => {
   assert.deepEqual(valueOf('WHILE COMMANDS WAITED'), ['-', '7', '30']);
   assert.deepEqual(valueOf('others waited'), ['-', '-', '90']);
   assert.deepEqual(valueOf('available memory'), ['-', '5', '2']);
-  assert.deepEqual(valueOf('THE SERVER, PER SWARM'), ['0', '0', '5']);
-  assert.deepEqual(valueOf('froze'), ['0', '0', '1']);
+  assert.deepEqual(valueOf('THE SERVER, PER SWARM'), ['-', '0', '5']);
+  assert.deepEqual(valueOf('froze'), ['-', '-', '1']);
   assert.match(output, /held back because of: loopDelay \(1 times\)\nFreezes came mostly from: garbage_collection \(1 times\)/);
 });
 
