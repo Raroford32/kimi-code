@@ -516,10 +516,14 @@ describe('a command that gets more CPUs while it runs', () => {
 
   it('goes on where it is when its processes cannot be moved, and nobody tries again', async () => {
     const machine = new Machine(128, 10_000_000, 2500);
-    const move = vi.spyOn(machine, 'moveProcesses').mockRejectedValue(new Error('Operation not permitted'));
+    let tries = 0;
+    machine.moveProcesses = () => {
+      tries += 1;
+      return Promise.reject(new Error('Operation not permitted'));
+    };
     const { pass, cpusOf } = await openCrowded(60, spin('make last'), machine);
     await pass(20);
-    expect(move).toHaveBeenCalledTimes(1);
+    expect(tries).toBe(1);
     expect(cpusOf()).toHaveLength(8);
   });
 
