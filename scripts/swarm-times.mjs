@@ -789,5 +789,7 @@ async function answerReader(path) {
   parentPort.postMessage(await timelineOf(path).catch(() => undefined));
 }
 
-if (isMainThread) await main();
-else parentPort.on('message', (path) => void answerReader(path));
+if (isMainThread) {
+  process.stdout.on('error', () => process.exit());
+  await main();
+} else parentPort.on('message', (path) => void answerReader(path));
