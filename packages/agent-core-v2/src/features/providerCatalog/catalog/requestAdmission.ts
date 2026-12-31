@@ -4,6 +4,7 @@ import type { LlmErrorMessage } from '@moonshot-ai/core/llm/response';
 
 /** A refusal can have many reasons, and waiting for nothing would cost seconds. When so many requests in a row are refused, the provider is full. */
 const REFUSALS_THAT_MEAN_FULL = 3;
+const REMEMBERED_ATTEMPTS = 1_000;
 /** Providers refuse at once, but the first token can take long. A request that is still open by then was taken. */
 const TAKEN_AFTER_MS = 2_000;
 const SHORTEST_PAUSE_MS = 1_000;
@@ -52,7 +53,7 @@ export class RequestAdmission implements LlmAdmission {
   private readonly open = new Set<Attempt>();
   private tickets = 0;
   private attempts = 0;
-  private refusedLately: readonly number[] = [];
+  private readonly refused = new Set<number>();
   private atOnce = Number.POSITIVE_INFINITY;
   private refusedAllSince: number | undefined;
   private lastRefusal: LlmErrorMessage | undefined;
@@ -219,15 +220,22 @@ export class RequestAdmission implements LlmAdmission {
     } else if (Number.isFinite(this.atOnce)) {
       this.atOnce = Math.max(0, this.atOnce - 1);
       if (attempt.reopens) setTimeout(() => this.reopen(), SHORTEST_PAUSE_MS);
-    } else if (this.endsRow(attempt)) {
+    } else if (this.refusedInRow(attempt) >= REFUSALS_THAT_MEAN_FULL) {
       this.atOnce = this.open.size;
       this.pause();
     }
   }
 
-  private endsRow({ number }: Attempt): boolean {
-    this.refusedLately = [...this.refusedLately, number].slice(-REFUSALS_THAT_MEAN_FULL);
-    return Math.max(...this.refusedLately) - Math.min(...this.refusedLately) === REFUSALS_THAT_MEAN_FULL - 1;
+  /** How many requests that were sent one after the other are refused by now. The refusals can come back in any order. */
+  private refusedInRow({ number }: Attempt): number {
+    const { refused } = this;
+    refused.add(number);
+    for (const old of refused) if (old < this.attempts - REMEMBERED_ATTEMPTS) refused.delete(old);
+    let first = number;
+    let last = number;
+    while (refused.has(first - 1)) first -= 1;
+    while (refused.has(last + 1)) last += 1;
+    return last - first + 1;
   }
 
   private endHopelessWaits(refusal: LlmErrorMessage): void {
