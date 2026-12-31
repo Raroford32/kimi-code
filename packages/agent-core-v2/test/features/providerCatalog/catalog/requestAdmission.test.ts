@@ -49,8 +49,9 @@ class Provider {
   open = 0;
   sent = 0;
   refused = 0;
+  /** What it has worked so far, for all requests together. */
+  busyMs = 0;
   private busySince = 0;
-  private busyMs = 0;
 
   constructor(
     private readonly takes: (open: number) => boolean,
@@ -105,15 +106,16 @@ class Provider {
 }
 
 /** Agents that send one request after the other, with a short pause between them. Resolves with the time that took. */
-async function work(provider: Provider, { agents = 127, requests = 5, seed = 1, firstToken = SECOND } = {}): Promise<number> {
+async function work(provider: Provider, { agents = 127, requests = 5, seed = 1, firstToken = SECOND, onEnd = (_ms: number) => {} } = {}): Promise<number> {
   const started = performance.now();
   await Promise.all(Array.from({ length: agents }, async (_, agent) => {
     const random = numbers(seed * 1000 + agent + 1);
     await sleep(agent * 20);
     for (let request = 0; request < requests; request += 1) {
-      await provider.ask({ ms: [firstToken, (4 + 6 * random()) * SECOND] });
+      await provider.ask({ continues: request > 0, ms: [firstToken, (4 + 6 * random()) * SECOND] });
       await sleep(random() * SECOND);
     }
+    onEnd(performance.now() - started);
   }));
   return performance.now() - started;
 }
@@ -195,10 +197,10 @@ describe('a provider that takes 30 requests at once', () => {
     expect((provider.refused - refused) / 5).toBeLessThan(10);
   });
 
-  it('answers whoever has asked first, also after a refusal, and whether it begins or goes on', async () => {
+  it('answers whoever has asked first, also after a refusal', async () => {
     const provider = new Provider(atMost(30));
     const ended: number[] = [];
-    for (let request = 0; request < 90; request += 1) void provider.ask({ continues: request % 2 === 1 }).then(() => ended.push(request));
+    for (let request = 0; request < 90; request += 1) void provider.ask().then(() => ended.push(request));
     await pass(MINUTE);
     expect(ended).toHaveLength(90);
     expect(Math.max(...ended.map((request, position) => position - request))).toBeLessThan(5);
@@ -214,23 +216,12 @@ describe('a provider that takes 30 requests at once', () => {
     expect(answered).toBe(true);
   });
 
-  it('lets a conversation go on before it leaves the cache of the provider, even if others have not begun yet', async () => {
+  it('first lets those go on that have begun, and still has 30 to work on until the end', async () => {
     const provider = new Provider(atMost(30));
-    const gaps: number[] = [];
-    const conversation = async (): Promise<void> => {
-      let lastSentAt = 0;
-      for (let request = 0; request < 8; request += 1) {
-        await provider.ask({ continues: request > 0, ms: [SECOND, 19 * SECOND] });
-        const sentAt = performance.now() - 20 * SECOND;
-        if (request > 0) gaps.push(sentAt - lastSentAt);
-        lastSentAt = sentAt;
-        await sleep(5 * SECOND);
-      }
-    };
-    let ended = 0;
-    for (let index = 0; index < 600; index += 1) void conversation().then(() => { ended += 1; });
-    while (ended < 600) await pass(10 * SECOND);
-    expect(Math.max(...gaps)).toBeLessThan(5 * MINUTE);
+    const ends: number[] = [];
+    const total = await timeOf(work(provider, { requests: 20, onEnd: (ms) => ends.push(ms) }));
+    expect(ends[29]! / total).toBeLessThan(0.5);
+    expect(provider.busyMs / (30 * total)).toBeGreaterThan(0.95);
   });
 
   it('is told how many wait, once they have to', async () => {

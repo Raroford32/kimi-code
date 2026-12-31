@@ -11,8 +11,6 @@ const SHORTEST_PAUSE_MS = 1_000;
 const LONGEST_PAUSE_MS = 15_000;
 /** About as long as a request asks again by itself. */
 const HOPELESS_AFTER_MS = 120_000;
-/** Providers keep a conversation in their cache for five minutes after its last request, which was sent before this one lined up. */
-const LEAVES_CACHE_AFTER_MS = 180_000;
 
 interface Attempt {
   readonly number: number;
@@ -143,10 +141,11 @@ export class RequestAdmission implements LlmAdmission {
     while (this.line.length > 0 && (this.open.size < this.atOnce || this.mayTry())) this.takeNext().send();
   }
 
-  // The more conversations take turns, the longer each waits. New ones begin only as long as the others stay in the cache.
+  // Conversations that have begun go on first. So the first ones end early, and the provider still has them in its cache.
+  // The last ones to begin do not wait for that. Otherwise too few would be left in the end to use all places.
   private takeNext(): Waiting {
-    const now = performance.now();
-    const next = this.line[0]!.background ? this.line.findIndex(({ continues, since }) => continues && now - since >= LEAVES_CACHE_AFTER_MS) : 0;
+    const toBegin = this.line.filter(({ continues }) => !continues).length;
+    const next = this.line[0]!.background && toBegin > this.atOnce ? this.line.findIndex(({ continues }) => continues) : 0;
     return this.line.splice(Math.max(0, next), 1)[0]!;
   }
 
