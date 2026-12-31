@@ -4,6 +4,8 @@ export interface SwarmProgress {
   readonly total: number;
   readonly queued: number;
   readonly running: number;
+  /** How many of the running ones wait until the provider takes their request. */
+  readonly waitingForModel: number;
   readonly suspended: number;
   readonly completed: number;
   readonly failed: number;

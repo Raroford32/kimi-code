@@ -543,7 +543,11 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
       this.requesterExecution,
     ).with({
       profile: { systemPrompt: config.systemPrompt },
-      attributes: { modelAlias: resolved.modelAlias, providerType: model.providerType },
+      attributes: {
+        modelAlias: resolved.modelAlias,
+        providerType: model.providerType,
+        background: this.scopeContext.agentId !== MAIN_AGENT_ID,
+      },
       policy: {
         retry: {
           maxAttemptsPerStep: this.config.get<LoopControl>(LOOP_CONTROL_SECTION)?.maxAttemptsPerStep,

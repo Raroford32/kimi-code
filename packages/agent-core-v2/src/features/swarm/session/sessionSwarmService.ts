@@ -270,6 +270,7 @@ export class SessionSwarmService implements ISessionSwarmService {
         onReady: options.onReady,
         onModelAnswered: options.onModelAnswered,
         onModelRefused: options.onModelRefused,
+        onModelWait: options.onModelWait,
       });
     } catch (error) {
       terminalize(agentId, runStartTerminalEvent(agentId, error, options.signal));

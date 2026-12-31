@@ -1,0 +1,284 @@
+import type { LlmAdmission } from '@moonshot-ai/core/llm/policy/admission';
+import type { LlmRequest } from '@moonshot-ai/core/llm/request';
+import type { LlmErrorMessage } from '@moonshot-ai/core/llm/response';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { RequestAdmission, type RequestLine } from '#/features/providerCatalog/catalog/requestAdmission';
+
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+/** How long it takes until a refusal is back. */
+const ROUND_TRIP_MS = 150;
+const NO_DETAILS = { requestId: null, retryAfterMs: null, headers: null, retryable: true };
+const REFUSAL: LlmErrorMessage = { kind: 'rate_limit', message: 'Too many requests.', ...NO_DETAILS };
+
+const sleep = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+/** The same numbers in every run. */
+function numbers(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state * 16_807) % 2_147_483_647;
+    return state / 2_147_483_647;
+  };
+}
+
+interface Ask {
+  readonly background?: boolean;
+  readonly signal?: AbortSignal;
+  /** Until the first token, and for the rest of the answer. */
+  readonly ms?: readonly [number, number];
+  /** The request fails after the first part of the time, for another reason than too many requests. */
+  readonly fails?: LlmErrorMessage;
+}
+
+type Ending = 'answered' | 'failed' | 'given up' | 'stopped';
+
+/** A provider that takes a request or refuses it, and agents that ask again by themselves after a growing pause. */
+class Provider {
+  open = 0;
+  sent = 0;
+  refused = 0;
+  private busySince = 0;
+  private busyMs = 0;
+
+  constructor(
+    private readonly takes: (open: number) => boolean,
+    private readonly admission: LlmAdmission | undefined = new RequestAdmission(),
+  ) {}
+
+  async ask({ background = true, signal = new AbortController().signal, ms = [SECOND, 9 * SECOND], fails }: Ask = {}): Promise<Ending> {
+    const ticket = this.admission?.admit({ attributes: { background } } as LlmRequest);
+    try {
+      for (let pause = 500; ; pause = Math.min(pause * 2, 32 * SECOND)) {
+        const refusal = await ticket?.enter(signal);
+        if (signal.aborted) return 'stopped';
+        if (refusal !== undefined) return 'given up';
+        this.sent += 1;
+        if (this.takes(this.open)) break;
+        this.refused += 1;
+        await sleep(ROUND_TRIP_MS);
+        if (ticket?.left(REFUSAL) !== true) await sleep(pause);
+      }
+      this.count(1);
+      await sleep(ms[0]);
+      if (fails === undefined) {
+        ticket?.answered();
+        await sleep(ms[1]);
+      }
+      this.count(-1);
+      ticket?.left(fails);
+      return fails === undefined ? 'answered' : 'failed';
+    } finally {
+      ticket?.left();
+    }
+  }
+
+  /** Average number of open requests while the given time passes. */
+  async averageOpen(ms: number): Promise<number> {
+    this.count(0);
+    const before = this.busyMs;
+    await pass(ms);
+    this.count(0);
+    return (this.busyMs - before) / ms;
+  }
+
+  private count(change: number): void {
+    const now = performance.now();
+    this.busyMs += this.open * (now - this.busySince);
+    this.busySince = now;
+    this.open += change;
+  }
+}
+
+/** Agents that send one request after the other, with a short pause between them. Resolves with the time that took. */
+async function work(provider: Provider, { agents = 127, requests = 5, seed = 1, firstToken = SECOND } = {}): Promise<number> {
+  const started = performance.now();
+  await Promise.all(Array.from({ length: agents }, async (_, agent) => {
+    const random = numbers(seed * 1000 + agent + 1);
+    await sleep(agent * 20);
+    for (let request = 0; request < requests; request += 1) {
+      await provider.ask({ ms: [firstToken, (4 + 6 * random()) * SECOND] });
+      await sleep(random() * SECOND);
+    }
+  }));
+  return performance.now() - started;
+}
+
+async function timeOf(run: Promise<number>): Promise<number> {
+  let ms: number | undefined;
+  void run.then((result) => { ms = result; });
+  while (ms === undefined) await pass(SECOND);
+  return ms;
+}
+
+const atMost = (limit: number) => (open: number) => open < limit;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it('sends every request at once as long as the provider takes them', async () => {
+  const provider = new Provider(() => true);
+  for (let request = 0; request < 1000; request += 1) void provider.ask();
+  await pass(0);
+  expect(provider.open).toBe(1000);
+});
+
+describe('a provider that takes 30 requests at once', () => {
+  it.each([
+    { first: 'at once', firstToken: 100 },
+    { first: 'after 8 s', firstToken: 8 * SECOND },
+  ])('has 30 to work on all the time and refuses few when it begins to answer $first', async ({ firstToken }) => {
+    const provider = new Provider(atMost(30));
+    const working = work(provider, { firstToken });
+    await pass(10 * SECOND);
+    expect(await provider.averageOpen(2 * MINUTE)).toBeGreaterThan(29.5);
+    await timeOf(working);
+    expect(provider.sent - provider.refused).toBe(127 * 5);
+    expect(provider.refused).toBeLessThan(130);
+  });
+
+  it('gets more soon after it takes more, and fewer when it takes fewer', async () => {
+    let limit = 30;
+    const provider = new Provider((open) => open < limit);
+    void work(provider, { requests: 60 });
+    await pass(MINUTE);
+    limit = 100;
+    await pass(20 * SECOND);
+    expect(await provider.averageOpen(MINUTE)).toBeGreaterThan(98);
+    limit = 10;
+    await pass(30 * SECOND);
+    const refused = provider.refused;
+    expect(await provider.averageOpen(5 * MINUTE)).toBeGreaterThan(9.8);
+    expect((provider.refused - refused) / 5).toBeLessThan(10);
+  });
+
+  it('answers whoever has asked first, also after a refusal', async () => {
+    const provider = new Provider(atMost(30));
+    const ended: number[] = [];
+    for (let request = 0; request < 90; request += 1) void provider.ask().then(() => ended.push(request));
+    await pass(MINUTE);
+    expect(ended).toHaveLength(90);
+    expect(Math.max(...ended.map((request, position) => position - request))).toBeLessThan(35);
+  });
+
+  it('first answers those that a person waits for', async () => {
+    const provider = new Provider(atMost(30));
+    void work(provider);
+    await pass(30 * SECOND);
+    let answered = false;
+    void provider.ask({ background: false, ms: [100, 100] }).then(() => { answered = true; });
+    await pass(2 * SECOND);
+    expect(answered).toBe(true);
+  });
+
+  it('is told how many wait, once they have to', async () => {
+    const lines: RequestLine[] = [];
+    const provider = new Provider(atMost(30), new RequestAdmission((line) => lines.push(line)));
+    for (let request = 0; request < 40; request += 1) void provider.ask();
+    await pass(200);
+    expect(lines).toEqual([]);
+    await pass(SECOND);
+    expect(lines.at(-1)).toEqual({ atOnce: 30, open: 30, waiting: 10 });
+  });
+});
+
+it.each([
+  { percent: 5, slower: 1.05 },
+  { percent: 30, slower: 1.35 },
+])('hardly slows down when the provider refuses $percent % of the requests, however many are open', async ({ percent, slower }) => {
+  const unlucky = () => {
+    const random = numbers(7);
+    return () => random() * 100 >= percent;
+  };
+  const alone = await timeOf(work(new Provider(unlucky(), undefined), { firstToken: 5 * SECOND }));
+  const inLine = await timeOf(work(new Provider(unlucky()), { firstToken: 5 * SECOND }));
+  expect(inLine / alone).toBeLessThan(slower);
+});
+
+describe('a provider that refuses everything', () => {
+  it('is asked only now and then, and gets all requests again soon after it recovers', async () => {
+    let down = false;
+    const provider = new Provider(() => !down);
+    void work(provider, { requests: 60 });
+    await pass(30 * SECOND);
+    down = true;
+    await pass(20 * SECOND);
+    expect(provider.open).toBe(0);
+    const refused = provider.refused;
+    await pass(MINUTE);
+    expect(provider.refused - refused).toBeLessThan(10);
+    down = false;
+    await pass(25 * SECOND);
+    expect(await provider.averageOpen(MINUTE)).toBeGreaterThan(110);
+  });
+
+  it('lets nobody wait for longer than a request asks again by itself', async () => {
+    const provider = new Provider(() => false);
+    const ended: Ending[] = [];
+    for (let request = 0; request < 20; request += 1) void provider.ask().then((ending) => ended.push(ending));
+    await pass(MINUTE);
+    expect(ended).toEqual([]);
+    await pass(90 * SECOND);
+    expect(ended).toEqual(Array.from({ length: 20 }, () => 'given up'));
+  });
+
+  it('does not end the waits while it still works on a long answer', async () => {
+    const provider = new Provider(atMost(1));
+    const ended: Ending[] = [];
+    for (let request = 0; request < 5; request += 1) {
+      void provider.ask({ ms: [SECOND, 10 * MINUTE] }).then((ending) => ended.push(ending));
+    }
+    await pass(51 * MINUTE);
+    expect(ended).toEqual(Array.from({ length: 5 }, () => 'answered'));
+  });
+
+  it('is asked at once for what a person waits for, and again after the usual pauses', async () => {
+    let down = true;
+    const provider = new Provider(() => !down);
+    for (let request = 0; request < 20; request += 1) void provider.ask();
+    await pass(MINUTE);
+    const refused = provider.refused;
+    void provider.ask({ background: false });
+    await pass(10 * SECOND);
+    expect(provider.refused - refused).toBeGreaterThanOrEqual(4);
+    expect(provider.refused - refused).toBeLessThanOrEqual(7);
+    down = false;
+    let ending: Ending | undefined;
+    void provider.ask({ background: false, ms: [100, 0] }).then((result) => { ending = result; });
+    await pass(ROUND_TRIP_MS + 100);
+    expect(ending).toBe('answered');
+  });
+});
+
+it('sends the next request in place of one that is given up, whether it waited or was open', async () => {
+  const provider = new Provider(atMost(3));
+  for (let request = 0; request < 6; request += 1) void provider.ask({ ms: [SECOND, 10 * MINUTE] });
+  await pass(5 * SECOND);
+  const waiting = new AbortController();
+  const stopped = provider.ask({ signal: waiting.signal });
+  const next = provider.ask({ background: false, ms: [SECOND, SECOND] });
+  await pass(SECOND);
+  waiting.abort();
+  await expect(stopped).resolves.toBe('stopped');
+  await expect(provider.ask({ signal: AbortSignal.abort() })).resolves.toBe('stopped');
+  await pass(10 * MINUTE);
+  await expect(next).resolves.toBe('answered');
+});
+
+it('takes no failure for a refusal that had another reason', async () => {
+  const provider = new Provider(() => true);
+  const overloaded: LlmErrorMessage = { kind: 'overloaded', message: 'Try again later.', ...NO_DETAILS };
+  const lost: LlmErrorMessage = { kind: 'connection', message: 'Connection lost.', retryable: true };
+  for (let request = 0; request < 20; request += 1) void provider.ask({ ms: [ROUND_TRIP_MS, 0], fails: request % 2 === 0 ? overloaded : lost });
+  await pass(SECOND);
+  for (let request = 0; request < 50; request += 1) void provider.ask();
+  await pass(0);
+  expect(provider.open).toBe(50);
+});

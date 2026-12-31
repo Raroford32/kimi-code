@@ -22,6 +22,7 @@ export const swarmProgressSchema = z.object({
   completed: memberCountSchema,
   failed: memberCountSchema,
   aborted: memberCountSchema,
+  waiting_for_model: memberCountSchema.optional(),
   next_attempt_at: isoDateTimeSchema.optional(),
   wait_reason: swarmWaitReasonSchema.optional(),
   last_error: z.string().optional(),

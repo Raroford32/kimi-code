@@ -19,7 +19,9 @@ export interface RunAgentOptions {
   readonly signal: AbortSignal;
   readonly onReady?: () => void;
   readonly onModelAnswered?: () => void;
-  readonly onModelRefused?: (retryAfterMs: number | undefined) => void;
+  readonly onModelRefused?: () => void;
+  /** Called with true when a request has to wait until the provider takes it, and with false once it is sent. */
+  readonly onModelWait?: (waiting: boolean) => void;
 }
 
 export interface AgentRunCompletion {

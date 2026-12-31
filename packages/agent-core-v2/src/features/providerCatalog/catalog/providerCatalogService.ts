@@ -83,6 +83,7 @@ import {
 import { ConfigurationRecordStore } from './configuration-store';
 import { deepEqual } from './record-diff';
 import { routeFor, type ProviderRequesterPresets } from './requester';
+import { IRequestAdmissionService } from './requestAdmissionService';
 import {
   bucketOfRecord,
   rawRecordOf,
@@ -283,6 +284,10 @@ export class ProviderCatalogService extends Disposable implements IProviderCatal
   protected get hostRequestHeaders(): IHostRequestHeaders {
     return this.instantiation?.invokeFunction((accessor) => accessor.get(IHostRequestHeaders)) ??
       defaultHostRequestHeaders;
+  }
+
+  protected get requestAdmission(): IRequestAdmissionService | undefined {
+    return this.instantiation?.invokeFunction((accessor) => accessor.get(IRequestAdmissionService));
   }
 
   getModelRecord(id: string): ModelRecord | undefined {
@@ -1159,6 +1164,7 @@ export class ProviderCatalogService extends Disposable implements IProviderCatal
         providerType: model.providerType,
         providerName: model.providerName,
       },
+      policy: { admission: this.requestAdmission?.of(model.providerName) },
     });
     const resolved = initialized.with(part ?? {});
     const spec = contentsOf(resolved).model?.spec;
