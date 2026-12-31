@@ -323,7 +323,7 @@ function membersIn(args) {
 
 async function readServerLog(directory) {
   const names = (await readdir(directory).catch(() => [])).filter((name) => /^kimi-code\.log(?:\.\d+)?$/.test(name));
-  const log = { startsAt: Number.POSITIVE_INFINITY, servers: [], waits: [], holds: [], freezes: [], kills: [] };
+  const log = { startsAt: Number.POSITIVE_INFINITY, servers: [], waits: [], lines: [], holds: [], freezes: [], kills: [] };
   const entries = [];
   for (const name of names) {
     for await (const line of linesOf(join(directory, name))) {

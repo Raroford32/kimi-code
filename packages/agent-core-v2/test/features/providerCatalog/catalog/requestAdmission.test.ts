@@ -53,7 +53,7 @@ class Provider {
 
   constructor(
     private readonly takes: (open: number) => boolean,
-    private readonly admission: LlmAdmission | undefined = new RequestAdmission(),
+    private readonly admission: LlmAdmission | null = new RequestAdmission(),
   ) {}
 
   async ask({ background = true, continues = false, signal = new AbortController().signal, ms = [SECOND, 9 * SECOND], fails }: Ask = {}): Promise<Ending> {
@@ -182,13 +182,13 @@ describe('a provider that takes 30 requests at once', () => {
     expect((provider.refused - refused) / 5).toBeLessThan(10);
   });
 
-  it('answers whoever has asked first, also after a refusal', async () => {
+  it('answers whoever has asked first, also after a refusal, and whether it begins or goes on', async () => {
     const provider = new Provider(atMost(30));
     const ended: number[] = [];
-    for (let request = 0; request < 90; request += 1) void provider.ask().then(() => ended.push(request));
+    for (let request = 0; request < 90; request += 1) void provider.ask({ continues: request % 2 === 1 }).then(() => ended.push(request));
     await pass(MINUTE);
     expect(ended).toHaveLength(90);
-    expect(Math.max(...ended.map((request, position) => position - request))).toBeLessThan(35);
+    expect(Math.max(...ended.map((request, position) => position - request))).toBeLessThan(5);
   });
 
   it('first answers those that a person waits for', async () => {
@@ -231,17 +231,18 @@ describe('a provider that takes 30 requests at once', () => {
   });
 });
 
-it.each([
-  { percent: 5, slower: 1.05 },
-  { percent: 30, slower: 1.35 },
-])('hardly slows down when the provider refuses $percent % of the requests, however many are open', async ({ percent, slower }) => {
-  const unlucky = () => {
-    const random = numbers(7);
+it.each([5, 30])('hardly slows down when the provider refuses %i % of the requests, however many are open', async (percent) => {
+  const unlucky = (seed: number) => {
+    const random = numbers(seed * 977);
     return () => random() * 100 >= percent;
   };
-  const alone = await timeOf(work(new Provider(unlucky(), undefined), { firstToken: 5 * SECOND }));
-  const inLine = await timeOf(work(new Provider(unlucky()), { firstToken: 5 * SECOND }));
-  expect(inLine / alone).toBeLessThan(slower);
+  let withoutLine = 0;
+  let withLine = 0;
+  for (let seed = 1; seed <= 6; seed += 1) {
+    withoutLine += await timeOf(work(new Provider(unlucky(seed), null), { firstToken: 5 * SECOND, seed }));
+    withLine += await timeOf(work(new Provider(unlucky(seed)), { firstToken: 5 * SECOND, seed }));
+  }
+  expect(withLine / withoutLine).toBeLessThan(1.05);
 });
 
 describe('a provider that refuses everything', () => {
@@ -299,19 +300,21 @@ describe('a provider that refuses everything', () => {
   });
 });
 
-it('sends the next request in place of one that is given up, whether it waited or was open', async () => {
-  const provider = new Provider(atMost(3));
-  for (let request = 0; request < 6; request += 1) void provider.ask({ ms: [SECOND, 10 * MINUTE] });
-  await pass(5 * SECOND);
-  const waiting = new AbortController();
-  const stopped = provider.ask({ signal: waiting.signal });
-  const next = provider.ask({ background: false, ms: [SECOND, SECOND] });
+it('keeps no place for a request that is stopped while it waits', async () => {
+  const provider = new Provider(atMost(1));
+  void provider.ask({ ms: [SECOND, 24 * SECOND] });
   await pass(SECOND);
-  waiting.abort();
-  await expect(stopped).resolves.toBe('stopped');
+  const stop = new AbortController();
+  const endings: Ending[] = [];
+  void provider.ask({ signal: stop.signal }).then((ending) => endings.push(ending));
+  void provider.ask({ ms: [SECOND, SECOND] }).then((ending) => endings.push(ending));
+  await pass(19 * SECOND);
+  stop.abort();
+  await pass(0);
+  expect(endings).toEqual(['stopped']);
   await expect(provider.ask({ signal: AbortSignal.abort() })).resolves.toBe('stopped');
-  await pass(10 * MINUTE);
-  await expect(next).resolves.toBe('answered');
+  await pass(7 * SECOND);
+  expect(endings).toEqual(['stopped', 'answered']);
 });
 
 it('takes no failure for a refusal that had another reason', async () => {

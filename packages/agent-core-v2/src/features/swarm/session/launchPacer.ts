@@ -37,7 +37,7 @@ export class LaunchPacer {
   }
 
   answered(now: number, pace: number): void {
-    if (this.slowedByRefusal) this.speedUp(now, pace);
+    this.speedUp(now, pace);
   }
 
   refused(now: number, retryAfterMs: number | undefined): void {

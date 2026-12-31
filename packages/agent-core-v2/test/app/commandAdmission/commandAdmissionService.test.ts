@@ -444,6 +444,85 @@ describe('a command that gets more CPUs while it runs', () => {
     expect(move).toHaveBeenCalled();
   });
 
+  /** One that began beside many others, most of which end soon, while the rest keep this many CPUs busy. */
+  async function openCrowded(busyCpus: number, last: Work, machine = new Machine(128, 10_000_000, 2500)) {
+    const opened = open(machine, { commandCpus: range(124) });
+    for (let index = 0; index < 60; index += 1) void opened.run({ ...spin(`make ${String(index)}`), cpuS: 5 });
+    for (let index = 0; index < busyCpus; index += 1) void opened.run({ command: `python3 check_${String(index)}.py`, cpuS: 10_000, mb: 10 });
+    void opened.run(last);
+    await opened.pass(1);
+    const cpusOf = (): readonly number[] => machine.processes.get(opened.running.get(last.command)!.pid)!.cpus!;
+    return { machine, ...opened, cpusOf };
+  }
+
+  it('gets the idle ones beside its own', async () => {
+    const { pass, cpusOf } = await openCrowded(60, spin('make last'));
+    const before = cpusOf();
+    expect(before).toHaveLength(8);
+    await pass(20);
+    expect(cpusOf()).toEqual(expect.arrayContaining([...before]));
+    expect(cpusOf().length).toBeGreaterThan(8);
+    expect(cpusOf().length).toBeLessThanOrEqual(8 + 124 - 60);
+  });
+
+  it('gets more again when still more of them are idle, and all of its processes follow', async () => {
+    const { pass, cpusOf, machine, running } = await openCrowded(80, { ...spin('make last'), threads: 200 });
+    await pass(20);
+    const between = cpusOf().length;
+    expect(between).toBeGreaterThan(8);
+    for (let index = 0; index < 60; index += 1) machine.end(running.get(`python3 check_${String(index)}.py`)!.pid, 0);
+    await pass(20);
+    expect(cpusOf().length).toBeGreaterThan(between * 1.5);
+  });
+
+  it('is not moved for a few CPUs more', async () => {
+    const machine = new Machine(128, 10_000_000, 2500);
+    const { run, pass } = open(machine, { commandCpus: range(124) });
+    const move = vi.spyOn(machine, 'moveProcesses');
+    for (let index = 0; index < 48; index += 1) void run({ command: `python3 check_${String(index)}.py`, cpuS: 10_000, mb: 10 });
+    await pass(5);
+    void run({ ...spin('make last'), threads: 60 });
+    await pass(20);
+    expect(move).not.toHaveBeenCalled();
+  });
+
+  it('stays where it is when its workers would take too much of the memory that is left', async () => {
+    const { pass, cpusOf } = await openCrowded(20, spin('make last'), new Machine(128, 64_000, 40_000));
+    await pass(20);
+    expect(cpusOf()).toHaveLength(8);
+  });
+
+  it('leaves the memory free that the workers of its next tool will take', async () => {
+    const machine = new Machine(128, 64_000, 4000);
+    const { run, pass, kills } = open(machine, { commandCpus: range(124) });
+    const build: Work = { command: 'cargo build', cpuS: 400, threads: FOR_EACH_CPU, mb: 300, workerMb: 150, growS: 5 };
+    const large: Work = { command: 'python3 large.py', cpuS: 100, mb: 2500, growS: 20 };
+    void run(build);
+    void run(large);
+    await pass(120);
+    for (let index = 0; index < 60; index += 1) void run({ ...spin(`make ${String(index)}`), cpuS: 5 });
+    for (let index = 0; index < 3; index += 1) void run({ command: 'make last && cargo build', cpuS: 200, threads: 8, mb: 100, next: { ...build, cpuS: 3000 } });
+    await pass(12);
+    for (let index = 0; index < 30; index += 1) void run(large);
+    let mostBytes = 0;
+    while (machine.processes.size > 0) {
+      await pass(1);
+      mostBytes = Math.max(mostBytes, machine.usedBytes);
+    }
+    expect(mostBytes).toBeGreaterThan(48_000 * MB);
+    expect(mostBytes).toBeLessThan((64_000 - 6144) * MB);
+    expect(kills).toEqual([]);
+  });
+
+  it('goes on where it is when its processes cannot be moved, and nobody tries again', async () => {
+    const machine = new Machine(128, 10_000_000, 2500);
+    const move = vi.spyOn(machine, 'moveProcesses').mockRejectedValue(new Error('Operation not permitted'));
+    const { pass, cpusOf } = await openCrowded(60, spin('make last'), machine);
+    await pass(20);
+    expect(move).toHaveBeenCalledTimes(1);
+    expect(cpusOf()).toHaveLength(8);
+  });
+
   async function openWithTwo(processes: (leader: number, cpus: string) => readonly { readonly pid: number; readonly cpus: string }[]) {
     moves.length = 0;
     const machine = new Machine(128, 10_000_000, 2500);

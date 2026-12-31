@@ -2,7 +2,7 @@ import type { LlmAdmission, LlmAdmissionTicket, LlmAdmissionWait } from '@moonsh
 import type { LlmRequest } from '@moonshot-ai/core/llm/request';
 import type { LlmErrorMessage } from '@moonshot-ai/core/llm/response';
 
-/** A single refusal can have many reasons, and would hold up a few subagents for seconds. Several in a row mean that the provider is full. */
+/** A refusal can have many reasons, and waiting for nothing would cost seconds. When so many requests in a row are refused, the provider is full. */
 const REFUSALS_THAT_MEAN_FULL = 3;
 /** Providers refuse at once, but the first token can take long. A request that is still open by then was taken. */
 const TAKEN_AFTER_MS = 2_000;
@@ -14,6 +14,7 @@ const HOPELESS_AFTER_MS = 120_000;
 const LEAVES_CACHE_AFTER_MS = 180_000;
 
 interface Attempt {
+  readonly number: number;
   /** Whether its place opens again soon after a refusal, which may have had another reason than too many requests. */
   readonly reopens: boolean;
   /** Whether it was sent to find out if the provider takes more, so that a refusal does not count against the request. */
@@ -50,8 +51,9 @@ export class RequestAdmission implements LlmAdmission {
   private readonly line: Waiting[] = [];
   private readonly open = new Set<Attempt>();
   private tickets = 0;
+  private attempts = 0;
+  private refusedLately: readonly number[] = [];
   private atOnce = Number.POSITIVE_INFINITY;
-  private refusedInRow = 0;
   private refusedAllSince: number | undefined;
   private lastRefusal: LlmErrorMessage | undefined;
   private reopened = 0;
@@ -111,7 +113,6 @@ export class RequestAdmission implements LlmAdmission {
       answered: () => {
         if (attempt === undefined || attempt.answered) return;
         attempt.answered = true;
-        this.refusedInRow = 0;
         this.refusedAllSince = undefined;
         this.take(attempt);
       },
@@ -169,6 +170,7 @@ export class RequestAdmission implements LlmAdmission {
     const tried = this.open.size >= this.atOnce;
     const again = !tried && this.reopened > 0;
     const attempt: Attempt = {
+      number: this.attempts++,
       reopens: Number.isFinite(this.atOnce) && !again,
       explores: tried && performance.now() >= this.nextTriesAt,
       answered: false,
@@ -211,17 +213,21 @@ export class RequestAdmission implements LlmAdmission {
   }
 
   private refuse(attempt: Attempt, tried: boolean): void {
-    this.refusedInRow += 1;
     if (tried) {
       this.triesLeft = 0;
       this.triesRefused += 1;
     } else if (Number.isFinite(this.atOnce)) {
       this.atOnce = Math.max(0, this.atOnce - 1);
       if (attempt.reopens) setTimeout(() => this.reopen(), SHORTEST_PAUSE_MS);
-    } else if (this.refusedInRow >= REFUSALS_THAT_MEAN_FULL) {
+    } else if (this.endsRow(attempt)) {
       this.atOnce = this.open.size;
       this.pause();
     }
+  }
+
+  private endsRow({ number }: Attempt): boolean {
+    this.refusedLately = [...this.refusedLately, number].slice(-REFUSALS_THAT_MEAN_FULL);
+    return Math.max(...this.refusedLately) - Math.min(...this.refusedLately) === REFUSALS_THAT_MEAN_FULL - 1;
   }
 
   private endHopelessWaits(refusal: LlmErrorMessage): void {
@@ -252,7 +258,7 @@ export class RequestAdmission implements LlmAdmission {
       return;
     }
     this.pauseMs = SHORTEST_PAUSE_MS;
-    this.nextTries = this.triesRefused > 0 ? Math.ceil(this.nextTries / 2) : Math.min(this.nextTries * 2, this.atOnce);
+    this.nextTries = Math.max(1, Math.min(this.triesTaken * 2 - this.triesRefused, this.atOnce));
   }
 
   private pause(): void {

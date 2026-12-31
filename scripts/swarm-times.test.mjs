@@ -135,6 +135,7 @@ void test('compares the swarms from before and after the updates', async () => {
   const output = await report({
     aaaaaaaa: { ...oneMember(100, 40), main: turn(0, 200, swarm(100, 140, [{ agent: 'agent-0', index: 1, start: 100, end: 140 }], { limit: 128 })) },
     bbbbbbbb: oneMember(300, 20),
+    dddddddd: oneMember(1100, 10),
     cccccccc: { ...oneMember(500, 60), main: [...turn(400, 570, swarm(500, 560, [{ agent: 'agent-0', index: 1, start: 500, end: 560 }])), ...turn(900, 960, swarm(930, 940, [{ agent: 'agent-0', index: 1, start: 930, end: 940 }]))] },
   }, {
     log: [
@@ -147,17 +148,21 @@ void test('compares the swarms from before and after the updates', async () => {
       [520, 'swarm: the server has room again, new subagents start  checks=[] loopDelayMs=4 loopBusyPercent=9'],
       [530, 'commands wait for running ones  running=30 waiting=90 cpus=124 wantedCpus=200 cpuWaitPercent=3 availableMb=[2048,9000]'],
       [540, 'the server did not respond for a while  mostly=garbage_collection longest_ms=1500 freezes=2'],
+      [1000, server(1000)],
+      [1102, 'model requests wait because the provider takes no more at once  provider=example atOnce=30 open=30 waiting=97'],
+      [1104, 'commands wait for running ones  running=40 waiting=9 cpus=124 wantedCpus=250 idleCpus=0 cpuWaitPercent=2 availableMb=[8192]'],
     ],
   });
-  assert.deepEqual(swarmsIn(output).map(({ swarm: name, version, next }) => [name, version, next]), [['aaaaaaaa/1', 'old', '-'], ['bbbbbbbb/1', 'new1', '-'], ['cccccccc/1', 'new2', '40'], ['cccccccc/2', 'new2', '-']]);
+  assert.deepEqual(swarmsIn(output).map(({ swarm: name, version, next }) => [name, version, next]), [['aaaaaaaa/1', 'old', '-'], ['bbbbbbbb/1', 'new1', '-'], ['cccccccc/1', 'new2', '40'], ['cccccccc/2', 'new2', '-'], ['dddddddd/1', 'new3', '-']]);
   const { versions, valueOf } = comparisonIn(output);
-  assert.deepEqual(versions, ['old', 'new1', 'new2', 'old to new2']);
-  assert.deepEqual(valueOf('TOTAL TIME'), ['40', '20', '60', '+50%']);
-  assert.deepEqual(valueOf('WHILE COMMANDS WAITED'), ['-', '7', '30']);
-  assert.deepEqual(valueOf('others waited'), ['-', '-', '90']);
-  assert.deepEqual(valueOf('available memory'), ['-', '5', '2']);
-  assert.deepEqual(valueOf('THE SERVER, PER SWARM'), ['-', '0', '5']);
-  assert.deepEqual(valueOf('froze'), ['-', '-', '1']);
+  assert.deepEqual(versions, ['old', 'new1', 'new2', 'new3', 'old to new3']);
+  assert.deepEqual(valueOf('TOTAL TIME'), ['40', '20', '60', '10', '-75%']);
+  assert.deepEqual(valueOf('WHILE REQUESTS WAITED'), ['-', '-', '-', '30']);
+  assert.deepEqual(valueOf('others waited'), ['-', '-', '-', '97']);
+  assert.deepEqual(valueOf('WHILE COMMANDS WAITED'), ['-', '7', '30', '40']);
+  assert.deepEqual(valueOf('available memory'), ['-', '5', '2', '8']);
+  assert.deepEqual(valueOf('THE SERVER, PER SWARM'), ['-', '0', '5', '0']);
+  assert.deepEqual(valueOf('froze'), ['-', '-', '1', '0']);
   assert.match(output, /held back because of: loopDelay \(1 times\)\nFreezes came mostly from: garbage_collection \(1 times\)/);
 });
 

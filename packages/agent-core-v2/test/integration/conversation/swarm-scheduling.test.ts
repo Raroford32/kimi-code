@@ -159,9 +159,10 @@ it('with a fixed interval of 700 ms a swarm starts one subagent, the second on i
 });
 
 it.each([
-  { when: 'soon after', minutes: 3, waits: 'no longer waits', second: 700 },
-  { when: 'long after', minutes: 5, waits: 'waits again', second: 10_000 },
-])('$when another swarm, the next one $waits for the first answer, because of the prompt cache', async ({ minutes, second }) => {
+  { when: 'soon after another one', minutes: 3, config: undefined, waits: 'does not wait', second: 700 },
+  { when: 'long after another one', minutes: 5, config: undefined, waits: 'waits', second: 10_000 },
+  { when: 'soon after one with another model', minutes: 3, config: FAST, waits: 'waits', second: 10_000 },
+])('a swarm $when $waits for its first answer, because of the prompt cache', async ({ minutes, config, second }) => {
   await open();
   heldParts(1, 2);
   part(3, heldBeforeToken(3));
@@ -171,6 +172,7 @@ it.each([
   await pass(0, 2);
   await finish(1, 2);
   await pass(minutes * MINUTE);
+  session.kimiConfig = { ...session.kimiConfig, ...config, models: { ...session.kimiConfig.models, ...config?.models } };
   model().hold('the next swarm').release();
   await pass(0, 1);
   await pass(second - 1);
@@ -797,6 +799,7 @@ it('when the provider takes only three at once the others wait in line, and each
   await start(check(1, 8), say('Done.'));
   await pass(0, 6);
   await pass(900);
+  expect(told('tool.updated').at(-1)).toMatchObject({ fields: { 'swarm.progress': { running: 8, waiting_for_model: 5 } } });
   await finish(1);
   await pass(0, 1);
   await finish(2, 3);

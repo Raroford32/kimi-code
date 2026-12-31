@@ -433,7 +433,7 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
         need.taken += command.quick ? taken : Math.max(LEAST_CPUS_COUNTED, taken);
         need.expected += isUnseen ? taken : 0;
       }
-      needs.push(this.needOf(command));
+      needs.push(command.wantedCpus ?? Number.POSITIVE_INFINITY);
       const growth = this.growthOf(command);
       growthBytes += growth;
       if (command.overtook) overtakingBytes += command.usedBytes + growth;
@@ -442,13 +442,6 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
       endsMakeRoom ||= !command.background;
     }
     return { foreground, all, unseen, fairShare: fairShare(needs, this.cpus), growthBytes, overtakingBytes, takingMemory, endsMakeRoom };
-  }
-
-  /** How many CPUs a running command can use. Nobody knows that of one that uses most of what it has. */
-  private needOf({ quick, wantedCpus, share }: RunningCommand): number {
-    if (quick) return 0;
-    if (wantedCpus === undefined || wantedCpus >= (share?.size ?? this.cpus) * COULD_USE_MORE_FROM) return Number.POSITIVE_INFINITY;
-    return wantedCpus;
   }
 
   /** How many CPUs the command would get if it started now. */
