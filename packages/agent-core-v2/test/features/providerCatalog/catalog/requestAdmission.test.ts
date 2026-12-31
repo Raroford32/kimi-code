@@ -51,12 +51,12 @@ class Provider {
   refused = 0;
   private busySince = 0;
   private busyMs = 0;
-  private readonly delays = numbers(5);
 
   constructor(
     private readonly takes: (open: number) => boolean,
     private readonly admission: LlmAdmission | null = new RequestAdmission(),
     private readonly refusal = RATE_LIMIT,
+    private readonly delays = numbers(5),
   ) {}
 
   async ask({ background = true, continues = false, signal = new AbortController().signal, ms = [SECOND, 9 * SECOND], fails }: Ask = {}): Promise<Ending> {
@@ -151,6 +151,16 @@ it('does not hold the others back because of a single refusal', async () => {
   }
   expect(provider.refused).toBe(1);
   expect(provider.open).toBe(8);
+});
+
+it('notices that the provider is full also when the last refusal comes back first', async () => {
+  let delay = 1;
+  const provider = new Provider(atMost(3), new RequestAdmission(), RATE_LIMIT, () => (delay -= 0.2));
+  for (let request = 0; request < 6; request += 1) void provider.ask();
+  await pass(ROUND_TRIP_MS);
+  void provider.ask();
+  await pass(0);
+  expect(provider.sent).toBe(6);
 });
 
 describe('a provider that takes 30 requests at once', () => {
