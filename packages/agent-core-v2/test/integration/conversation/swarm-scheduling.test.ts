@@ -814,6 +814,26 @@ it('when the provider takes only three at once the others wait in line, and each
   expect(report()).toEqual(['<summary>completed: 8</summary>', ...[1, 2, 3, 4, 5, 6, 7, 8].map(fine)]);
 });
 
+it.each([
+  { value: 'off', effect: 'nobody waits for the others', sentAt: 0 },
+  { value: 'perhaps', effect: 'the others wait in line, as without it', sentAt: 1000 },
+])('with KIMI_CODE_MODEL_REQUEST_QUEUE=$value, when the provider refuses three in a row, $effect', async ({ value, sentAt }) => {
+  vi.stubEnv('KIMI_CODE_MODEL_REQUEST_QUEUE', value);
+  await open({ initialConfig: { loopControl: { maxAttemptsPerStep: 2 }, swarm: { launchIntervalMs: 0 } } });
+  heldParts(1, 2, 3, 7, 8);
+  for (const name of [4, 5, 6]) part(name, httpError(429, { message: 'Slow down.', retryAfterSeconds: 5 }), heldPart(name));
+  const ended = session.untilTurnEnd();
+  await start(check(1, 8), say('Done.'));
+  await pass(0, sentAt === 0 ? 8 : 6);
+  await pass(1000, sentAt === 0 ? 0 : 2);
+  await pass(4000, 3);
+  await finish(1, 2, 3, 4, 5, 6, 7, 8);
+  await ended;
+
+  expect(timeline()).toEqual([...[1, 2, 3, 4, 5, 6].map((name) => [0, name]), [sentAt, 7], [sentAt, 8], ...[4, 5, 6].map((name) => [5000, name])]);
+  expect(report()).toEqual(['<summary>completed: 8</summary>', ...[1, 2, 3, 4, 5, 6, 7, 8].map(fine)]);
+});
+
 it('subagents wait to start while the server is short of room, and one always runs so that the swarm finishes', async () => {
   let tell = (_pressure: HostPressure): void => {};
   await open(appService(IHostPressureService, {
