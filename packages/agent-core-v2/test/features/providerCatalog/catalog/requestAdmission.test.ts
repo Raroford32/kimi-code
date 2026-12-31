@@ -139,6 +139,17 @@ it('sends every request at once as long as the provider takes them', async () =>
   expect(provider.open).toBe(1000);
 });
 
+it('does not hold the others back because of a single refusal', async () => {
+  let asked = 0;
+  const provider = new Provider(() => (asked += 1) !== 2);
+  for (let request = 0; request < 8; request += 1) {
+    void provider.ask();
+    await pass(ROUND_TRIP_MS);
+  }
+  expect(provider.refused).toBe(1);
+  expect(provider.open).toBe(8);
+});
+
 describe('a provider that takes 30 requests at once', () => {
   it.each([
     { first: 'at once', firstToken: 100 },
@@ -153,10 +164,13 @@ describe('a provider that takes 30 requests at once', () => {
     expect(provider.refused).toBeLessThan(130);
   });
 
-  it('gets more soon after it takes more, and fewer when it takes fewer', async () => {
+  it.each([
+    { first: 'at once', firstToken: 100 },
+    { first: 'after 8 s', firstToken: 8 * SECOND },
+  ])('gets more soon after it takes more, and fewer when it takes fewer, when it begins to answer $first', async ({ firstToken }) => {
     let limit = 30;
     const provider = new Provider((open) => open < limit);
-    void work(provider, { requests: 60 });
+    void work(provider, { requests: 60, firstToken });
     await pass(MINUTE);
     limit = 100;
     await pass(20 * SECOND);

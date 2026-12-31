@@ -2,7 +2,7 @@ import type { LlmAdmission, LlmAdmissionTicket, LlmAdmissionWait } from '@moonsh
 import type { LlmRequest } from '@moonshot-ai/core/llm/request';
 import type { LlmErrorMessage } from '@moonshot-ai/core/llm/response';
 
-/** A single refusal can have many reasons. Several without an answer in between mean that the provider is full. */
+/** A single refusal can have many reasons, and would hold up a few subagents for seconds. Several in a row mean that the provider is full. */
 const REFUSALS_THAT_MEAN_FULL = 3;
 /** Providers refuse at once, but the first token can take long. A request that is still open by then was taken. */
 const TAKEN_AFTER_MS = 2_000;
