@@ -15,6 +15,17 @@ export interface SessionUse {
   readonly runnable: number;
   /** Whether a process uses the CPU, waits for its turn on it or waits for a disk. */
   readonly working: boolean;
+  readonly processes: readonly SessionProcess[];
+}
+
+export interface SessionProcess {
+  readonly pid: number;
+  /** The CPUs it may use, such as `0-7,64-71`. */
+  readonly cpus: string;
+}
+
+interface MeasuredUse extends SessionUse {
+  readonly processes: SessionProcess[];
 }
 
 export interface SessionUses {
@@ -42,7 +53,7 @@ export class SessionMeter {
       this.kernelThreads.clear();
       this.forgetAt = sliceStart + REMEMBER_KERNEL_THREADS_MS;
     }
-    const uses = new Map<number, SessionUse>();
+    const uses = new Map<number, MeasuredUse>();
     for (const entry of readdirSync('/proc')) {
       if (!/^\d+$/.test(entry) || (this.kernelThreads.has(entry) && !leaders.has(Number(entry)))) continue;
       this.add(entry, leaders, uses);
@@ -55,7 +66,7 @@ export class SessionMeter {
     return { uses, tookMs: tookMs + performance.now() - sliceStart };
   }
 
-  private add(pid: string, leaders: ReadonlySet<number>, uses: Map<number, SessionUse>): void {
+  private add(pid: string, leaders: ReadonlySet<number>, uses: Map<number, MeasuredUse>): void {
     const stat = readText(`/proc/${pid}/stat`);
     if (stat === undefined) return;
     // The name of the program comes first and can contain spaces and parentheses.
@@ -65,11 +76,14 @@ export class SessionMeter {
     if (!leaders.has(session)) return;
     const status = readText(`/proc/${pid}/status`) ?? '';
     const before = uses.get(session);
+    const processes = before?.processes ?? [];
+    processes.push({ pid: Number(pid), cpus: /^Cpus_allowed_list:\s+(\S+)$/m.exec(status)?.[1] ?? '' });
     uses.set(session, {
       bytes: (before?.bytes ?? 0) + (kbIn(status, 'RssAnon') + kbIn(status, 'RssShmem')) * BYTES_PER_KB,
       cpuMs: (before?.cpuMs ?? 0) + ticks.reduce((sum, count) => sum + count, 0) * MS_PER_TICK,
       runnable: (before?.runnable ?? 0) + (state === 'R' ? 1 : 0),
       working: before?.working === true || state === 'R' || state === 'D',
+      processes,
     });
   }
 }

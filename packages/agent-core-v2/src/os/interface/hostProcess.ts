@@ -53,6 +53,9 @@ export interface IHostProcessService {
   /** The CPUs that commands of agents may use. Those that share a cache are neighbours. Undefined when this service does not place commands. */
   readonly agentCommandCpus?: readonly number[];
 
+  /** Lets running processes with all their threads use these CPUs instead. Leaves out those that have ended. */
+  moveProcesses?(pids: readonly number[], cpus: readonly number[]): Promise<void>;
+
   spawn(
     command: string,
     args?: readonly string[],

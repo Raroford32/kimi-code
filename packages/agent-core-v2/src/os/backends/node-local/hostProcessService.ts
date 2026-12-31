@@ -293,6 +293,8 @@ function yieldToHost(cpus: readonly number[] | undefined): string {
   ].join('; ');
 }
 
+const MOVE_TO_CPUS = 'cpus=$1; shift; for pid do taskset -apc "$cpus" "$pid"; done >/dev/null 2>&1';
+
 export class HostProcessService implements IHostProcessService {
   declare readonly _serviceBrand: undefined;
 
@@ -302,6 +304,15 @@ export class HostProcessService implements IHostProcessService {
 
   get agentCommandCpus(): readonly number[] | undefined {
     return this.cpuLayout?.commandCpus;
+  }
+
+  async moveProcesses(pids: readonly number[], cpus: readonly number[]): Promise<void> {
+    const proc = await this.spawn('/bin/sh', ['-c', MOVE_TO_CPUS, 'sh', cpuList(cpus), ...pids.map(String)]);
+    proc.stdin.end();
+    proc.stdout.resume();
+    proc.stderr.resume();
+    await proc.wait();
+    await proc.dispose();
   }
 
   private get cpuLayout(): CpuLayout | undefined {
