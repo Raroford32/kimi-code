@@ -10,6 +10,7 @@ export interface SwarmProgress {
   readonly completed: number;
   readonly failed: number;
   readonly aborted: number;
+  readonly waitingForModel?: number;
   readonly nextAttemptAt?: string;
   readonly waitReason?: SwarmWaitReason;
   readonly lastError?: string;
@@ -27,6 +28,6 @@ function isSwarmProgress(value: unknown): value is SwarmProgressWire {
 export function swarmProgressOf(fields: Readonly<Record<string, unknown>> | undefined): SwarmProgress | undefined {
   const progress = fields?.[PROGRESS_FIELD];
   if (!isSwarmProgress(progress)) return undefined;
-  const { next_attempt_at: nextAttemptAt, wait_reason: waitReason, last_error: lastError, ...counts } = progress;
-  return { ...counts, nextAttemptAt, waitReason, lastError };
+  const { waiting_for_model: waitingForModel, next_attempt_at: nextAttemptAt, wait_reason: waitReason, last_error: lastError, ...counts } = progress;
+  return { ...counts, waitingForModel, nextAttemptAt, waitReason, lastError };
 }

@@ -643,6 +643,7 @@ export default {
     waitRateLimitUntil: 'Rate limited by the model provider. Next try in {time}',
     waitHostPressure: 'The server is under heavy load. New subagents start when it recovers',
     waitConcurrencyLimit: 'Concurrency limit reached. The next subagent starts when one finishes',
+    waitForModel: 'The model provider takes no more requests at once. Subagents waiting for their turn: {count}',
     lastError: 'Last error: {message}',
     phaseWorking: 'Running',
     phaseQueued: 'Queued',

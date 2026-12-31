@@ -1,12 +1,18 @@
 const INITIAL_INTERVAL_MS = 700;
 const RATE_LIMIT_INTERVAL_MS = 3000;
+// The server's load is read once a second, so a pace has to hold for that long to prove itself.
+const SHORTEST_PROOF_MS = 1000;
+const FORGETS_IN_MS = 30_000;
 
 export class LaunchPacer {
   private readonly baseIntervalMs: number;
   private readonly shortestIntervalMs: number;
   private intervalMs: number;
   private pace = 0;
-  private refusing = false;
+  private paceProvenAt = Number.NEGATIVE_INFINITY;
+  private proofMs = 0;
+  private slowedByLoadAt = Number.NEGATIVE_INFINITY;
+  private slowedByRefusal = false;
   private lastLaunchAt = Number.NEGATIVE_INFINITY;
   private notBefore = Number.NEGATIVE_INFINITY;
 
@@ -25,18 +31,18 @@ export class LaunchPacer {
     return this.pace;
   }
 
-  // The server has started a member. That says nothing about a provider that has just refused others.
-  startedUp(pace: number): void {
-    if (!this.refusing) this.speedUp(pace);
+  // The server has started a member. That says nothing about a provider that has refused others.
+  startedUp(now: number, pace: number): void {
+    if (!this.slowedByRefusal) this.speedUp(now, pace);
   }
 
-  answered(pace: number): void {
-    if (this.refusing) this.speedUp(pace);
+  answered(now: number, pace: number): void {
+    if (this.slowedByRefusal) this.speedUp(now, pace);
   }
 
   refused(now: number, retryAfterMs: number | undefined): void {
     this.pace += 1;
-    this.refusing = true;
+    this.slowedByRefusal = true;
     this.intervalMs = Math.max(this.intervalMs, RATE_LIMIT_INTERVAL_MS);
     this.notBefore = Math.max(this.notBefore, now + (retryAfterMs ?? this.intervalMs));
   }
@@ -45,8 +51,11 @@ export class LaunchPacer {
     this.lastLaunchAt = Number.NEGATIVE_INFINITY;
   }
 
-  startOver(): void {
+  // The more often the server gets slow, the longer each pace has to hold before it rises.
+  startOver(now: number): void {
     this.pace += 1;
+    this.proofMs = Math.max(SHORTEST_PROOF_MS, this.proofMs * 2 ** (1 - (now - this.slowedByLoadAt) / FORGETS_IN_MS));
+    this.slowedByLoadAt = now;
     this.intervalMs = Math.max(this.intervalMs, this.baseIntervalMs);
   }
 
@@ -58,10 +67,11 @@ export class LaunchPacer {
   }
 
   // Only a member launched at the current pace says anything about it.
-  private speedUp(pace: number): void {
-    if (pace !== this.pace) return;
+  private speedUp(now: number, pace: number): void {
+    if (pace !== this.pace || now < this.paceProvenAt) return;
     this.pace += 1;
     this.intervalMs = Math.max(Math.floor(this.intervalMs / 2), this.shortestIntervalMs);
-    if (this.intervalMs <= this.baseIntervalMs) this.refusing = false;
+    this.paceProvenAt = now + this.proofMs;
+    if (this.intervalMs <= this.baseIntervalMs) this.slowedByRefusal = false;
   }
 }

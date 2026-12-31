@@ -20,7 +20,7 @@ It needs Node.js 22 or newer and nothing else. It only reads. The output is safe
 counts and seconds, but no prompts, commands, paths, file names or replies.`;
 
 const LEGEND = `n: subagents. total: from the call to its result. started: until the last one had started. Then how many were at work at once, average/most.
-Seconds per subagent, on average: start: waited to be started. model: waited for the model. refus: was refused by the provider, with the pauses after it.
+Seconds per subagent, on average: start: waited to be started. model: waited for the model. refus: was refused by the provider, paused after that, or waited in line for it.
 cmd: ran commands. turn: its commands waited for their turn. tool: ran other tools. done: had finished and waited for the others.
 req: requests. tok: output tokens. s/req and s/cmd: one request and one command, median/90th percentile.
 next: what the parent agent did until its next swarm. mdl: the same letter means the same model and thinking effort.`;
@@ -29,10 +29,12 @@ const VERSIONS = {
   old: 'before the updates',
   new1: 'after the first update',
   new2: 'after the second update',
+  new3: 'after the third update',
   new: 'after one of the updates, the log does not tell which',
 };
 const LIMIT_BEFORE_THE_UPDATES = 128;
 const SECOND_UPDATE_MERGED_AT = Date.parse('2026-12-30T15:45:15Z');
+const THIRD_UPDATE_NOT_BEFORE = Date.parse('2026-12-31T20:00:00Z');
 
 const LOOP_RECORD = 'context.append_loop_event';
 const RECORDS = new Set([
@@ -40,7 +42,7 @@ const RECORDS = new Set([
   'full_compaction.begin', 'full_compaction.complete', 'full_compaction.cancel', 'interaction.request', 'interaction.resolved', 'auto_review.decision',
 ]);
 const LOOP_EVENTS = new Set(['step.begin', 'step.end', 'tool.call', 'tool.result']);
-const LOG_LINES = / (?:engine\.memory |commands wait for running ones|swarm: the server |the server did not respond|the system killed a command)/;
+const LOG_LINES = / (?:engine\.memory |commands wait for running ones|model requests wait |swarm: the server |the server did not respond|the system killed a command)/;
 
 const FILE_TOOLS = new Set(['Read', 'Write', 'Edit', 'Grep', 'Glob']);
 const COMMAND_CLASSES = [
@@ -348,18 +350,22 @@ function addLogEntry(log, at, text) {
     return;
   }
   const server = log.servers.at(-1) ?? { version: undefined };
+  const sinceSecond = at < THIRD_UPDATE_NOT_BEFORE ? 'new2' : 'new';
   if (text.includes(' commands wait ')) {
     const wantedCpus = number('wantedCpus');
-    server.version = wantedCpus === undefined ? 'new1' : 'new2';
+    server.version = wantedCpus === undefined ? 'new1' : number('idleCpus') === undefined ? 'new2' : 'new3';
     log.waits.push({ at, running: number('running'), waiting: number('waiting'), cpus: number('cpus'), wantedCpus, cpuWaitPercent: number('cpuWaitPercent'), availableMb: number('availableMb') });
+  } else if (text.includes(' model requests wait ')) {
+    server.version = 'new3';
+    log.lines.push({ at, atOnce: number('atOnce'), waiting: number('waiting') });
   } else if (text.includes(' is close to a limit')) {
-    server.version ??= text.includes('loopBusyPercent=') ? 'new2' : 'new1';
+    server.version ??= text.includes('loopBusyPercent=') ? sinceSecond : 'new1';
     log.holds.push({ at, to: undefined, causes: words('checks', ['heap', 'memory', 'loopDelay']) });
   } else if (text.includes(' has room again')) {
     const hold = log.holds.at(-1);
     if (hold !== undefined) hold.to ??= at;
   } else if (text.includes(' did not respond ')) {
-    server.version = 'new2';
+    server.version ??= sinceSecond;
     log.freezes.push({ at, count: number('freezes') ?? 1, longestMs: number('longest_ms') ?? 0, causes: words('mostly', ['own_work', 'cpu_wait', 'blocked', 'garbage_collection']) });
   } else if (text.includes(' killed a command ')) {
     log.kills.push({ at });
@@ -659,7 +665,7 @@ function comparisonRows(log) {
   const lastSpent = (name) => seconds(each((swarm) => swarm.lastToEnd.spent[name]));
   const beforeNext = (read) => (group) => median(group.filter(({ next }) => next.exists).map(({ next }) => read(next)));
   const during = (entries, { from, totalMs }) => entries.filter(({ at }) => at >= from && at <= from + totalMs);
-  const logged = (read, versionsThatTell = ['new1', 'new2', 'new']) => (group) => {
+  const logged = (read, versionsThatTell = ['new1', 'new2', 'new3', 'new']) => (group) => {
     const known = group.filter(({ from, version }) => from >= log.startsAt && versionsThatTell.includes(version));
     return known.length === 0 ? undefined : read(known);
   };
@@ -678,7 +684,7 @@ function comparisonRows(log) {
     ['commands at once, average (count)', each(({ atOnce: { commands } }) => commands.mean)],
     ['A SUBAGENT: waited to be started', spent('start')],
     ['  waited for the model', spent('model')],
-    ['  was refused, with the pauses after it', spent('refused')],
+    ['  was refused, paused or in line for the provider', spent('refused')],
     ['  ran commands', spent('command')],
     ['  its commands waited for their turn', spent('turn')],
     ['  ran other tools', spent('tool')],
@@ -689,7 +695,7 @@ function comparisonRows(log) {
     ['  commands (count)', each((swarm) => swarm.commands / swarm.size)],
     ['THE LAST TO FINISH: started after', seconds(each((swarm) => swarm.lastToEnd.from - swarm.from))],
     ['  waited for the model', lastSpent('model')],
-    ['  was refused, with the pauses after it', lastSpent('refused')],
+    ['  was refused, paused or in line for the provider', lastSpent('refused')],
     ['  ran commands', lastSpent('command')],
     ['  its commands waited for their turn', lastSpent('turn')],
     ['  requests (count)', each((swarm) => swarm.lastToEnd.requests.length)],
@@ -719,9 +725,11 @@ function comparisonRows(log) {
     ['  input tokens of its first request (count)', beforeNext(({ firstInput }) => firstInput)],
     ['  compactions, after all swarms (count)', total(({ next }) => next.compactions)],
     ['THE SERVER, PER SWARM: started no new subagents for', seconds(perSwarm(heldBackMs))],
-    ['  froze for half a second or more (count)', perSwarm((swarm) => sum(during(log.freezes, swarm), ({ count }) => count), ['new2'])],
-    ['  longest freeze', seconds(logged(pooled((swarm) => [0, ...during(log.freezes, swarm).map(({ longestMs }) => longestMs)], 1), ['new2']))],
+    ['  froze for half a second or more (count)', perSwarm((swarm) => sum(during(log.freezes, swarm), ({ count }) => count), ['new2', 'new3', 'new'])],
+    ['  longest freeze', seconds(logged(pooled((swarm) => [0, ...during(log.freezes, swarm).map(({ longestMs }) => longestMs)], 1), ['new2', 'new3', 'new']))],
     ['  commands killed for lack of memory, in all swarms (count)', logged(total((swarm) => during(log.kills, swarm).length))],
+    ['WHILE REQUESTS WAITED: the provider took at once, median (count)', logged(pooled((swarm) => during(log.lines, swarm).map(({ atOnce }) => atOnce)), ['new3'])],
+    ['  others waited, most (count)', logged(pooled((swarm) => during(log.lines, swarm).map(({ waiting }) => waiting), 1), ['new3'])],
     ['WHILE COMMANDS WAITED: others ran, median (count)', waits(({ running }) => running)],
     ['  others waited, most (count)', waits(({ waiting }) => waiting, 1)],
     ['  CPUs that the running ones wanted, median (count)', waits(({ wantedCpus }) => wantedCpus)],

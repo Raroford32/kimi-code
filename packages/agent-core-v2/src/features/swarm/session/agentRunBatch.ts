@@ -294,8 +294,9 @@ export class AgentRunBatch<T> {
 
   // Members that end free memory only when V8 collects it, so a member may take the place of one that ended. Each reading that still finds too little memory takes away one more place, but never the last.
   private hostPressureChanged(pressure: HostPressure): void {
+    const began = pressure !== 'none' && !Number.isFinite(this.activeUnderPressure);
     this.activeUnderPressure = this.placesUnder(pressure);
-    if (pressure !== 'none') this.pacer.startOver();
+    if (began) this.pacer.startOver(performance.now());
     this.rescheduleSoon();
   }
 
@@ -540,7 +541,7 @@ export class AgentRunBatch<T> {
     attempt.ready = true;
     attempt.state.started = true;
     this.startingUp -= 1;
-    this.pacer.startedUp(attempt.pace);
+    this.pacer.startedUp(performance.now(), attempt.pace);
     this.schedule();
   }
 
@@ -552,7 +553,7 @@ export class AgentRunBatch<T> {
     attempt.outvoted = false;
     if (attempt.answered) return;
     attempt.answered = true;
-    if (!this.endWarmup()) this.pacer.answered(attempt.pace);
+    if (!this.endWarmup()) this.pacer.answered(this.answeredAt, attempt.pace);
     this.outvoteOlderRefusals(attempt);
     this.schedule();
   }

@@ -140,7 +140,11 @@ The panel shows what each subagent works on. The more subagents there are, the l
 
 While swarm mode is on, `AgentSwarm` is auto-approved. Permission rules match it by tool name only; argument patterns such as `AgentSwarm(swarm)` are not supported.
 
-`AgentSwarm` starts one subagent first so later requests can reuse the cached prompt prefix. The second starts as soon as the first receives streaming model output, immediately if the first fails early, or after 10 seconds if the first has not finished. From then on the wait between two starts begins at 700 ms and halves each time a new subagent gets an answer from the model. After a provider rate limit it goes back to 3 seconds and gets shorter again as subagents get answers. A rate-limited subagent is tried again when the provider says so, or otherwise after 3 seconds, doubling with each refusal up to one minute.
+`AgentSwarm` starts one subagent first so later requests can reuse the cached prompt prefix. The others start as soon as the first receives streaming model output, immediately if the first fails early, or after 10 seconds if the first has not finished. They start one after the other, which takes a few seconds for 100 subagents.
+
+Many model providers answer only a certain number of requests at once, for example 30. When a provider refuses several requests in a row, Kimi Code keeps as many open as the provider still answers. The other subagents wait in line, and the next request is sent as soon as an open one ends. From time to time Kimi Code tries whether the provider takes more. The progress of the swarm shows how many subagents wait in line, and the wait does not count toward their time limit. To let every subagent ask again by itself instead, set [`KIMI_CODE_MODEL_REQUEST_QUEUE`](../configuration/env-vars.md#environment-switches) to `off`.
+
+A subagent whose request the provider keeps refusing is paused. It is tried again when the provider says so, or otherwise after 3 seconds, doubling each time up to one minute. Until subagents get answers again, new ones start only every 3 seconds.
 
 While the machine is about to run out of memory or Kimi Code responds slowly, new subagents wait. Subagents that already run go on, and at least one is always running. The [`[swarm]`](../configuration/config-files.md#swarm) section has settings for these limits, for the longest wait before a retry and for a fixed wait between starts.
 

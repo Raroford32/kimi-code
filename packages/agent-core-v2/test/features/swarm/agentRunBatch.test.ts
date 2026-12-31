@@ -615,7 +615,7 @@ function pressure() {
 }
 
 describe('a server close to its limits', () => {
-  it('lets no more subagents start until it has room again, and leaves the running ones alone', async () => {
+  it('lets no more subagents start until it has room again, then twice as many each second, and leaves the running ones alone', async () => {
     const hostPressure = pressure();
     const swarm = run(60, { hostPressure, onLaunch: (attempt) => attempt.answer() });
     await pass(305);
@@ -625,8 +625,12 @@ describe('a server close to its limits', () => {
     expect(swarm.attempts).toHaveLength(5);
     expect(swarm.attempts.some(({ signal }) => signal.aborted)).toBe(false);
     hostPressure.set('none');
-    await pass(700);
-    expect(swarm.launches().slice(5, 8)).toEqual([[10 * MINUTE + 305, 6], [10 * MINUTE + 305 + 350, 7], [10 * MINUTE + 305 + 525, 8]]);
+    const startedInSecond: number[] = [];
+    for (let before = 5; startedInSecond.length < 5; before = swarm.attempts.length) {
+      await pass(1000);
+      startedInSecond.push(swarm.attempts.length - before);
+    }
+    expect(startedInSecond).toEqual([3, 6, 11, 21, 14]);
   });
 
   it('still finishes a swarm, one subagent at a time if need be', async () => {

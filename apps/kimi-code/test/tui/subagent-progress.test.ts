@@ -169,8 +169,11 @@ describe('the panel of agents that work through a list', () => {
     await settle(10_000);
     expect(live.screen()).toContain('Working… rate limited · next try in 20s  ━');
 
-    report({ wait_reason: 'host_pressure' });
+    report({ wait_reason: 'host_pressure', waiting_for_model: 1 });
     expect(live.screen()).toContain('Working… machine busy  ━');
+
+    report({ waiting_for_model: 1 });
+    expect(live.screen()).toContain('Working… 1 waiting for the model  ━');
 
     report({});
     expect(live.screen()).toContain('Working…  ━');

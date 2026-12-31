@@ -153,7 +153,7 @@ kimi
 | `KIMI_CODE_PASSWORD` | 为 `kimi web` 本地服务设置并列鉴权密码；绑到非本机地址时建议设置，见 [安全注意](../guides/web.md#安全注意) | 任意非空字符串；未设置时仅 token 有效 |
 | `KIMI_CODE_SESSION_IDLE_RECLAIM_MS` | `kimi web` 会话空闲多久（毫秒）后从内存卸载；之后访问会自动恢复（默认 `1800000`；`0` 表示不卸载） | 非负整数；非法值会立即失败 |
 | `KIMI_CODE_SERVER_MAX_HEAP_MB` | `kimi web` 服务自身数据（会话、运行中的 Agent 等）最多使用多少内存（MB）。如果服务因为 [内存用尽](../guides/web.md#服务内存用尽了怎么办) 而停止，可以调大。默认是机器内存的一半；在容器或 systemd 单元里，是其内存上限的一半。通过 `NODE_OPTIONS` 设置的上限会取代默认值，这个变量又优先于两者。`0` 表示沿用 Node.js 的默认值（最多约 4 GB）。Agent 运行的命令不受影响 | 非负整数；非法值会立即失败 |
-| `KIMI_CODE_SERVER_COMMAND_PRIORITY` | 在 Linux 和 macOS 上，`kimi web` 里 Agent 运行的命令是否给服务让路。`low`（默认）时命令仍会用满空闲的 CPU 核心，但服务优先获得 CPU；在 Linux 上内存用尽时，系统也会先结束命令，再轮到服务。Linux 机器有 32 个或更多 CPU 时，会留出 2 到 4 个不运行命令。在 Linux 上许多命令同时运行时，每条命令只分到一部分 CPU（至少 8 个），这样构建和测试工具会启动更少的工作进程，`nproc` 也会输出这个数。`normal` 时服务和命令同等对待 | `low` 或 `normal`；非法值会立即失败 |
+| `KIMI_CODE_SERVER_COMMAND_PRIORITY` | 在 Linux 和 macOS 上，`kimi web` 里 Agent 运行的命令是否给服务让路。`low`（默认）时命令仍会用满空闲的 CPU 核心，但服务优先获得 CPU；在 Linux 上内存用尽时，系统也会先结束命令，再轮到服务。Linux 机器有 32 个或更多 CPU 时，会留出 2 到 4 个不运行命令。在 Linux 上许多命令同时运行时，每条命令只分到一部分 CPU（至少 8 个），这样构建和测试工具会启动更少的工作进程，`nproc` 也会输出这个数。能用到更多 CPU 的命令还会得到原本空闲的那些。`normal` 时服务和命令同等对待 | `low` 或 `normal`；非法值会立即失败 |
 | `KIMI_CODE_BACKGROUND_KEEP_ALIVE_ON_EXIT` | 会话关闭或退出时是否保留本机上仍在运行的后台 `Bash` 命令，优先级高于 `config.toml`。默认会停止它们 | 真值：`1`/`true`/`yes`/`on`；假值：`0`/`false`/`no`/`off` |
 | `KIMI_CODE_BACKGROUND_BASH_TASK_TIMEOUT_S` | 后台 `Bash` 任务的默认超时（秒），也用于前台命令转入后台后的重新计时，优先级高于 `[task] bash_task_timeout_s`；`0` 或未设置表示无超时 | 非负整数；非法值被忽略 |
 | `KIMI_CODE_BACKGROUND_PRINT_BACKGROUND_MODE` | `kimi -p` 主轮次结束后仍有后台任务待处理时的行为，优先级高于 `[task] print_background_mode` | `exit`、`drain` 或 `steer`；非法值被忽略 |
@@ -203,6 +203,7 @@ kimi
 | `KIMI_LOOP_MAX_STEPS_PER_TURN` | Agent 单轮最大步数，优先级高于 `config.toml` 的 `[loop_control] max_steps_per_turn`；`0` 表示无上限 | 非负整数；非法值被忽略 |
 | `KIMI_LOOP_MAX_ATTEMPTS_PER_STEP` | 单步失败后的最大总尝试次数（含首次尝试），优先级高于 `config.toml` 的 `[loop_control] max_attempts_per_step` | 非负整数；非法值被忽略 |
 | `KIMI_LOOP_COMPACTION_TRIGGER_RATIO` | 触发上下文自动压缩的用量比例，优先级高于 `config.toml` 的 `[loop_control] compaction_trigger_ratio` | `0.5` 到 `0.99`（含边界）的数字；非法值被忽略 |
+| `KIMI_CODE_MODEL_REQUEST_QUEUE` | 模型供应商不再同时接受更多请求时如何处理。默认情况下，Kimi Code 会得知供应商能同时处理多少个请求，让所有 Agent 的其余请求排队等待，一有请求结束就发送下一个，主 Agent 的请求优先。设为假值时，每个请求各自重试，等待时间逐次加长 | 真值：`1`/`true`/`yes`/`on`；假值：`0`/`false`/`no`/`off`；其他值被忽略 |
 | `KIMI_CODE_INFINITE_RETRY` | 让所有失败的 LLM 请求无限重试而不是终止任务；指数退避（32 秒封顶）并尊重 `Retry-After`，等待期间中断仍生效 | 真值：`1`/`true`/`yes`/`on`；假值：`0`/`false`/`no`/`off` |
 | `KIMI_CODE_TOOLS_DISABLED` | 逗号分隔的工具禁用名单，对所有 Agent 生效，匹配规则同 `[tools] disabled`（内置工具精确名、MCP 工具 `mcp__server__*` glob）；设置时整体替换 `config.toml` 的 `[tools] disabled`，不写回配置文件 | 工具名/glob 列表，如 `Agent,AgentSwarm,mcp__github__*` |
 | `KIMI_TOKEN_COUNTING_STRATEGY` | 对外上报的上下文 token 计数，优先级高于 `config.toml` 的 `[token_counting] strategy` | `measured+estimated`、`measured`、`estimated`（不区分大小写）；非法值被忽略 |
@@ -225,7 +226,7 @@ kimi
 | `KIMI_CODE_TUI_FULL_SCREEN` | 在当前进程中覆盖 `tui.toml` 的 `tui_mode` | 真值（`1`/`true`/`yes`/`on`）为 `fullscreen`，假值（`0`/`false`/`no`/`off`）为 `regular` |
 | `KIMI_DISABLE_CRON` | 禁用定时任务工具（`CronCreate` 拒绝新计划，已有任务不触发） | `1` 表示禁用 |
 
-`KIMI_CODE_INFINITE_RETRY`、`KIMI_CODE_IDENTITY_*` 和 `KIMI_CODE_BUILTIN_PRODUCT_SKILLS` 这几个变量由 `agent-core-v2` 引擎读取。
+`KIMI_CODE_MODEL_REQUEST_QUEUE`、`KIMI_CODE_INFINITE_RETRY`、`KIMI_CODE_IDENTITY_*` 和 `KIMI_CODE_BUILTIN_PRODUCT_SKILLS` 这几个变量由 `agent-core-v2` 引擎读取。
 
 ## 诊断日志
 

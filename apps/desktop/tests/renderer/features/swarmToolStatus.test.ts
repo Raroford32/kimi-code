@@ -86,6 +86,12 @@ describe('what a running swarm is waiting for', () => {
       zh: ['2 个进行中 · 7 个排队中'],
     },
     {
+      state: 'at the limit of the model provider for requests at once',
+      over: { suspended: 0, queued: 0, running: 9, waitingForModel: 6, waitReason: 'launch_pacing' },
+      en: ['9 in progress', 'The model provider takes no more requests at once. Subagents waiting for their turn: 6'],
+      zh: ['9 个进行中', '已达到模型服务的并发请求上限，6 个子任务正在排队'],
+    },
+    {
       state: 'waiting for a reason this page does not know',
       over: { suspended: 0, queued: 7, waitReason: 'full_moon' as never },
       en: ['2 in progress · 7 queued'],
