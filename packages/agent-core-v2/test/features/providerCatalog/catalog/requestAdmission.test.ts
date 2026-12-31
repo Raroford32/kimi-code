@@ -26,6 +26,7 @@ function numbers(seed: number): () => number {
 
 interface Ask {
   readonly background?: boolean;
+  readonly continues?: boolean;
   readonly signal?: AbortSignal;
   /** Until the first token, and for the rest of the answer. */
   readonly ms?: readonly [number, number];
@@ -48,8 +49,9 @@ class Provider {
     private readonly admission: LlmAdmission | undefined = new RequestAdmission(),
   ) {}
 
-  async ask({ background = true, signal = new AbortController().signal, ms = [SECOND, 9 * SECOND], fails }: Ask = {}): Promise<Ending> {
-    const ticket = this.admission?.admit({ attributes: { background } } as LlmRequest);
+  async ask({ background = true, continues = false, signal = new AbortController().signal, ms = [SECOND, 9 * SECOND], fails }: Ask = {}): Promise<Ending> {
+    const messages = [{ role: 'user', content: [] }, ...(continues ? [{ role: 'assistant', content: [], toolCalls: [] }] : [])];
+    const ticket = this.admission?.admit({ attributes: { background }, content: { messages } } as unknown as LlmRequest);
     try {
       for (let pause = 500; ; pause = Math.min(pause * 2, 32 * SECOND)) {
         const refusal = await ticket?.enter(signal);
@@ -176,6 +178,25 @@ describe('a provider that takes 30 requests at once', () => {
     void provider.ask({ background: false, ms: [100, 100] }).then(() => { answered = true; });
     await pass(2 * SECOND);
     expect(answered).toBe(true);
+  });
+
+  it('lets a conversation go on before it leaves the cache of the provider, even if others have not begun yet', async () => {
+    const provider = new Provider(atMost(30));
+    const gaps: number[] = [];
+    const conversation = async (): Promise<void> => {
+      let lastSentAt = 0;
+      for (let request = 0; request < 8; request += 1) {
+        await provider.ask({ continues: request > 0, ms: [SECOND, 19 * SECOND] });
+        const sentAt = performance.now() - 20 * SECOND;
+        if (request > 0) gaps.push(sentAt - lastSentAt);
+        lastSentAt = sentAt;
+        await sleep(5 * SECOND);
+      }
+    };
+    let ended = 0;
+    for (let index = 0; index < 600; index += 1) void conversation().then(() => { ended += 1; });
+    while (ended < 600) await pass(10 * SECOND);
+    expect(Math.max(...gaps)).toBeLessThan(5 * MINUTE);
   });
 
   it('is told how many wait, once they have to', async () => {

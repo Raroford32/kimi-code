@@ -25,6 +25,7 @@ import {
   SubagentCancelled,
   SubagentFailed,
 } from '#/features/subagent/session/mirrorAgentRun';
+import type { SubagentSpawnPlan } from '#/features/subagent/session/spawn';
 import { type AgentRunHandle, ISessionSubagentService } from '#/features/subagent/session/subagent';
 import { ISessionMetadata, type AgentMeta } from '#/session/sessionMetadata/sessionMetadata';
 import { IEventDispatcher } from '#/state/eventDispatcher';
@@ -64,6 +65,8 @@ export interface SubagentSuspendedEvent extends SubagentSuspendedPayload {
 }
 
 const RESUMED_PROFILE_FALLBACK = 'subagent';
+// Providers keep what a prompt begins with in their cache for five minutes after the last request that began with it.
+const PROMPT_STAYS_CACHED_MS = 4 * 60_000;
 
 type TerminalizeSubagent = (agentId: string, event: Event2) => void;
 
@@ -71,6 +74,8 @@ export class SessionSwarmService implements ISessionSwarmService {
   declare readonly _serviceBrand: undefined;
 
   private readonly inFlight = new Map<string, AbortController>();
+  /** When subagents that share the beginning of their prompts last got an answer. */
+  private readonly answeredAt = new Map<string, number>();
 
   constructor(
     @IAgentLifecycleService private readonly agentLifecycle: IAgentLifecycleService,
@@ -117,7 +122,13 @@ export class SessionSwarmService implements ISessionSwarmService {
       this.dispatchSubagentEvent(callerAgentId, event);
     };
     const launcher: AgentRunBatchLauncher = {
-      spawn: (options) => this.spawnAttempt(callerAgentId, options, terminalize),
+      spawn: (options) => this.spawnAttempt(callerAgentId, {
+        ...options,
+        onModelAnswered: () => {
+          this.answeredAt.set(sharedPromptOf(options.plan), performance.now());
+          options.onModelAnswered?.();
+        },
+      }, terminalize),
       resume: (agentId, options) => this.resumeAttempt(callerAgentId, agentId, options, false, terminalize),
       retry: (agentId, options) => this.resumeAttempt(callerAgentId, agentId, options, true, terminalize),
       suspended: (event) => {
@@ -145,6 +156,7 @@ export class SessionSwarmService implements ISessionSwarmService {
     const promise = new AgentRunBatch(launcher, linkedTasks, {
       maxConcurrency,
       ...resolveSwarmScheduling(this.config),
+      promptIsCached: linkedTasks.every((task) => this.isPromptCached(task)),
       hostPressure: this.hostPressure,
       signal: controller.signal,
       onStarted: (task, handle) => members.started(task, handle),
@@ -168,6 +180,11 @@ export class SessionSwarmService implements ISessionSwarmService {
 
   cancel({ callerAgentId }: { readonly callerAgentId: string }): void {
     this.inFlight.get(callerAgentId)?.abort(userCancellationReason());
+  }
+
+  private isPromptCached(task: SessionSwarmTask): boolean {
+    const answeredAt = task.kind === 'spawn' ? this.answeredAt.get(sharedPromptOf(task.plan)) : undefined;
+    return answeredAt !== undefined && performance.now() - answeredAt < PROMPT_STAYS_CACHED_MS;
   }
 
   private dispatchSubagentEvent(callerAgentId: string, event: Event2): void {
@@ -366,6 +383,10 @@ export class SessionSwarmService implements ISessionSwarmService {
 }
 
 export type _AgentRunUsage = TokenUsage;
+
+function sharedPromptOf({ profileName, model, thinking }: SubagentSpawnPlan): string {
+  return JSON.stringify([profileName, model, thinking]);
+}
 
 function runStartTerminalEvent(agentId: string, error: unknown, signal: AbortSignal): Event2 {
   if (classifyRunTermination(error, signal) === 'cancelled') {

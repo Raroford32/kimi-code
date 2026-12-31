@@ -158,6 +158,29 @@ it('with a fixed interval of 700 ms a swarm starts one subagent, the second on i
   expect(report()).toEqual(['<summary>completed: 8</summary>', ...[1, 2, 3, 4, 5, 6, 7, 8].map(fine)]);
 });
 
+it.each([
+  { when: 'soon after', minutes: 3, waits: 'no longer waits', second: 700 },
+  { when: 'long after', minutes: 5, waits: 'waits again', second: 10_000 },
+])('$when another swarm, the next one $waits for the first answer, because of the prompt cache', async ({ minutes, second }) => {
+  await open();
+  heldParts(1, 2);
+  part(3, heldBeforeToken(3));
+  part(4, heldBeforeToken(4));
+  const ended = session.untilTurnEnd();
+  await start(check(1, 2), held('the next swarm', check(3, 4)), say('Done.'));
+  await pass(0, 2);
+  await finish(1, 2);
+  await pass(minutes * MINUTE);
+  model().hold('the next swarm').release();
+  await pass(0, 1);
+  await pass(second - 1);
+  await pass(1, 1);
+  await finish(3, 4);
+  await ended;
+
+  expect(timeline()).toEqual([[0, 1], [0, 2], [minutes * MINUTE, 3], [minutes * MINUTE + second, 4]]);
+});
+
 it('the user can limit how many subagents run at once, and a limit that is not a positive whole number starts none', async () => {
   await open();
   for (const value of ['0', '-1', '2.5', 'abc']) {
@@ -449,8 +472,9 @@ it('stopping the turn while a subagent is being tried again or its start hook is
   expect(timeline()).toEqual([[0, 1], [0, 2]]);
   ended = session.untilTurnEnd();
   await start(check(3, 4));
-  await pass(0, 2);
+  await pass(0, 1);
   await finish(3);
+  await pass(700, 1);
   await until(() => hooks === 4);
   await session.rpc.cancel({});
   await ended;

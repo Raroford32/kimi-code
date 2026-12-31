@@ -141,6 +141,8 @@ export type AgentRunBatchOptions<T = unknown> = {
   readonly retryMaxDelayMs?: number;
   readonly retryBudgetMs?: number;
   readonly stopGraceMs?: number;
+  /** Whether the provider still has what all prompts begin with in its cache. Otherwise the first member runs alone until it is there. */
+  readonly promptIsCached?: boolean;
   readonly hostPressure?: Pick<IHostPressureService, 'watch'>;
   readonly signal?: AbortSignal;
   readonly onStarted?: (task: QueuedAgentRunTask<T>, handle: AgentRunAttemptHandle) => void;
@@ -387,7 +389,7 @@ export class AgentRunBatch<T> {
     this.startingUp += 1;
     if (!this.launched) {
       this.launched = true;
-      this.warmupEndsAt = now + WARMUP_SIGNAL_TIMEOUT_MS;
+      if (this.options.promptIsCached !== true) this.warmupEndsAt = now + WARMUP_SIGNAL_TIMEOUT_MS;
     }
 
     const attempt: ActiveAttempt<T> = {

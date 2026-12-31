@@ -10,6 +10,8 @@ const SHORTEST_PAUSE_MS = 1_000;
 const LONGEST_PAUSE_MS = 15_000;
 /** About as long as a request asks again by itself. */
 const HOPELESS_AFTER_MS = 120_000;
+/** Providers keep a conversation in their cache for five minutes after its last request, which was sent before this one lined up. */
+const LEAVES_CACHE_AFTER_MS = 180_000;
 
 interface Attempt {
   /** Whether its place opens again soon after a refusal, which may have had another reason than too many requests. */
@@ -22,6 +24,8 @@ interface Attempt {
 
 interface Waiting {
   readonly background: boolean;
+  /** It is not the first request of its conversation. */
+  readonly continues: boolean;
   readonly ticket: number;
   readonly since: number;
   readonly send: () => void;
@@ -66,6 +70,7 @@ export class RequestAdmission implements LlmAdmission {
   admit(request: LlmRequest): LlmAdmissionTicket {
     const ticket = this.tickets++;
     const background = request.attributes?.background === true;
+    const continues = request.content.messages.some(({ role }) => role === 'assistant');
     let attempt: Attempt | undefined;
     let since: number | undefined;
     let stopWaiting = (): void => {};
@@ -76,6 +81,7 @@ export class RequestAdmission implements LlmAdmission {
         let goOn = (_refusal?: LlmErrorMessage): void => {};
         const waiting: Waiting = {
           background,
+          continues,
           ticket,
           since,
           send: () => {
@@ -131,7 +137,14 @@ export class RequestAdmission implements LlmAdmission {
   }
 
   private letIn(): void {
-    while (this.line.length > 0 && (this.open.size < this.atOnce || this.mayTry())) this.line.shift()!.send();
+    while (this.line.length > 0 && (this.open.size < this.atOnce || this.mayTry())) this.takeNext().send();
+  }
+
+  // The more conversations take turns, the longer each waits. New ones begin only as long as the others stay in the cache.
+  private takeNext(): Waiting {
+    const now = performance.now();
+    const next = this.line[0]!.background ? this.line.findIndex(({ continues, since }) => continues && now - since >= LEAVES_CACHE_AFTER_MS) : 0;
+    return this.line.splice(Math.max(0, next), 1)[0]!;
   }
 
   private mayTry(): boolean {
