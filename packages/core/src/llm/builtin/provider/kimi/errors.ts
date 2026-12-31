@@ -65,7 +65,6 @@ export function withKimiContextLimit(error: LlmRemoteErrorMessage): LlmRemoteErr
     : error;
 }
 
-/** Kimi Code answers too many requests at once with 403, and reports a busy service as a rate limit of the user. */
 export function withKimiRefusals(error: LlmRemoteErrorMessage): LlmRemoteErrorMessage {
   if (error.kind === 'auth' && error.statusCode === 403 && KIMI_CONCURRENCY_LIMIT_MESSAGE.test(error.message)) {
     return { ...error, kind: 'rate_limit', retryable: true };

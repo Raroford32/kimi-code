@@ -1,6 +1,7 @@
 import type { LlmAdmission } from '@moonshot-ai/core/llm/policy/admission';
 import type { LlmRequest } from '@moonshot-ai/core/llm/request';
 import type { LlmErrorMessage } from '@moonshot-ai/core/llm/response';
+import { deferred } from '@moonshot-ai/testkit/fixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RequestAdmission, type RequestLine } from '#/features/providerCatalog/catalog/requestAdmission';
@@ -12,7 +13,13 @@ const ROUND_TRIP_MS = 150;
 const NO_DETAILS = { requestId: null, retryAfterMs: null, headers: null, retryable: true };
 const REFUSAL: LlmErrorMessage = { kind: 'rate_limit', message: 'Too many requests.', ...NO_DETAILS };
 
-const sleep = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
+/** In the simulated time of the fake timers. */
+function sleep(ms: number): Promise<void> {
+  const over = deferred();
+  setTimeout(over.resolve, ms);
+  return over.promise;
+}
+
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
 /** The same numbers in every run. */
@@ -54,14 +61,14 @@ class Provider {
     const ticket = this.admission?.admit({ attributes: { background }, content: { messages } } as unknown as LlmRequest);
     try {
       for (let pause = 500; ; pause = Math.min(pause * 2, 32 * SECOND)) {
-        const refusal = await ticket?.enter(signal);
+        const wait = await ticket?.enter(signal);
         if (signal.aborted) return 'stopped';
-        if (refusal !== undefined) return 'given up';
+        if (wait?.type === 'pointless') return 'given up';
         this.sent += 1;
         if (this.takes(this.open)) break;
         this.refused += 1;
         await sleep(ROUND_TRIP_MS);
-        if (ticket?.left(REFUSAL) !== true) await sleep(pause);
+        if (ticket?.left(REFUSAL) !== 'line_up_again') await sleep(pause);
       }
       this.count(1);
       await sleep(ms[0]);

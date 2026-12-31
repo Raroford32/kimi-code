@@ -1,4 +1,4 @@
-import type { LlmAdmission, LlmAdmissionTicket } from '@moonshot-ai/core/llm/policy/admission';
+import type { LlmAdmission, LlmAdmissionTicket, LlmAdmissionWait } from '@moonshot-ai/core/llm/policy/admission';
 import type { LlmRequest } from '@moonshot-ai/core/llm/request';
 import type { LlmErrorMessage } from '@moonshot-ai/core/llm/response';
 
@@ -29,7 +29,7 @@ interface Waiting {
   readonly ticket: number;
   readonly since: number;
   readonly send: () => void;
-  readonly giveUp: (refusal: LlmErrorMessage) => void;
+  readonly endWait: (wait: LlmAdmissionWait) => void;
 }
 
 export interface RequestLine {
@@ -77,8 +77,8 @@ export class RequestAdmission implements LlmAdmission {
     return {
       enter: (signal) => {
         since ??= performance.now();
-        if (this.isHopeless(since)) return Promise.resolve(this.lastRefusal);
-        let goOn = (_refusal?: LlmErrorMessage): void => {};
+        if (this.lastRefusal !== undefined && this.isHopeless(since)) return Promise.resolve({ type: 'pointless', refusal: this.lastRefusal });
+        let endWait = (_wait: LlmAdmissionWait): void => {};
         const waiting: Waiting = {
           background,
           continues,
@@ -86,9 +86,9 @@ export class RequestAdmission implements LlmAdmission {
           since,
           send: () => {
             attempt = this.send();
-            goOn();
+            endWait({ type: 'over' });
           },
-          giveUp: (refusal) => goOn(refusal),
+          endWait: (wait) => endWait(wait),
         };
         this.lineUp(waiting);
         this.letIn();
@@ -96,13 +96,13 @@ export class RequestAdmission implements LlmAdmission {
         this.onWait({ atOnce: this.atOnce, open: this.open.size, waiting: this.line.length });
         return new Promise((resolve) => {
           const aborted = (): void => stopWaiting();
-          goOn = (refusal) => {
+          endWait = (wait) => {
             signal.removeEventListener('abort', aborted);
-            resolve(refusal);
+            resolve(wait);
           };
           stopWaiting = () => {
             this.leaveLine(waiting);
-            goOn();
+            endWait({ type: 'over' });
           };
           signal.addEventListener('abort', aborted, { once: true });
           if (signal.aborted) stopWaiting();
@@ -119,8 +119,9 @@ export class RequestAdmission implements LlmAdmission {
         stopWaiting();
         const again = attempt !== undefined && this.end(attempt, error);
         attempt = undefined;
-        if (!again) since = undefined;
-        return again;
+        if (again) return 'line_up_again';
+        since = undefined;
+        return 'attempt_counts';
       },
     };
   }
@@ -228,7 +229,7 @@ export class RequestAdmission implements LlmAdmission {
     if ([...this.open].some(({ answered }) => answered)) return;
     this.refusedAllSince ??= performance.now();
     for (const waiting of this.line.splice(0)) {
-      if (this.isHopeless(waiting.since)) waiting.giveUp(refusal);
+      if (this.isHopeless(waiting.since)) waiting.endWait({ type: 'pointless', refusal });
       else this.line.push(waiting);
     }
   }

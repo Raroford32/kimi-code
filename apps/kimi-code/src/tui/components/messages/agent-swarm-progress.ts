@@ -228,7 +228,6 @@ export interface AgentSwarmGridLayout {
 export interface AgentSwarmWait {
   readonly reason: string;
   readonly nextAttemptAtMs?: number;
-  /** How many running subagents wait until the model provider takes their request. */
   readonly waitingForModel?: number;
 }
 

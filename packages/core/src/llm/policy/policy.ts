@@ -14,7 +14,7 @@ import { onAbort } from '#/utils/abort';
 import { sha256Hex } from '#/utils/hash';
 import { log } from '#/utils/log';
 
-import type { LlmAdmission } from './admission';
+import type { LlmAdmission, LlmAdmissionTicket } from './admission';
 import {
   createRecoveryLedger,
   createRecoveryMemory,
@@ -318,16 +318,16 @@ async function runAttempts(
     }
 
     let settled: LlmOutcome | undefined;
-    let again = false;
+    let left: ReturnType<LlmAdmissionTicket['left']> = 'attempt_counts';
     try {
-      const turn = ticket?.enter(signal);
-      if (turn !== undefined) {
+      const waiting = ticket?.enter(signal);
+      if (waiting !== undefined) {
         const queued: LlmRunEvent = { type: 'llm.queued' };
         log.info({ ...queued }, 'llm event');
         onEvent?.(queued);
-        const refusal = await turn;
+        const wait = await waiting;
         if (signal.aborted) return { type: 'aborted', message: null, usage: undefined };
-        if (refusal !== undefined && policy.retry?.infiniteRetry !== true) return { type: 'failed', error: refusal };
+        if (wait.type === 'pointless' && policy.retry?.infiniteRetry !== true) return { type: 'failed', error: wait.refusal };
       }
       control.onAttempt?.(resolvedRequest, { appliedRecoveries: ledger.applied });
       const requested: LlmRunEvent = llmRequestedEvent(resolvedRequest, attempt);
@@ -351,9 +351,9 @@ async function runAttempts(
         },
       });
     } finally {
-      again = ticket?.left(settled?.type === 'failed' ? settled.error : undefined) === true;
+      left = ticket?.left(settled?.type === 'failed' ? settled.error : undefined) ?? left;
     }
-    if (again) continue;
+    if (left === 'line_up_again') continue;
     const rejection = rejectionOf(resolvedRequest, settled, policy.validate);
     const result = rejection ?? settled;
     if (result.type === 'done' || result.type === 'aborted') {

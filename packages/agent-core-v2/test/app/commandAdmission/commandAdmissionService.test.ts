@@ -1,3 +1,4 @@
+import { deferred } from '@moonshot-ai/testkit/fixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { userCancellationReason } from '#/_base/utils/abort';
@@ -88,7 +89,11 @@ async function runSwarm(
   for (let member = 0; member < members; member += 1) {
     void (async () => {
       for (const next of work(member)) {
-        if (next.afterS !== undefined) await new Promise((resolve) => void setTimeout(resolve, next.afterS! * 1000));
+        if (next.afterS !== undefined) {
+          const over = deferred();
+          setTimeout(over.resolve, next.afterS * 1000);
+          await over.promise;
+        }
         const askedAt = performance.now();
         await run(next);
         onEnd(next, (performance.now() - askedAt) / 1000);

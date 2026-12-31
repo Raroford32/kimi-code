@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import type { LlmAdmission } from '#/llm/policy/admission';
+import type { LlmAdmission, LlmAdmissionTicket, LlmAdmissionWait } from '#/llm/policy/admission';
 import { mergeLlmPolicies, type LlmPolicy } from '#/llm/policy/policy';
 import type { LlmModule, Protocol } from '#/llm/protocol/protocol';
 import type { LlmErrorMessage, LlmRemoteErrorMessage, LlmRunEvent } from '#/llm/response';
@@ -16,22 +16,21 @@ const REFUSAL: LlmRemoteErrorMessage = {
   retryable: true,
 };
 
-/** A line in which each request waits until `next` is called, unless `open` is set. It writes down what happens. */
-class Line implements LlmAdmission {
+class NotedLine implements LlmAdmission {
   readonly notes: string[] = [];
-  open = false;
-  again = false;
-  private go: ((refusal?: LlmErrorMessage) => void) | undefined;
+  sendsAtOnce = false;
+  onLeave: ReturnType<LlmAdmissionTicket['left']> = 'attempt_counts';
+  private endWait: ((wait: LlmAdmissionWait) => void) | undefined;
 
   admit() {
     this.notes.push('ticket');
     return {
       enter: (signal: AbortSignal) => {
         this.notes.push('enters');
-        if (this.open) return undefined;
-        return new Promise<LlmErrorMessage | undefined>((resolve) => {
-          this.go = resolve;
-          signal.addEventListener('abort', () => resolve(undefined));
+        if (this.sendsAtOnce) return undefined;
+        return new Promise<LlmAdmissionWait>((resolve) => {
+          this.endWait = resolve;
+          signal.addEventListener('abort', () => resolve({ type: 'over' }));
         });
       },
       answered: () => {
@@ -39,18 +38,17 @@ class Line implements LlmAdmission {
       },
       left: (error?: LlmErrorMessage) => {
         this.notes.push(error === undefined ? 'leaves' : `leaves: ${error.message}`);
-        return this.again;
+        return this.onLeave;
       },
     };
   }
 
-  next(refusal?: LlmErrorMessage): void {
-    this.go?.(refusal);
+  next(wait: LlmAdmissionWait = { type: 'over' }): void {
+    this.endWait?.(wait);
   }
 }
 
-/** Refuses the given number of requests and answers the next one. */
-function provider(refusals: number) {
+function providerThatRefusesFirst(refusals: number) {
   const requests = { count: 0 };
   const protocol: Protocol = {
     media: { kinds: {} },
@@ -86,8 +84,8 @@ afterEach(() => {
 });
 
 it('sends a request when its turn comes, and says that it waits', async () => {
-  const line = new Line();
-  const { protocol, requests } = provider(0);
+  const line = new NotedLine();
+  const { protocol, requests } = providerThatRefusesFirst(0);
   const events: LlmRunEvent[] = [];
   const pending = runGenerate(protocol, { module: testModule(), policy: { admission: line }, onEvent: (event) => events.push(event) });
   await vi.advanceTimersByTimeAsync(1000);
@@ -101,9 +99,9 @@ it('sends a request when its turn comes, and says that it waits', async () => {
 });
 
 it('keeps its ticket when it asks again, and tells each time how the attempt ended', async () => {
-  const line = new Line();
-  line.open = true;
-  const { protocol } = provider(2);
+  const line = new NotedLine();
+  line.sendsAtOnce = true;
+  const { protocol } = providerThatRefusesFirst(2);
   const pending = runGenerate(protocol, { module: testModule(), policy: { admission: line, retry: { maxAttemptsPerStep: 3 } } });
   await vi.advanceTimersByTimeAsync(5000);
   const { outcome, events } = await pending;
@@ -115,15 +113,15 @@ it('keeps its ticket when it asks again, and tells each time how the attempt end
 });
 
 it('lines up again without a pause when the attempt was only meant to find out whether there is room', async () => {
-  const line = new Line();
-  line.open = true;
-  line.again = true;
-  const { protocol } = provider(20);
+  const line = new NotedLine();
+  line.sendsAtOnce = true;
+  line.onLeave = 'line_up_again';
+  const { protocol } = providerThatRefusesFirst(20);
   const { outcome, events } = await runGenerate(protocol, {
     module: testModule(),
     policy: { admission: line, retry: { maxAttemptsPerStep: 2 } },
     onEvent: (event) => {
-      if (event.type === 'llm.delta.response_header') line.again = false;
+      if (event.type === 'llm.delta.response_header') line.onLeave = 'attempt_counts';
     },
   });
   doneOutcome(outcome);
@@ -132,27 +130,28 @@ it('lines up again without a pause when the attempt was only meant to find out w
 });
 
 it('fails with the refusal of the others when more waiting is pointless', async () => {
-  const line = new Line();
-  const { protocol, requests } = provider(0);
+  const line = new NotedLine();
+  const { protocol, requests } = providerThatRefusesFirst(0);
   const pending = runGenerate(protocol, { module: testModule(), policy: { admission: line, retry: { maxAttemptsPerStep: 5 } } });
   await vi.advanceTimersByTimeAsync(0);
-  line.next(REFUSAL);
+  line.next({ type: 'pointless', refusal: REFUSAL });
   expect(failedOutcome((await pending).outcome).error).toEqual(REFUSAL);
   expect(requests.count).toBe(0);
 });
 
 it('asks nevertheless when the user wants it to go on without end', async () => {
-  const line = new Line();
-  const { protocol } = provider(0);
+  const line = new NotedLine();
+  const { protocol, requests } = providerThatRefusesFirst(0);
   const pending = runGenerate(protocol, { module: testModule(), policy: { admission: line, retry: { infiniteRetry: true } } });
   await vi.advanceTimersByTimeAsync(0);
-  line.next(REFUSAL);
+  line.next({ type: 'pointless', refusal: REFUSAL });
   doneOutcome((await pending).outcome);
+  expect(requests.count).toBe(1);
 });
 
 it('is not sent any more when it is stopped while it waits', async () => {
-  const line = new Line();
-  const { protocol, requests } = provider(0);
+  const line = new NotedLine();
+  const { protocol, requests } = providerThatRefusesFirst(0);
   const stop = new AbortController();
   const pending = runGenerate(protocol, { module: testModule(), policy: { admission: line }, signal: stop.signal });
   await vi.advanceTimersByTimeAsync(0);
@@ -163,8 +162,8 @@ it('is not sent any more when it is stopped while it waits', async () => {
 });
 
 it.each(['llm.queued', 'llm.requested'])('leaves the line when a listener fails on %s', async (type) => {
-  const line = new Line();
-  const pending = runGenerate(provider(0).protocol, {
+  const line = new NotedLine();
+  const pending = runGenerate(providerThatRefusesFirst(0).protocol, {
     module: testModule(),
     policy: { admission: line },
     onEvent: (event) => {
@@ -178,7 +177,7 @@ it.each(['llm.queued', 'llm.requested'])('leaves the line when a listener fails 
 });
 
 it('keeps the line of the base policy unless the other one brings its own', () => {
-  const [base, extra]: LlmPolicy[] = [{ admission: new Line() }, { admission: new Line() }];
+  const [base, extra]: LlmPolicy[] = [{ admission: new NotedLine() }, { admission: new NotedLine() }];
   expect(mergeLlmPolicies(base, { retry: { maxAttemptsPerStep: 1 } })?.admission).toBe(base!.admission);
   expect(mergeLlmPolicies(base, extra)?.admission).toBe(extra!.admission);
 });
