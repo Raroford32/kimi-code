@@ -64,7 +64,8 @@ pnpm exec tsx tests/scenarios/perf/swarm-load.ts --out /tmp/swarm/after 127 logs
 pnpm exec tsx tests/scenarios/perf/swarm-load.ts --compare /tmp/swarm/before /tmp/swarm/after
 ```
 
-- 不写负载名就跑全部，要几个小时。不传 `--entry` 就用当前构建的 `apps/kimi-code/dist/main.mjs`。`--members <人数>` 改大小，`--env 名称=值` 给服务加环境变量，可以重复。中途按 Ctrl-C，它先停掉服务和假模型再退出，不写这一份结果。
+- 不写负载名就跑全部，要几个小时。不传 `--entry` 就用当前构建的 `apps/kimi-code/dist/main.mjs`。`--members <人数>` 改大小，多轮的负载每一轮都用这个人数。`--env 名称=值` 给服务加环境变量，可以重复。中途按 Ctrl-C，它先停掉服务和假模型再退出，不写这一份结果。
+- `--keep-data` 把服务的数据目录（会话和日志）留在 `<负载名>.data` 里。`node scripts/swarm-times.mjs --home <这个目录>` 从会话算出每个 swarm 的时间花在哪里，对真实的 `~/.kimi-code` 也能用。
 
 | 负载 | 内容 |
 |---|---|

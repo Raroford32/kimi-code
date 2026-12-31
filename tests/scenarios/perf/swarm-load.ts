@@ -44,6 +44,7 @@ const { values, positionals } = parseArgs({
     'cpu-slices': { type: 'boolean', default: false },
     'cpu-profile': { type: 'boolean', default: false },
     'heap-snapshot': { type: 'boolean', default: false },
+    'keep-data': { type: 'boolean', default: false },
     compare: { type: 'boolean', default: false },
   },
 });
@@ -63,12 +64,13 @@ async function measure(names: readonly string[]): Promise<void> {
     const name = members === LOADS[load]!.members ? load : `${load}-${members}`;
     const { result, series, results, cpuProfile } = await runSwarmLoad({
       name,
-      load: { ...LOADS[load]!, members },
+      load: { ...LOADS[load]!, members, rounds: LOADS[load]!.rounds?.map((round) => (values.members === undefined ? round : members)) },
       command,
       env: { KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS: '1000', ...Object.fromEntries(values.env.map((entry) => [entry.slice(0, entry.indexOf('=')), entry.slice(entry.indexOf('=') + 1)])) },
       cpuProfile: values['cpu-profile'],
       cpuProfileSlices: values['cpu-slices'] ? { everyMs: SLICE_MS, save: (slice) => writeFile(join(out, `${name}.cpu-${slice.index}.json.gz`), gzipSync(JSON.stringify(slice))) } : undefined,
       heapSnapshots: values['heap-snapshot'] ? { dir: out, atLaunches: members } : undefined,
+      keepDataIn: values['keep-data'] ? join(out, `${name}.data`) : undefined,
       onProgress: (line) => process.stderr.write(`${line}\n`),
       signal: stop.signal,
     });
