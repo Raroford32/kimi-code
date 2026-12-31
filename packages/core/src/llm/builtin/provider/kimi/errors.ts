@@ -4,7 +4,6 @@ import type { LlmRemoteErrorMessage } from '#/llm/response';
 const KIMI_QUOTA_EXHAUSTED_ERROR_CODES = new Set(['exceeded_current_quota_error']);
 const KIMI_USAGE_LIMIT_MESSAGE = /^you(?:['’]ve| have) reached (?:your|the|kimi) (?:\(?[\w-]+\)? )*usage limit\b/i;
 const KIMI_CONCURRENCY_LIMIT_MESSAGE = /\bconcurrent request limit\b/i;
-const KIMI_OVERLOADED_MESSAGE = /\b(?:overloaded|queue timeout|service concurrency exceeded)\b/i;
 const KIMI_CONTEXT_LIMIT_MESSAGE = /^(?:401 )?\S+ supports only \d+[km] context\.?\s*$/i;
 
 function readStringProp(value: object, key: string): string | undefined {
@@ -65,12 +64,8 @@ export function withKimiContextLimit(error: LlmRemoteErrorMessage): LlmRemoteErr
     : error;
 }
 
-export function withKimiRefusals(error: LlmRemoteErrorMessage): LlmRemoteErrorMessage {
-  if (error.kind === 'auth' && error.statusCode === 403 && KIMI_CONCURRENCY_LIMIT_MESSAGE.test(error.message)) {
-    return { ...error, kind: 'rate_limit', retryable: true };
-  }
-  if (error.kind === 'rate_limit' && KIMI_OVERLOADED_MESSAGE.test(error.message)) {
-    return { ...error, kind: 'overloaded' };
-  }
-  return error;
+export function withKimiConcurrencyLimit(error: LlmRemoteErrorMessage): LlmRemoteErrorMessage {
+  return error.kind === 'auth' && error.statusCode === 403 && KIMI_CONCURRENCY_LIMIT_MESSAGE.test(error.message)
+    ? { ...error, kind: 'rate_limit', retryable: true }
+    : error;
 }

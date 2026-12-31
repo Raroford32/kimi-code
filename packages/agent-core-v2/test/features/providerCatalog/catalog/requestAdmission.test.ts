@@ -11,7 +11,8 @@ const MINUTE = 60 * SECOND;
 /** How long it takes until a refusal is back, at most. They do not come back in the order in which the requests were sent. */
 const ROUND_TRIP_MS = 300;
 const NO_DETAILS = { requestId: null, retryAfterMs: null, headers: null, retryable: true };
-const REFUSAL: LlmErrorMessage = { kind: 'rate_limit', message: 'Too many requests.', ...NO_DETAILS };
+const RATE_LIMIT: LlmErrorMessage = { kind: 'rate_limit', message: 'Too many requests.', ...NO_DETAILS };
+const OVERLOADED: LlmErrorMessage = { kind: 'overloaded', message: 'The engine is currently overloaded.', ...NO_DETAILS };
 
 /** In the simulated time of the fake timers. */
 function sleep(ms: number): Promise<void> {
@@ -55,6 +56,7 @@ class Provider {
   constructor(
     private readonly takes: (open: number) => boolean,
     private readonly admission: LlmAdmission | null = new RequestAdmission(),
+    private readonly refusal = RATE_LIMIT,
   ) {}
 
   async ask({ background = true, continues = false, signal = new AbortController().signal, ms = [SECOND, 9 * SECOND], fails }: Ask = {}): Promise<Ending> {
@@ -69,7 +71,7 @@ class Provider {
         if (this.takes(this.open)) break;
         this.refused += 1;
         await sleep(ROUND_TRIP_MS * this.delays());
-        if (ticket?.left(REFUSAL) !== 'line_up_again') await sleep(pause);
+        if (ticket?.left(this.refusal) !== 'line_up_again') await sleep(pause);
       }
       this.count(1);
       await sleep(ms[0]);
@@ -153,10 +155,10 @@ it('does not hold the others back because of a single refusal', async () => {
 
 describe('a provider that takes 30 requests at once', () => {
   it.each([
-    { first: 'at once', firstToken: 100 },
-    { first: 'after 8 s', firstToken: 8 * SECOND },
-  ])('has 30 to work on all the time and refuses few when it begins to answer $first', async ({ firstToken }) => {
-    const provider = new Provider(atMost(30));
+    { first: 'at once', firstToken: 100, refusal: RATE_LIMIT },
+    { first: 'after 8 s', firstToken: 8 * SECOND, refusal: OVERLOADED },
+  ])('has 30 to work on all the time and refuses few when it begins to answer $first and says "$refusal.message"', async ({ firstToken, refusal }) => {
+    const provider = new Provider(atMost(30), new RequestAdmission(), refusal);
     const working = work(provider, { firstToken });
     await pass(10 * SECOND);
     expect(await provider.averageOpen(2 * MINUTE)).toBeGreaterThan(29.5);
@@ -323,9 +325,9 @@ it('keeps no place for a request that is stopped while it waits', async () => {
 
 it('takes no failure for a refusal that had another reason', async () => {
   const provider = new Provider(() => true);
-  const overloaded: LlmErrorMessage = { kind: 'overloaded', message: 'Try again later.', ...NO_DETAILS };
+  const broken: LlmErrorMessage = { kind: 'status', message: 'Internal server error.', statusCode: 500, ...NO_DETAILS };
   const lost: LlmErrorMessage = { kind: 'connection', message: 'Connection lost.', retryable: true };
-  for (let request = 0; request < 20; request += 1) void provider.ask({ ms: [ROUND_TRIP_MS, 0], fails: request % 2 === 0 ? overloaded : lost });
+  for (let request = 0; request < 20; request += 1) void provider.ask({ ms: [ROUND_TRIP_MS, 0], fails: request % 2 === 0 ? broken : lost });
   await pass(SECOND);
   for (let request = 0; request < 50; request += 1) void provider.ask();
   await pass(0);

@@ -198,7 +198,7 @@ export class RequestAdmission implements LlmAdmission {
   private end(attempt: Attempt, error: LlmErrorMessage | undefined): boolean {
     this.open.delete(attempt);
     const tried = this.endTry(attempt);
-    const refused = error?.kind === 'rate_limit';
+    const refused = error?.kind === 'rate_limit' || error?.kind === 'overloaded';
     if (refused) {
       this.refuse(attempt, tried);
       this.endHopelessWaits(error);
