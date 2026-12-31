@@ -167,6 +167,8 @@ export interface LlmRequestAttributes {
   readonly providerName?: string;
   readonly logFields?: Readonly<Record<string, unknown>>;
   readonly promptCacheProbe?: 'compaction';
+  /** Nobody waits for the answer, as with subagents. When requests have to wait, others go first. */
+  readonly background?: boolean;
 }
 
 export interface LlmRequest {

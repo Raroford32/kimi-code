@@ -259,8 +259,12 @@ export type LlmRunRequested = {
   readonly attempt: number;
 };
 
+// Emitted when an attempt has to wait for its turn. `llm.requested` or `llm.ended` follows.
+export type LlmQueued = { readonly type: 'llm.queued' };
+
 export type LlmRunEvent =
   | LlmRunStarted
+  | LlmQueued
   | LlmRunRequested
   | LlmNoticeEvent
   | LlmDeltaEvent

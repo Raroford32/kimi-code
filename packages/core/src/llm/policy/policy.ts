@@ -14,6 +14,7 @@ import { onAbort } from '#/utils/abort';
 import { sha256Hex } from '#/utils/hash';
 import { log } from '#/utils/log';
 
+import type { LlmAdmission } from './admission';
 import {
   createRecoveryLedger,
   createRecoveryMemory,
@@ -49,6 +50,7 @@ export interface LlmPolicy {
   readonly retryables?: LlmPolicyList<LlmRetryable>;
   readonly retry?: LlmRetryOptions;
   readonly validate?: LlmResponseValidator;
+  readonly admission?: LlmAdmission;
 }
 
 export interface LlmRunControl {
@@ -78,12 +80,14 @@ export function mergeLlmPolicies(base: LlmPolicy | undefined, extra: LlmPolicy |
       ? base.retry
       : { ...base.retry, ...extra.retry };
   const validate = mergeValidators(base.validate, extra.validate);
+  const admission = extra.admission ?? base.admission;
   return {
     resolvers: mergePolicyLists(base.resolvers, extra.resolvers),
     recoveries: mergePolicyLists(base.recoveries, extra.recoveries),
     retryables: mergePolicyLists(base.retryables, extra.retryables),
     ...(retry === undefined ? {} : { retry }),
     ...(validate === undefined ? {} : { validate }),
+    ...(admission === undefined ? {} : { admission }),
   };
 }
 
@@ -247,20 +251,21 @@ export async function runLlmRequest(
 /**
  * Drives the attempts of one LLM request.
  *
- * For each attempt, applies recovery and resolvers, calls runAttempt,
- * emits request/retry events, and enforces retry delays, attempt limits,
- * and cancellation.
+ * For each attempt, applies recovery and resolvers, waits for admission,
+ * calls runAttempt, emits request/retry events, and enforces retry delays,
+ * attempt limits, and cancellation.
  *
  * Invariants:
  * - Each attempt settles through an independent accumulator.
  * - Retry partial assistant messages never enter conversation history; only the final outcome can.
  * - Failed-attempt usage never contributes to a successful outcome or session usage.
  * - Retries use Retry-After when provided, otherwise exponential backoff.
- * - Cancellation prevents further attempts, including while waiting for a retry delay.
+ * - Cancellation prevents further attempts, including while waiting for admission or a retry delay.
+ * - An attempt that entered the line for admission leaves it again, whatever happens.
  * - Final failures may salvage usable assistant text without tool calls.
  *
  * State:
- * buildAttempt(N) -> apply recovery/resolvers -> settle
+ * buildAttempt(N) -> apply recovery/resolvers -> wait for admission -> settle
  *   done/aborted       -> return outcome
  *   done + rejected    -> failed with the validator's error; only recoveries may retry it
  *   failed + recovery  -> record recovery -> emit retry -> wait delayMs -> buildAttempt(1)
@@ -278,6 +283,7 @@ async function runAttempts(
   const ledger = createRecoveryLedger(recoveries.read(request));
   let attempt = 1;
   const maxAttempts = resolveMaxAttempts(policy.retry);
+  const ticket = policy.admission?.admit(request);
   while (!signal.aborted) {
     const recoveredRequest = ledger.apply(request);
     let resolvedRequest = recoveredRequest;
@@ -311,21 +317,43 @@ async function runAttempts(
       };
     }
 
-    control.onAttempt?.(resolvedRequest, { appliedRecoveries: ledger.applied });
-    const requested: LlmRunEvent = llmRequestedEvent(resolvedRequest, attempt);
-    log.info({ ...requested }, 'llm event');
-    onEvent?.(requested);
-    log.debug(
-      {
-        attempt,
-        maxAttempts,
-        provider: resolvedRequest.model.spec.provider,
-        model: resolvedRequest.model.spec.name,
-        recoveries: ledger.applied.length,
-      },
-      'llm attempt',
-    );
-    const settled = await runAttempt(resolvedRequest, { signal, onEvent });
+    let settled: LlmOutcome | undefined;
+    let again = false;
+    try {
+      const turn = ticket?.enter(signal);
+      if (turn !== undefined) {
+        const queued: LlmRunEvent = { type: 'llm.queued' };
+        log.info({ ...queued }, 'llm event');
+        onEvent?.(queued);
+        const refusal = await turn;
+        if (signal.aborted) return { type: 'aborted', message: null, usage: undefined };
+        if (refusal !== undefined && policy.retry?.infiniteRetry !== true) return { type: 'failed', error: refusal };
+      }
+      control.onAttempt?.(resolvedRequest, { appliedRecoveries: ledger.applied });
+      const requested: LlmRunEvent = llmRequestedEvent(resolvedRequest, attempt);
+      log.info({ ...requested }, 'llm event');
+      onEvent?.(requested);
+      log.debug(
+        {
+          attempt,
+          maxAttempts,
+          provider: resolvedRequest.model.spec.provider,
+          model: resolvedRequest.model.spec.name,
+          recoveries: ledger.applied.length,
+        },
+        'llm attempt',
+      );
+      settled = await runAttempt(resolvedRequest, {
+        signal,
+        onEvent: (event) => {
+          if (event.type === 'llm.delta.response_header' || event.type === 'llm.delta.part') ticket?.answered();
+          onEvent?.(event);
+        },
+      });
+    } finally {
+      again = ticket?.left(settled?.type === 'failed' ? settled.error : undefined) === true;
+    }
+    if (again) continue;
     const rejection = rejectionOf(resolvedRequest, settled, policy.validate);
     const result = rejection ?? settled;
     if (result.type === 'done' || result.type === 'aborted') {

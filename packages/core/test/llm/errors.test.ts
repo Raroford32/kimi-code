@@ -403,6 +403,24 @@ describe('classifyKimiQuotaError', () => {
     expect(kimiAnthropicProtocol.decodeError(RawAnthropicSDKAPIError.generate(403, { type: 'error', error }, undefined, headers))).toMatchObject({ kind: 'auth', message });
   });
 
+  it('as a Kimi subscriber, I want a request beyond my concurrent request limit tried again, not reported as a login failure', () => {
+    const message = "You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again.";
+    const expected = { kind: 'rate_limit', message, statusCode: 403, retryable: true };
+    const error = { type: 'access_terminated_error', message };
+    expect(kimiOpenAIProtocol.decodeError(RawOpenAISDKAPIError.generate(403, { error }, undefined, new Headers()))).toMatchObject(expected);
+    expect(kimiAnthropicProtocol.decodeError(RawAnthropicSDKAPIError.generate(403, { type: 'error', error }, undefined, new Headers()))).toMatchObject(expected);
+  });
+
+  it.each([
+    { message: 'The engine is currently overloaded, please try again later', kind: 'overloaded' },
+    { message: "We're receiving too many requests at the moment. Please wait and try again.", kind: 'rate_limit' },
+  ])('as a Kimi user, I want a busy service told apart from my own rate limit: $message', ({ message, kind }) => {
+    const error = { type: 'rate_limit_error', message };
+    const expected = { kind, message, statusCode: 429, retryable: true };
+    expect(kimiOpenAIProtocol.decodeError(RawOpenAISDKAPIError.generate(429, { error }, undefined, new Headers()))).toMatchObject(expected);
+    expect(kimiAnthropicProtocol.decodeError(RawAnthropicSDKAPIError.generate(429, { type: 'error', error }, undefined, new Headers()))).toMatchObject(expected);
+  });
+
   it('as a Kimi subscriber, I want a 403 with the quota code reported as quota whatever its wording', () => {
     const error = { type: 'exceeded_current_quota_error', message: 'No quota left.' };
     expect(kimiOpenAIProtocol.decodeError(RawOpenAISDKAPIError.generate(403, { error }, undefined, new Headers()))).toMatchObject({ kind: 'quota_exhausted', statusCode: 403 });
