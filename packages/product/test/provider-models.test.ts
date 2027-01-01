@@ -236,6 +236,23 @@ describe('parseModelsResponseBody', () => {
     ).toEqual([{ id: 'gemini-2.5-pro' }]);
   });
 
+  it('reads the context window under the names that endpoints use', () => {
+    expect(
+      parseModelsResponseBody(
+        JSON.stringify({
+          data: [
+            { id: 'a-vllm', max_model_len: 65_536 },
+            { id: 'b-openrouter', context_length: 262_144 },
+            { id: 'c-groq', context_window: 131_072 },
+            { id: 'd-mistral', max_context_length: 128_000 },
+            { id: 'e-google', inputTokenLimit: 1_048_576 },
+            { id: 'f-unusable', max_model_len: null, context_length: '8k', context_window: 0 },
+          ],
+        }),
+      )?.map(({ contextLength }) => contextLength),
+    ).toEqual([65_536, 262_144, 131_072, 128_000, 1_048_576, undefined]);
+  });
+
   it('tolerates a foreign-shaped models field next to data', () => {
     expect(
       parseModelsResponseBody(

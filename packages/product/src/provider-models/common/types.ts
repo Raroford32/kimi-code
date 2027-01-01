@@ -1,6 +1,7 @@
 export interface FetchedProviderModel {
   id: string;
   ownedBy?: string;
+  contextLength?: number;
 }
 
 export type FetchModelsErrorKind =

@@ -263,6 +263,7 @@ export const fetchProviderModelsResponseSchema = z.discriminatedUnion('ok', [
       z.object({
         id: z.string().min(1),
         owned_by: z.string().optional(),
+        context_length: z.number().int().positive().optional(),
       }),
     ),
   }),

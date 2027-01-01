@@ -19408,6 +19408,12 @@
                                   "items": {
                                     "additionalProperties": false,
                                     "properties": {
+                                      "context_length": {
+                                        "exclusiveMinimum": true,
+                                        "maximum": 9007199254740991,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
                                       "id": {
                                         "minLength": 1,
                                         "type": "string"
