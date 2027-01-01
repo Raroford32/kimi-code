@@ -249,7 +249,7 @@ export class AgentRunBatch<T> {
 
       this.batchSignal?.addEventListener('abort', this.batchAbortListener, { once: true });
       for (const state of this.states) this.watchPendingStop(state);
-      this.hostPressureWatch = this.options.hostPressure?.watch((pressure) => this.hostPressureChanged(pressure));
+      this.hostPressureWatch = this.options.hostPressure?.watch((pressure) => this.hostPressureChanged(pressure), () => this.active.size);
       this.schedule();
     });
   }

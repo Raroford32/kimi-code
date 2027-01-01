@@ -13,11 +13,14 @@ const GB = 1024 ** 3;
 const MB = 1024 ** 2;
 const CALM: HostReading = {
   liveHeapPercent: 6,
+  heapLimitBytes: 8 * GB,
   heapCollections: 1,
   memory: [{ availableBytes: 12 * GB, totalBytes: 16 * GB }],
   loopDelayMs: 1,
   loopBusyPercent: 60,
 };
+
+const WATCHES_LOOP: SwarmConfig = { maxLoopDelayMs: 250 };
 
 describe('host pressure', () => {
   beforeEach(() => {
@@ -44,7 +47,7 @@ describe('host pressure', () => {
     return {
       service,
       told,
-      watch: () => service.watch((pressure) => told.push(pressure)),
+      watch: (countRunning = () => 0) => service.watch((pressure) => told.push(pressure), countRunning),
       readers: () => open,
       configure: (next: SwarmConfig) => { config = next; },
       async reads(change: Partial<HostReading>): Promise<HostPressure[]> {
@@ -64,7 +67,7 @@ describe('host pressure', () => {
     { what: 'free memory on a large machine', pressure: 'full', high: memory(3.9 * GB, 512 * GB), between: memory(5 * GB, 512 * GB), over: memory(6.1 * GB, 512 * GB) },
     { what: 'the event loop', pressure: 'slow', high: { loopDelayMs: 250 }, between: { loopDelayMs: 150 }, over: { loopDelayMs: 99 } },
   ])('of $what begins at its limit and ends only well before it', async ({ pressure, high, between, over }) => {
-    const { watch, reads } = host();
+    const { watch, reads } = host(WATCHES_LOOP);
     watch();
     expect(await reads(between)).toEqual([]);
     expect(await reads(high)).toEqual([pressure]);
@@ -82,7 +85,7 @@ describe('host pressure', () => {
   });
 
   it('is confirmed by each reading, but for the heap only by a new collection', async () => {
-    const { watch, reads } = host();
+    const { watch, reads } = host(WATCHES_LOOP);
     watch();
     expect(await reads({ liveHeapPercent: 80, heapCollections: 2 })).toEqual(['full']);
     expect(await reads({ liveHeapPercent: 80, heapCollections: 2 })).toEqual([]);
@@ -94,17 +97,55 @@ describe('host pressure', () => {
   });
 
   it.each([
-    { off: { maxHeapPercent: 0 }, reading: { liveHeapPercent: 99, heapCollections: 2 } },
+    { off: { maxHeapPercent: 0 }, reading: { liveHeapPercent: 99, heapLimitBytes: 1, heapCollections: 2 } },
     { off: { minAvailableMemoryMb: 0 }, reading: memory(0) },
     { off: { maxLoopDelayMs: 0 }, reading: { loopDelayMs: 60_000 } },
   ])('is not looked for when $off', async ({ off, reading }) => {
     const { watch, reads } = host(off);
-    watch();
+    watch(() => 1);
     expect(await reads(reading)).toEqual([]);
   });
 
-  it('does not come from one pause of a server that has little else to do', async () => {
+  it('does not come from a server that reacts late, unless the user sets a limit for that', async () => {
+    const { watch, reads, configure } = host();
+    watch();
+    expect(await reads({ loopDelayMs: 60_000, loopBusyPercent: 100 })).toEqual([]);
+    configure({ maxLoopDelayMs: 250 });
+    expect(await reads({ loopDelayMs: 60_000, loopBusyPercent: 100 })).toEqual(['slow']);
+  });
+
+  it.each([
+    { what: '512 GB of memory', reading: memory(100 * GB, 512 * GB) },
+    { what: '64 GB of memory', reading: memory(6.5 * GB, 64 * GB) },
+    { what: 'a heap that is two thirds full', reading: { liveHeapPercent: 66, heapCollections: 2 } },
+  ])('does not come from a busy server with $what', async ({ reading }) => {
     const { watch, reads } = host();
+    watch();
+    for (let second = 0; second < 60; second += 1) expect(await reads({ ...reading, loopDelayMs: 2000, loopBusyPercent: 100 })).toEqual([]);
+  });
+
+  it.each([
+    { heapLimitMb: 1024, fit: 143 },
+    { heapLimitMb: 8192, fit: 1146 },
+    { heapLimitMb: 131_072, fit: 18_350 },
+  ])('keeps the subagents of all swarms at $fit, which will need the memory of a server that may use $heapLimitMb MB', async ({ heapLimitMb, fit }) => {
+    const heapLimitBytes = heapLimitMb * MB;
+    const { service, watch, reads } = host();
+    let running = 0;
+    watch(() => running);
+    service.watch(() => {}, () => 10);
+    const readsWith = (count: number): Promise<HostPressure[]> => {
+      running = count - 10;
+      return reads({ heapLimitBytes });
+    };
+    expect(await readsWith(fit)).toEqual([]);
+    expect(await readsWith(fit + 1)).toEqual(['slow']);
+    expect(await readsWith(fit - 1)).toEqual(['slow']);
+    expect(await readsWith(Math.floor(fit * 0.9))).toEqual(['none']);
+  });
+
+  it('does not come from one pause of a server that has little else to do', async () => {
+    const { watch, reads } = host(WATCHES_LOOP);
     watch();
     expect(await reads({ loopDelayMs: 300, loopBusyPercent: 35 })).toEqual([]);
     expect(await reads({ loopDelayMs: 500, loopBusyPercent: 52 })).toEqual(['slow']);
@@ -122,7 +163,7 @@ describe('host pressure', () => {
   });
 
   it('ends at once when the user raises the limit that a running swarm waits for', async () => {
-    const { watch, reads, configure } = host();
+    const { watch, reads, configure } = host(WATCHES_LOOP);
     watch();
     expect(await reads({ loopDelayMs: 300 })).toEqual(['slow']);
     configure({ maxLoopDelayMs: 1000 });
@@ -134,13 +175,13 @@ describe('host pressure', () => {
   });
 
   it('is read only while a swarm runs, and a swarm that starts under pressure is told at once', async () => {
-    const { service, watch, reads, readers, told } = host();
+    const { service, watch, reads, readers, told } = host(WATCHES_LOOP);
     expect([readers(), vi.getTimerCount()]).toEqual([0, 0]);
     const first = watch();
     expect([readers(), vi.getTimerCount()]).toEqual([1, 1]);
     await reads({ loopDelayMs: 500 });
     const second: HostPressure[] = [];
-    const other = service.watch((pressure) => second.push(pressure));
+    const other = service.watch((pressure) => second.push(pressure), () => 0);
     expect(second).toEqual(['slow']);
     first.dispose();
     told.length = 0;
