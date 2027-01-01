@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { type CommandRun, CommandUses } from '#/app/commandAdmission/commandUses';
 
-const run = (peakBytes: number | undefined, rest: Partial<CommandRun> = {}): CommandRun => ({ peakBytes, cpus: undefined, mostCpus: 1, seenCpus: 8, quick: false, ...rest });
+const run = (peakBytes: number | undefined, rest: Partial<CommandRun> = {}): CommandRun => ({ peakBytes, mostCpus: 1, seenCpus: 8, quick: false, ...rest });
 
 it('goes by what a kind took alone, and by what it took beside others only until then', () => {
   const uses = new CommandUses();
@@ -33,15 +33,6 @@ it('counts how often in a row a kind was quick, whatever ran beside it', () => {
   expect(['git add', 'git commit', 'pnpm build'].map((kind) => uses.quickRunsOf(kind))).toEqual([2, 1, 0]);
   uses.learn(['git add'], run(10));
   expect(uses.quickRunsOf('git add')).toBe(0);
-});
-
-it('knows how many CPUs a kind needs, mostly from the last ones', () => {
-  const uses = new CommandUses();
-  uses.learn(['make'], run(1, { cpus: 8 }));
-  uses.learn(['make'], run(1));
-  expect(uses.cpusOf('make')).toBe(8);
-  uses.learn(['make'], run(1, { cpus: 2 }));
-  expect(uses.cpusOf('make')).toBe(5);
 });
 
 it('forgets the kinds that have not run for longest', () => {

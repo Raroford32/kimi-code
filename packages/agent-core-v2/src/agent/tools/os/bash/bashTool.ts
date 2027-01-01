@@ -262,7 +262,7 @@ export class BashTool implements IBashTool {
           signal,
           onWait: () => {
             waits = true;
-            ctx.set({ status: 'Waiting for other commands. This one starts once there is enough memory and CPU time.', statusReplace: true, [START_WAIT_FIELD]: 0 });
+            ctx.set({ status: 'Waiting for other commands. This one starts once there is enough memory.', statusReplace: true, [START_WAIT_FIELD]: 0 });
           },
         });
         signal.throwIfAborted();

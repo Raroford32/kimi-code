@@ -31,12 +31,13 @@ export interface AdmittedCommand {
 
 /**
  * Decides when a command of an agent starts and on which CPUs it runs, so that the commands on this machine do not run
- * out of memory together, do not leave this process without CPU time and do not slow each other down.
+ * out of memory together. However busy the CPUs are, no command waits for one: the system shares them, and this process
+ * comes first.
  */
 export interface ICommandAdmissionService {
   readonly _serviceBrand: undefined;
 
-  /** Resolves as soon as there is room for the command, and rejects as soon as its signal aborts. */
+  /** Resolves as soon as there is enough memory for the command, and rejects as soon as its signal aborts. */
   admit(request: CommandRequest): Promise<AdmittedCommand>;
 }
 
