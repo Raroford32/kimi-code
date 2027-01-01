@@ -188,7 +188,7 @@ registry = "llm-corp-example-com"
 | `model` | `string` | 是 | 调用 API 时实际传给服务端的模型 ID |
 | `max_context_size` | `integer` | 是 | 最大上下文长度（token 数），必须 ≥ 1 |
 | `max_input_size` | `integer` | 否 | 模型声明的单次请求输入上限；压缩、溢出检查与用量比率优先使用它，补全预算仍用总窗口 |
-| `max_output_size` | `integer` | 否 | 单次请求的输出 token 上限（对应 `max_tokens`），目前仅 `anthropic` 供应商读取 |
+| `max_output_size` | `integer` | 否 | 单次请求的输出 token 上限，按给定值发送；详见[输出上限](#输出上限) |
 | `capabilities` | `array<string>` | 否 | 显式追加的能力标签：`thinking`、`always_thinking`、`image_in`、`video_in`、`audio_in`、`tool_use`、`dynamically_loaded_tools`，只能追加不能移除 |
 | `support_efforts` | `array<string>` | 否 | 模型接受的 Thinking 档位；解析时配置值不受支持会回落到模型的 `default_effort` 并同步给 UI；选列表外的值会报错，managed 刷新会改写（固定请用 overrides） |
 | `default_effort` | `string` | 否 | 模型的默认 Thinking 档位；managed/open-platform 刷新可能改写，固定请用 [模型覆盖项](#模型覆盖项) |
@@ -208,6 +208,16 @@ provider = "openai"
 model = "gpt-4.1"
 max_context_size = 1047576
 ```
+
+### 输出上限
+
+`max_output_size` 限制模型在一次请求中最多可以输出多少 token，思考内容也计算在内。未设置时，Kimi Code 不会自行设限：
+
+- 使用 `openai`、`openai_responses`、`google-genai` 和 `vertexai` 时，请求不带上限，由端点决定。
+- `anthropic` 协议必须提供该值。Kimi Code 会请求上下文窗口中剩余的全部空间，Claude 模型则使用已知的输出上限。
+- 使用 `kimi` 时，Kimi Code 会请求整个上下文窗口。
+
+如果上限超出了模型的能力，或者提示词与上限加起来超出了上下文窗口，有些端点会返回错误。这时 Kimi Code 会改用更小的上限重新发送请求，协议允许时则不带上限，并在之后发往该端点的请求中沿用。
 
 ### 模型覆盖项
 

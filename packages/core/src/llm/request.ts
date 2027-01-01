@@ -74,10 +74,18 @@ export interface LlmSampling {
   readonly frequencyPenalty?: number;
 }
 
+export type MaxOutputTokens = number | 'none' | 'rest-of-window';
+
+export interface EndpointOutputLimit {
+  readonly refusedFrom?: number;
+  readonly countsPrompt?: boolean;
+}
+
 export interface LlmRequestModel {
   readonly spec: LlmModelSpec;
   readonly thinking?: ThinkingRequestOptions;
-  readonly maxOutputTokens?: number | 'none';
+  readonly maxOutputTokens?: MaxOutputTokens;
+  readonly endpointOutputLimit?: EndpointOutputLimit;
   readonly responseFormat?: ResponseFormat;
   readonly sampling?: LlmSampling;
   readonly cacheKey?: string;

@@ -2,6 +2,7 @@ import { hasPassthrough, readToolLifecycleMeta, type Message, type ToolDescripti
 import { BASELINE_IMAGE_MIMES, type ProviderImagePolicy } from '#/llm/protocol/kit/media';
 import { requestIdFromHeader } from '#/llm/protocol/kit/http';
 import type { LlmErrorDiagnosticsInput } from '#/llm/protocol/protocol';
+import type { ModelLegality } from '#/llm/protocol/rules/model';
 import type { LlmModelSpec, ThinkingRequestOptions } from '#/llm/request';
 import { llmStatusErrorMessage, type LlmRemoteErrorMessage } from '#/llm/response';
 import {
@@ -69,6 +70,15 @@ function fillKimiMaxOutputTokens(model: LlmModelSpec): number | undefined {
   const window = model.maxContextSize;
   if (window === undefined || window <= 0) return undefined;
   return window;
+}
+
+function withKimiOutputLimit(base: ModelLegality): ModelLegality {
+  return {
+    ...base,
+    clampToRemainingWindow: false,
+    fillMaxOutputTokens: fillKimiMaxOutputTokens,
+    usualOutputLimit: (model) => fillKimiMaxOutputTokens(model) ?? base.usualOutputLimit?.(model) ?? Infinity,
+  };
 }
 
 function kimiOpenAIThinkingParams(thinking: ThinkingRequestOptions): Record<string, unknown> {
@@ -141,11 +151,7 @@ function diagnoseKimiError({ error, headers }: LlmErrorDiagnosticsInput) {
 export const kimiOpenAIProtocol = openAIProtocol.with((base) => ({
   requestId: requestIdFromHeader('x-trace-id'),
   diagnoseError: diagnoseKimiError,
-  legality: {
-    ...openAIModelLegality,
-    clampToRemainingWindow: false,
-    fillMaxOutputTokens: fillKimiMaxOutputTokens,
-  },
+  legality: withKimiOutputLimit(openAIModelLegality),
   patterns: (module) => openAIMediaConversionPatterns(module.options?.toolMessageConversion ?? 'keep_parts'),
   thinking: (thinking) => (thinking === undefined ? undefined : kimiOpenAIThinkingParams(thinking)),
   maxOutputTokens: (cap) => ({ max_completion_tokens: cap }),
@@ -179,11 +185,7 @@ export const kimiOpenAIProtocol = openAIProtocol.with((base) => ({
 export const kimiAnthropicProtocol = anthropicProtocol.with((base) => ({
   requestId: requestIdFromHeader('x-trace-id'),
   diagnoseError: diagnoseKimiError,
-  legality: {
-    ...base.legality,
-    clampToRemainingWindow: false,
-    fillMaxOutputTokens: fillKimiMaxOutputTokens,
-  },
+  legality: withKimiOutputLimit(base.legality),
   thinking: (thinking) =>
     thinking === undefined
       ? undefined
@@ -201,11 +203,7 @@ export const kimiAnthropicProtocol = anthropicProtocol.with((base) => ({
 export const kimiResponsesProtocol = openAIResponsesProtocol.with((base) => ({
   requestId: requestIdFromHeader('x-trace-id'),
   diagnoseError: diagnoseKimiError,
-  legality: {
-    ...openAIResponsesModelLegality,
-    clampToRemainingWindow: false,
-    fillMaxOutputTokens: fillKimiMaxOutputTokens,
-  },
+  legality: withKimiOutputLimit(openAIResponsesModelLegality),
   decodeError: withKimiErrors(base),
 }));
 

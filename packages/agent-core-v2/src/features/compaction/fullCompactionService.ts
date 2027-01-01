@@ -122,7 +122,8 @@ import {
 import { Emitter, type Event } from '#/_base/event';
 
 export const MAX_COMPACTION_RETRY_ATTEMPTS = 5;
-const DEFAULT_COMPACTION_MAX_COMPLETION_TOKENS = 128 * 1024;
+// A summary that was cut off with this much room was not short of room, so compacting less history would not help.
+const AMPLE_SUMMARY_ROOM_TOKENS = 128 * 1024;
 const OVERFLOW_CONTEXT_SAFETY_RATIO = 0.85;
 const OVERFLOW_STATUS_RECOVERY_RATIO = 0.5;
 const MAX_COMPACTION_OVERFLOW_SHRINK_ATTEMPTS = 3;
@@ -1074,11 +1075,9 @@ export class AgentFullCompactionService extends Service implements IAgentFullCom
       const resolvedModel = this.loopService.resolveModelContext();
       thinkingEffort = resolvedModel.thinkingLevel;
       const maxContextTokens = resolvedModel.model.maxContextSize ?? 0;
-      const defaultCompactionCap =
-        maxContextTokens > 0
-          ? Math.min(maxContextTokens, DEFAULT_COMPACTION_MAX_COMPLETION_TOKENS)
-          : undefined;
-      const compactionMaxOutputSize = resolvedModel.maxOutputSize ?? defaultCompactionCap;
+      const ampleSummaryRoom =
+        resolvedModel.maxOutputSize ??
+        (maxContextTokens > 0 ? Math.min(maxContextTokens, AMPLE_SUMMARY_ROOM_TOKENS) : undefined);
 
       const instruction = renderCompactionInstruction({ customInstruction: data.instruction });
 
@@ -1114,8 +1113,8 @@ export class AgentFullCompactionService extends Service implements IAgentFullCom
         const squeezedByWindow =
           maxContextTokens > 0 &&
           usedTokens !== undefined &&
-          compactionMaxOutputSize !== undefined &&
-          maxContextTokens - usedTokens < compactionMaxOutputSize;
+          ampleSummaryRoom !== undefined &&
+          maxContextTokens - usedTokens < ampleSummaryRoom;
         return {
           messages,
           estimatedTokens,
@@ -1234,8 +1233,8 @@ export class AgentFullCompactionService extends Service implements IAgentFullCom
             const nextSqueezedByWindow =
               maxContextTokens > 0 &&
               nextUsedTokens !== undefined &&
-              compactionMaxOutputSize !== undefined &&
-              maxContextTokens - nextUsedTokens < compactionMaxOutputSize;
+              ampleSummaryRoom !== undefined &&
+              maxContextTokens - nextUsedTokens < ampleSummaryRoom;
             summaryRequest = {
               messages: [...summaryRequest.messages, ...followUpMessages],
               estimatedTokens: nextEstimatedTokens,
@@ -1276,7 +1275,7 @@ export class AgentFullCompactionService extends Service implements IAgentFullCom
       };
 
       const outcome = await this.loopService.requester.with({
-        model: { maxOutputTokens: this.loopService.resolveMaxOutputTokens(compactionMaxOutputSize) },
+        model: { maxOutputTokens: this.loopService.resolveMaxOutputTokens(resolvedModel.maxOutputSize) ?? 'rest-of-window' },
         content: { messages: summaryRequest.messages, usedTokens: summaryRequest.usedTokens },
         attributes: {
           kind: 'compaction',

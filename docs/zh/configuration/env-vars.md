@@ -136,7 +136,7 @@ kimi
 | `KIMI_MODEL_MAX_CONTEXT_SIZE` | 否 | 最大上下文长度（token 数） | `262144`（256K） |
 | `KIMI_MODEL_CAPABILITIES` | 否 | 逗号分隔的能力标签，与自动探测的能力取并集 | `image_in,thinking` |
 | `KIMI_MODEL_DISPLAY_NAME` | 否 | 在 `/model` 中显示的名称 | 回退到 `KIMI_MODEL_NAME` |
-| `KIMI_MODEL_MAX_OUTPUT_SIZE` | 否 | 单次输出上限（仅 `anthropic`）；设置后会覆盖内置的 Claude 上限 | 模型默认值 |
+| `KIMI_MODEL_MAX_OUTPUT_SIZE` | 否 | 单次输出上限，等同于 [`max_output_size`](./config-files.md#输出上限)；会覆盖 Claude 模型已知的输出上限 | 不自行设限 |
 | `KIMI_MODEL_REASONING_KEY` | 否 | 推理字段名覆盖（仅 `openai`） | 自动探测 |
 | `KIMI_MODEL_THINKING_EFFORT` | 否 | Thinking 强度：`low`/`medium`/`high`/`xhigh`/`max` | — |
 | `KIMI_MODEL_ADAPTIVE_THINKING` | 否 | 强制开启或关闭 adaptive thinking（仅 `anthropic`） | 按模型名推断 |
@@ -213,7 +213,7 @@ kimi
 | `KIMI_WEB_FETCH_API_KEY` | 网页抓取（`FetchURL`）服务的 API 密钥；设置后同时替换配置中的 API 密钥和 OAuth 凭据 | 非空字符串；空白值被忽略 |
 | `KIMI_CODE_EXPERIMENTAL_FLAG` | 在当前进程启用所有 Beta 功能（持久配置等价于 `config.toml` 中 `[experimental.cli]` 或 `[experimental.desktop]` 下的 `beta = true`；单项 `KIMI_CODE_EXPERIMENTAL_<NAME>` 优先级更高，不开启 `Experimental` 阶段功能，且桌面端忽略登录 Shell 配置中的 `KIMI_CODE_EXPERIMENTAL_*`） | `1`、`true`、`yes`、`on` |
 | `KIMI_SHELL_PATH` | 指定 Windows 上使用的 Bash。未设置时，CLI 和桌面端会查找 Git Bash。如果 Git Bash 缺失、启动检查失败，或 Windows 使用自定义临时目录，桌面端会使用内置 Bash。 | `bash.exe` 的绝对路径 |
-| `KIMI_MODEL_MAX_COMPLETION_TOKENS` | 单步 LLM 请求的 `max_completion_tokens` 硬上限，仅对 `kimi` 供应商生效 | 正整数；`0` 或负数禁用 clamp |
+| `KIMI_MODEL_MAX_COMPLETION_TOKENS` | 每个 LLM 请求输出 token 的硬上限，对所有供应商生效 | 正整数；设为 `0` 或负数时，在协议允许的情况下不发送上限 |
 | `KIMI_MODEL_TEMPERATURE` | 每次请求的采样温度，仅对 `kimi` 供应商生效（全局生效，不依赖 `KIMI_MODEL_NAME`） | 数字，如 `0.3` |
 | `KIMI_MODEL_TOP_P` | 每次请求的核采样 `top_p`，仅对 `kimi` 供应商生效（全局生效） | 数字，如 `0.95` |
 | `KIMI_MODEL_THINKING_EFFORT` | 在线上强制使用指定的思考强度，绕过模型声明的 `support_efforts`；仅 `kimi` 供应商生效 | 思考强度值，如 `max` |

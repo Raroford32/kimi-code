@@ -188,7 +188,7 @@ Each entry in the `models` table defines a model alias (the name used in `defaul
 | `model` | `string` | Yes | Model identifier sent to the server when calling the API |
 | `max_context_size` | `integer` | Yes | Maximum context length in tokens; must be at least 1 |
 | `max_input_size` | `integer` | No | Declared per-request input limit; compaction, context-overflow checks, and usage ratios prefer it, completion budgeting keeps the total window |
-| `max_output_size` | `integer` | No | Per-request output token cap (maps to `max_tokens`); currently only the `anthropic` provider reads it |
+| `max_output_size` | `integer` | No | Per-request output token cap, sent as given; see [Output limit](#output-limit) |
 | `capabilities` | `array<string>` | No | Capability tags added explicitly: `thinking`, `always_thinking`, `image_in`, `video_in`, `audio_in`, `tool_use`, `dynamically_loaded_tools`; only ever added, never removed |
 | `support_efforts` | `array<string>` | No | Thinking effort levels the model accepts; unsupported values fall back to `default_effort`, out-of-list values fail; managed refreshes may rewrite it (pin via overrides) |
 | `default_effort` | `string` | No | Default thinking effort for the model; managed and open-platform refreshes may rewrite it. Pin via [model overrides](#model-overrides) |
@@ -208,6 +208,16 @@ provider = "openai"
 model = "gpt-4.1"
 max_context_size = 1047576
 ```
+
+### Output limit
+
+`max_output_size` caps how many tokens a model may write in one request, including its thinking. Without it, Kimi Code sets no cap of its own:
+
+- With `openai`, `openai_responses`, `google-genai`, and `vertexai`, the request carries no cap, so the endpoint decides.
+- The `anthropic` protocol requires a value. Kimi Code asks for everything that still fits into the context window, or for the known maximum of a Claude model.
+- With `kimi`, Kimi Code asks for the whole context window.
+
+Some endpoints answer with an error when the cap is too large for the model, or when the prompt and the cap together do not fit into the context window. Kimi Code then sends the request again with a smaller cap, or without one where the protocol allows that, and remembers it for later requests to this endpoint.
 
 ### Model overrides
 

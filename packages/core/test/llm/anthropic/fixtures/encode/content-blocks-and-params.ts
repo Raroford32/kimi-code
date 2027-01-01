@@ -44,7 +44,7 @@ export default {
   expected: {
     params: {
       model: 'claude-sonnet-4-5',
-      max_tokens: 64_000,
+      max_tokens: 100_000,
       metadata: { user_id: 'cache-1' },
       thinking: { type: 'enabled', budget_tokens: 32_000 },
       output_config: { format: { type: 'json_schema', schema: { type: 'object' } } },

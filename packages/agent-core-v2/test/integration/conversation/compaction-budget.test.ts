@@ -1,4 +1,4 @@
-import { finishWith, say, withUsage } from '@moonshot-ai/testkit/model';
+import { finishWith, httpError, say, withUsage } from '@moonshot-ai/testkit/model';
 import { expect, test as base } from 'vitest';
 
 import { makeHookRunner } from '../../features/externalHooks/runner-stub';
@@ -104,4 +104,31 @@ test('keeps the first user request when the latest reply competes for space and 
   expect(model.requests('main')[0]!.texts('user')).toContain(first);
   expect(model.requests('main')[0]!.texts('assistant')).not.toContain(latest);
   await agent.expectResumeMatches();
+});
+
+test.for([
+  { type: 'openai', limit: 'max_tokens' },
+  { type: 'openai_responses', limit: 'max_output_tokens' },
+  { type: 'anthropic', limit: 'max_tokens' },
+] as const)('lets a summary of an endpoint of type $type use all the room in the window, and keeps the history when the endpoint refuses that', async ({ type, limit }, { agent, model }) => {
+  agent.configure({
+    provider: { type, model: 'house-model', apiKey: 'test-key', baseUrl: 'https://api.example/v1' },
+    modelCapabilities: { ...config.modelCapabilities, maxContextSize: 1_000_000 },
+  });
+  agent.appendExchange(1, 'initial request', 'first reply', 200_000);
+  agent.appendExchange(2, 'read a file', 'latest reply', 300_000);
+  model.script(
+    httpError(400, { message: "This model's maximum context length is 1000000 tokens. However, you requested 1000500 tokens (300500 in the messages, 700000 in the completion)." }),
+    say('Summary of earlier work.'),
+  );
+  const completed = agent.once('compaction.completed');
+  await agent.rpc.beginCompaction({});
+  await completed;
+
+  const summaries = model.requests();
+  const limits = summaries.map(({ body }) => (body as Record<string, number | undefined>)[limit] ?? 0);
+  expect(summaries).toHaveLength(2);
+  expect(limits[0]).toBeGreaterThan(650_000);
+  expect(limits[1]).toBeLessThan(limits[0]!);
+  expect(summaries[1]!.texts('user')).toEqual(summaries[0]!.texts('user'));
 });

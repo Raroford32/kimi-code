@@ -37,7 +37,7 @@ export function toLlmTransportErrorMessage(message: string): LlmRemoteErrorMessa
 
 const CONTEXT_OVERFLOW_MESSAGE_PATTERNS = [
   /context[ _-]?length/,
-  /(?:context[ _-]?window.*exceed|exceed.*context[ _-]?window)/,
+  /(?:context[ _-]?(?:window|limit).*exceed|exceed.*context[ _-]?(?:window|limit))/,
   /maximum context/,
   /exceed(?:ed|s|ing)?\s+(?:the\s+)?max(?:imum)?\s+tokens?/,
   /(?:too many tokens.*(?:prompt|input|context)|(?:prompt|input|context).*too many tokens)/,
