@@ -7,7 +7,7 @@ import type { ProfileModelContext } from '#/agent/profile/profile';
 export interface CompactionConfig {
   triggerRatio: number;
   blockRatio: number;
-  reservedContextSize: number;
+  reservedContextSize?: number;
   maxCompactionPerTurn: number;
   maxOverflowCompactionAttempts: number;
 }
@@ -15,10 +15,16 @@ export interface CompactionConfig {
 export const DEFAULT_COMPACTION_CONFIG: CompactionConfig = {
   triggerRatio: 0.85,
   blockRatio: 0.85,
-  reservedContextSize: 50_000,
   maxCompactionPerTurn: Infinity,
   maxOverflowCompactionAttempts: 3,
 };
+
+const DEFAULT_RESERVED_CONTEXT_SIZE = 50_000;
+
+/** A reserve of 50,000 tokens would leave most of a small window unused, so it takes at most a quarter of it. */
+function defaultReservedContextSize(window: number): number {
+  return window > DEFAULT_RESERVED_CONTEXT_SIZE ? Math.min(DEFAULT_RESERVED_CONTEXT_SIZE, window / 4) : 0;
+}
 
 export interface CompactionStrategy {
   shouldCompact(usedSize: number): boolean;
@@ -75,8 +81,7 @@ export class RuntimeCompactionStrategy implements CompactionStrategy {
       ...DEFAULT_COMPACTION_CONFIG,
       triggerRatio,
       blockRatio,
-      reservedContextSize:
-        model.reservedContextSize ?? DEFAULT_COMPACTION_CONFIG.reservedContextSize,
+      reservedContextSize: model.reservedContextSize,
     };
   }
 }
@@ -91,7 +96,7 @@ export class DefaultCompactionStrategy implements CompactionStrategy {
   private threshold(ratio: number): number {
     const window = this.maxSizeProvider();
     if (!Number.isFinite(window) || window <= 0) return Number.POSITIVE_INFINITY;
-    const reserve = this.config.reservedContextSize;
+    const reserve = this.config.reservedContextSize ?? defaultReservedContextSize(window);
     return reserve > 0 && reserve < window
       ? Math.min(window * ratio, window - reserve)
       : window * ratio;
