@@ -89,7 +89,7 @@ export function importBudget(config: Pick<KimiConfig, 'defaultModel' | 'models' 
   const model = alias === undefined ? undefined : effectiveModelAlias(alias);
   const limit = Math.min(model?.maxInputSize ?? Infinity, model?.maxContextSize ?? Infinity);
   const contextWindow = Number.isFinite(limit) ? limit : FALLBACK_CONTEXT_WINDOW;
-  const reserved = config.loopControl?.reservedContextSize ?? RESERVED_CONTEXT_SIZE;
+  const reserved = config.loopControl?.reservedContextSize ?? Math.min(RESERVED_CONTEXT_SIZE, contextWindow / 4);
   const threshold = Math.min(
     contextWindow * (config.loopControl?.compactionTriggerRatio ?? COMPACTION_TRIGGER_RATIO),
     reserved > 0 && reserved < contextWindow ? contextWindow - reserved : contextWindow,

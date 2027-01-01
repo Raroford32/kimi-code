@@ -1097,6 +1097,13 @@ describe('SessionInfoPanel', () => {
       autoCompactBuffer: 50000,
     });
 
+    expect(resolveContextWindowCapacity(null, 10_000, 65_536)).toEqual({
+      used: 10_000,
+      max: 65_536,
+      freeSpace: 39_152,
+      autoCompactBuffer: 16_384,
+    });
+
     const capCustom = resolveContextWindowCapacity(
       {
         session_id: 's1',

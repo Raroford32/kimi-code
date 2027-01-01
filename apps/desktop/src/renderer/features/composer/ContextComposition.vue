@@ -5,6 +5,10 @@ import { formatTokenEstimate, formatTokens, formatTokenShare } from '../../core/
 const DEFAULT_COMPACTION_TRIGGER_RATIO = 0.85;
 const DEFAULT_RESERVED_CONTEXT_SIZE = 50_000;
 
+function defaultReservedContextSize(max: number): number {
+  return max > DEFAULT_RESERVED_CONTEXT_SIZE ? Math.min(DEFAULT_RESERVED_CONTEXT_SIZE, max / 4) : 0;
+}
+
 export interface ContextUsageParts {
   used: string;
   detail?: string;
@@ -66,7 +70,7 @@ export function resolveContextWindowCapacity(
   const reservedSize =
     typeof rawReserved === 'number' && Number.isFinite(rawReserved) && rawReserved >= 0
       ? Math.floor(rawReserved)
-      : DEFAULT_RESERVED_CONTEXT_SIZE;
+      : defaultReservedContextSize(max);
 
   const ratioThreshold = Math.ceil(max * triggerRatio);
   const reservedThreshold = reservedSize > 0 && reservedSize < max ? max - reservedSize : max;

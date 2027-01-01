@@ -56,6 +56,22 @@ describe('DefaultCompactionStrategy', () => {
 });
 
 describe('RuntimeCompactionStrategy', () => {
+  it.each([
+    { window: 1_000_000, reserved: undefined, compactsAt: 850_000 },
+    { window: 262_144, reserved: undefined, compactsAt: 212_144 },
+    { window: 200_000, reserved: undefined, compactsAt: 150_000 },
+    { window: 131_072, reserved: undefined, compactsAt: 98_304 },
+    { window: 65_536, reserved: undefined, compactsAt: 49_152 },
+    { window: 40_000, reserved: undefined, compactsAt: 34_000 },
+    { window: 65_536, reserved: 50_000, compactsAt: 15_536 },
+  ])('compacts a window of $window at $compactsAt when the user reserves $reserved', ({ window, reserved, compactsAt }) => {
+    const strategy = new RuntimeCompactionStrategy(() => ({ model: { maxContextSize: window }, reservedContextSize: reserved }) as unknown as ProfileModelContext);
+
+    expect(strategy.shouldCompact(compactsAt - 1)).toBe(false);
+    expect(strategy.shouldCompact(compactsAt)).toBe(true);
+    expect(strategy.shouldBlock(compactsAt)).toBe(true);
+  });
+
   it('uses the resolved model ratios and exposes the configured retention strategy', () => {
     const custom: CompactionRetentionStrategy = {
       id: 'custom-retention',
