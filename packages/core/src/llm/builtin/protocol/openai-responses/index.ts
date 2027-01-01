@@ -1,6 +1,7 @@
 import type OpenAI from 'openai';
 
 import { headersToRecord, requestIdFromHeader } from '#/llm/protocol/kit/http';
+import { withJsonBody } from '#/llm/protocol/kit/json-body';
 import { defineProtocol, type ToolMessageConversion } from '#/llm/protocol/protocol';
 
 import { createOpenAIClient } from '../openai/client';
@@ -49,18 +50,16 @@ export const openAIResponsesProtocol = defineProtocol<
   capability: getOpenAIResponsesModelCapability,
   client: createOpenAIClient,
   send: async (client: OpenAI, request, signal) => {
-    const { data, response } = await client.responses
-      .create({ ...request.params, stream: false }, { signal })
-      .withResponse();
+    const params = { ...request.params, stream: false as const };
+    const { data, response } = await client.responses.create(params, withJsonBody(params, { signal })).withResponse();
     return {
       body: data as unknown as RawResponse,
       headers: headersToRecord(response.headers) ?? {},
     };
   },
   sendStream: async (client: OpenAI, request, signal) => {
-    const { data, response } = await client.responses
-      .create({ ...request.params, stream: true }, { signal })
-      .withResponse();
+    const params = { ...request.params, stream: true as const };
+    const { data, response } = await client.responses.create(params, withJsonBody(params, { signal })).withResponse();
     return { body: data as AsyncIterable<RawChunk>, headers: headersToRecord(response.headers) ?? {} };
   },
   decoder: (_module, sink) => createDecoder(sink),

@@ -1,6 +1,7 @@
 import type OpenAI from 'openai';
 
 import { headersToRecord, requestIdFromHeader } from '#/llm/protocol/kit/http';
+import { withJsonBody } from '#/llm/protocol/kit/json-body';
 import { defineProtocol, type ToolMessageConversion } from '#/llm/protocol/protocol';
 
 import { getOpenAILegacyModelCapability } from './capability';
@@ -56,17 +57,16 @@ export const openAIProtocol = defineProtocol<
   capability: getOpenAILegacyModelCapability,
   client: createOpenAIClient,
   send: async (client: OpenAI, request, signal) => {
+    const params = { ...request.params, stream: false as const };
     const { data, response } = await client.chat.completions
-      .create({ ...request.params, stream: false }, { signal })
+      .create(params, withJsonBody(params, { signal }))
       .withResponse();
     return { body: data as unknown as RawResponse, headers: headersToRecord(response.headers) ?? {} };
   },
   sendStream: async (client: OpenAI, request, signal) => {
+    const params = { ...request.params, stream: true as const, stream_options: { include_usage: true } };
     const { data, response } = await client.chat.completions
-      .create(
-        { ...request.params, stream: true, stream_options: { include_usage: true } },
-        { signal },
-      )
+      .create(params, withJsonBody(params, { signal }))
       .withResponse();
     return { body: data as unknown as AsyncIterable<RawChunk>, headers: headersToRecord(response.headers) ?? {} };
   },

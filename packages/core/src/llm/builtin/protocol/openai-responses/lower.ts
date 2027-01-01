@@ -3,11 +3,13 @@ import { shake } from 'radashi';
 
 import type { ContentPart, Message, ToolDescription } from '#/llm/message';
 import type { LlmSampling, ResponseFormat, ThinkingRequestOptions } from '#/llm/request';
+import { convertedOnce } from '#/llm/protocol/kit/converted-once';
 import { mediaUrlOf } from '#/llm/protocol/kit/media';
 import { withExtras } from '#/llm/protocol/kit/params';
 import type { NativeModule, PipelineSpec } from '#/llm/protocol/pipeline';
-import type { LlmModule } from '#/llm/protocol/protocol';
+import type { LlmModule, ToolMessageConversion } from '#/llm/protocol/protocol';
 import type { MediaSupport } from '#/llm/protocol/rules/media';
+import { memoizeByIdentity } from '#/utils/memo';
 import { resolveReasoningEffort } from '../openai/lower';
 
 import { sanitizeOpenAIResponsesCallId } from '../tool-call-id';
@@ -138,13 +140,18 @@ function usesOpenAIResponsesDeveloperRole(modelName: string): boolean {
 
 type OpenAIResponsesModule = LlmModule<OpenAIResponsesOptions>;
 
-function lowerMessage(message: Message, module: OpenAIResponsesModule): NativeMessage[] {
+interface LowerContext {
+  readonly systemRole: 'system' | 'developer';
+  readonly toolMessageConversion: ToolMessageConversion | undefined;
+}
+
+function lowerMessage(message: Message, context: LowerContext): NativeMessage[] {
   if (message.role === 'tool') {
     return [
       {
         call_id: message.toolCallId,
         output:
-          module.options?.toolMessageConversion === 'extract_text'
+          context.toolMessageConversion === 'extract_text'
             ? convertToolResultToPlainText(message)
             : contentPartsToInputItems(message.content, undefined),
         type: 'function_call_output',
@@ -152,10 +159,7 @@ function lowerMessage(message: Message, module: OpenAIResponsesModule): NativeMe
     ];
   }
 
-  let role: string = message.role;
-  if (usesOpenAIResponsesDeveloperRole(module.model.spec.name) && role === 'system') {
-    role = 'developer';
-  }
+  const role = message.role === 'system' ? context.systemRole : message.role;
   const result: NativeMessage[] = [];
 
   if (message.content.length > 0) {
@@ -333,7 +337,13 @@ export const openAIResponsesPipeline: PipelineSpec<
   }),
   maxOutputTokens: (cap) => ({ max_output_tokens: cap }),
   sampling: encodeSampling,
-  tool: defaultTool,
-  message: lowerMessage,
+  tool: memoizeByIdentity(defaultTool),
+  message: convertedOnce(
+    (module): LowerContext => ({
+      systemRole: usesOpenAIResponsesDeveloperRole(module.model.spec.name) ? 'developer' : 'system',
+      toolMessageConversion: module.options?.toolMessageConversion,
+    }),
+    lowerMessage,
+  ),
   flatten,
 };

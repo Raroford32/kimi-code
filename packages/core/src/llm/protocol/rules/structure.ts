@@ -97,33 +97,30 @@ interface SliceLayout {
   readonly lastNonToolIndex: number;
 }
 
-interface AttachedResult {
-  readonly source: ToolMessage;
-  readonly content: readonly ContentPart[];
-}
-
 const INTERRUPTED_RESULT = Symbol('interruptedResult');
 
 interface PendingCall {
   readonly callId: string;
-  result: AttachedResult | typeof INTERRUPTED_RESULT | undefined;
+  result: Message | typeof INTERRUPTED_RESULT | undefined;
   foreignBetween: boolean;
 }
 
 interface Exchange {
-  readonly source: Message;
-  readonly content: readonly ContentPart[];
+  readonly message: Message;
   readonly ownerIndex: number;
   readonly pending: PendingCall[];
 }
 
 type Block =
-  | {
-      readonly kind: 'message';
-      readonly source: Message;
-      readonly content: readonly ContentPart[];
-    }
+  | { readonly kind: 'message'; readonly message: Message }
   | { readonly kind: 'exchange'; readonly exchange: Exchange };
+
+interface Projection {
+  readonly showsWallTime: boolean;
+  readonly message: Message;
+}
+
+const projections = new WeakMap<Message, Projection>();
 
 export function projectMessages(
   messages: readonly Message[],
@@ -187,7 +184,7 @@ function pairBlocks(
         continue;
       }
       openCalls.delete(message.toolCallId);
-      open.pending.result = { source: message, content: projectedContent(message, toolNames, options) };
+      open.pending.result = projectMessage(message, toolNames, options);
       if (open.pending.foreignBetween) {
         report?.({
           code: 'tool_result_reordered',
@@ -198,11 +195,11 @@ function pairBlocks(
       continue;
     }
 
-    const content = projectedContent(message, toolNames, options);
+    const projected = projectMessage(message, toolNames, options);
     const toolCalls = message.role === 'assistant' ? message.toolCalls : [];
     if (toolCalls.length === 0 && !hasDeclaredTools(message)) {
-      if (content.length === 0) continue;
-      if (content.every(isVacuousContentPart)) {
+      if (projected.content.length === 0) continue;
+      if (projected.content.every(isVacuousContentPart)) {
         report?.({
           code: 'vacuous_message_dropped',
           message: `Dropped a ${message.role} message without meaningful content.`,
@@ -213,11 +210,11 @@ function pairBlocks(
     }
     markForeignBetween();
     if (toolCalls.length === 0) {
-      blocks.push({ kind: 'message', source: message, content });
+      blocks.push({ kind: 'message', message: projected });
       continue;
     }
 
-    const exchange: Exchange = { source: message, content, ownerIndex: index, pending: [] };
+    const exchange: Exchange = { message: projected, ownerIndex: index, pending: [] };
     blocks.push({ kind: 'exchange', exchange });
     for (const call of toolCalls) {
       const superseded = openCalls.get(call.id);
@@ -248,11 +245,11 @@ function flattenBlocks(
   const out: Message[] = [];
   for (const block of blocks) {
     if (block.kind === 'message') {
-      out.push(toCoreMessage(block.source, block.content));
+      out.push(block.message);
       continue;
     }
     const { exchange } = block;
-    out.push(toCoreMessage(exchange.source, exchange.content));
+    out.push(exchange.message);
     for (const pending of exchange.pending) {
       if (pending.result === undefined) {
         out.push(createInterruptedToolResult(pending.callId));
@@ -267,7 +264,7 @@ function flattenBlocks(
       } else if (pending.result === INTERRUPTED_RESULT) {
         out.push(createInterruptedToolResult(pending.callId));
       } else {
-        out.push(toCoreMessage(pending.result.source, pending.result.content));
+        out.push(pending.result);
       }
     }
   }
@@ -369,34 +366,46 @@ function dropLeadingNonUserMessages(
   return start === 0 ? [...messages] : messages.slice(start);
 }
 
-function projectedContent(
+function projectMessage(
   source: Message,
   toolNames: ReadonlyMap<string, string>,
   options: StructureRepairOptions,
+): Message {
+  const toolName = source.role === 'tool' ? toolNames.get(source.toolCallId) : undefined;
+  const showsWallTime = toolName !== undefined && options.renderWallTime?.(toolName) === true;
+  const known = projections.get(source);
+  if (known?.showsWallTime === showsWallTime) return known.message;
+  let repaired = false;
+  const content = projectedContent(source, showsWallTime, (notice) => {
+    repaired = true;
+    options.report?.(notice);
+  });
+  const message = toCoreMessage(source, content);
+  if (!repaired) projections.set(source, { showsWallTime, message });
+  return message;
+}
+
+function projectedContent(
+  source: Message,
+  showsWallTime: boolean,
+  report: LlmNoticeSink,
 ): readonly ContentPart[] {
   if (source.role !== 'tool') {
-    return [...dropBlankText(source, options.report, true)];
+    return dropBlankText(source, report, true);
   }
-  const toolAttributes = source.attributes;
-  const toolName = source.toolCallId !== undefined
-    ? toolNames.get(source.toolCallId)
-    : undefined;
-  const durationMs = toolAttributes?.durationMs;
   const rendered = renderToolResultForModel({
     output: source.content,
-    isError: toolAttributes?.isError,
-    note: toolAttributes?.note,
-    durationMs: toolName !== undefined && options.renderWallTime?.(toolName) === true
-      ? durationMs
-      : undefined,
+    isError: source.attributes?.isError,
+    note: source.attributes?.note,
+    durationMs: showsWallTime ? source.attributes?.durationMs : undefined,
   });
-  const content = dropBlankText({ ...source, content: rendered }, options.report, true);
+  const content = dropBlankText({ ...source, content: rendered }, report, true);
   if (content.length === 0) {
     throw new SyntaxRequestFormatError(
       'Tool result message content cannot be empty after removing empty text blocks.',
     );
   }
-  return [...content];
+  return content;
 }
 
 const TOOL_INTERRUPTED_TEXT =

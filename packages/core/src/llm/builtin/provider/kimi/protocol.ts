@@ -1,10 +1,12 @@
 import { hasPassthrough, readToolLifecycleMeta, type Message, type ToolDescription, type ContentPart } from '#/llm/message';
+import { convertedOnce } from '#/llm/protocol/kit/converted-once';
 import { BASELINE_IMAGE_MIMES, type ProviderImagePolicy } from '#/llm/protocol/kit/media';
 import { requestIdFromHeader } from '#/llm/protocol/kit/http';
 import type { LlmErrorDiagnosticsInput } from '#/llm/protocol/protocol';
 import type { ModelLegality } from '#/llm/protocol/rules/model';
 import type { LlmModelSpec, ThinkingRequestOptions } from '#/llm/request';
 import { llmStatusErrorMessage, type LlmRemoteErrorMessage } from '#/llm/response';
+import { memoizeByIdentity } from '#/utils/memo';
 import {
   anthropicProtocol,
   CONTEXT_MANAGEMENT_BETA,
@@ -127,6 +129,10 @@ function applyKimiMessageExtras(
   return native;
 }
 
+interface KimiLowerContext extends OpenAILowerContext {
+  readonly loadsToolsDynamically: boolean;
+}
+
 export const KIMI_IMAGE_POLICY: ProviderImagePolicy = {
   acceptedMimes: new Set([...BASELINE_IMAGE_MIMES, 'image/bmp', 'image/heic', 'image/heif']),
   inlineByteBudget: 5 * 1024 * 1024,
@@ -155,9 +161,9 @@ export const kimiOpenAIProtocol = openAIProtocol.with((base) => ({
   patterns: (module) => openAIMediaConversionPatterns(module.options?.toolMessageConversion ?? 'keep_parts'),
   thinking: (thinking) => (thinking === undefined ? undefined : kimiOpenAIThinkingParams(thinking)),
   maxOutputTokens: (cap) => ({ max_completion_tokens: cap }),
-  tool: convertKimiTool,
-  message: (message, module) => {
-    const ctx: OpenAILowerContext = {
+  tool: memoizeByIdentity(convertKimiTool),
+  message: convertedOnce(
+    (module): KimiLowerContext => ({
       reasoningKey: resolveOpenAIReasoningKey(
         module.content.messages,
         module.options?.reasoningKey,
@@ -167,13 +173,16 @@ export const kimiOpenAIProtocol = openAIProtocol.with((base) => ({
         module.model.thinking?.keep === 'all' && module.model.thinking?.effort !== 'off',
       toolMessageConversion: module.options?.toolMessageConversion ?? 'keep_parts',
       passthroughKey: module.passthroughKey,
-    };
-    const messages = lowerOpenAIMessage(message, ctx).map((native) => applyKimiMessageExtras(message, native));
-    if (module.model.spec.capability?.dynamically_loaded_tools !== true) return messages;
-    const removed = message.content.flatMap((part) => readToolLifecycleMeta(part)?.removed ?? []);
-    if (removed.length === 0) return messages;
-    return [...messages, { role: 'system', unload_tools: removed } as unknown as OpenAINativeMessage];
-  },
+      loadsToolsDynamically: module.model.spec.capability?.dynamically_loaded_tools === true,
+    }),
+    (message, context) => {
+      const messages = lowerOpenAIMessage(message, context).map((native) => applyKimiMessageExtras(message, native));
+      if (!context.loadsToolsDynamically) return messages;
+      const removed = message.content.flatMap((part) => readToolLifecycleMeta(part)?.removed ?? []);
+      if (removed.length === 0) return messages;
+      return [...messages, { role: 'system', unload_tools: removed } as unknown as OpenAINativeMessage];
+    },
+  ),
   flatten: (native, module) => {
     const { extra_body: extraBody, ...extras } = module.options?.extras ?? {};
     const options = { ...module.options, extras: { ...extras, ...extraBody } };
@@ -196,7 +205,10 @@ export const kimiAnthropicProtocol = anthropicProtocol.with((base) => ({
             output_config: thinking.effort === 'on' ? undefined : { effort: thinking.effort },
             betaFeatures: [CONTEXT_MANAGEMENT_BETA],
           },
-  message: (message) => lowerAnthropicMessage(message, KIMI_IMAGE_POLICY.acceptedMimes),
+  message: convertedOnce(
+    () => ({}),
+    (message) => lowerAnthropicMessage(message, KIMI_IMAGE_POLICY.acceptedMimes),
+  ),
   decodeError: withKimiErrors(base),
 }));
 

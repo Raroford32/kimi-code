@@ -1,6 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { shake } from 'radashi';
 
+import { convertedOnce } from '#/llm/protocol/kit/converted-once';
 import { BASELINE_IMAGE_MIMES, mediaUrlOf } from '#/llm/protocol/kit/media';
 import type { Message, TextPart, ToolDescription } from '#/llm/message';
 import type { LlmModelSpec, LlmSampling, ResponseFormat, ThinkingEffort, ThinkingRequestOptions } from '#/llm/request';
@@ -11,6 +12,7 @@ import type { NativeModule, PipelineSpec } from '#/llm/protocol/pipeline';
 import type { LlmModule } from '#/llm/protocol/protocol';
 import type { Pattern } from '#/llm/protocol/pattern';
 import type { MediaSupport } from '#/llm/protocol/rules/media';
+import { memoizeByIdentity } from '#/utils/memo';
 
 import { sanitizeToolCallId } from '../tool-call-id';
 import { CONTEXT_MANAGEMENT_BETA } from './contract';
@@ -423,8 +425,8 @@ export const anthropicPipeline: PipelineSpec<
   responseFormat: applyResponseFormat,
   maxOutputTokens: (cap) => ({ max_tokens: cap }),
   sampling: encodeSampling,
-  tool: defaultTool,
-  message: (message) => lowerMessage(message),
+  tool: memoizeByIdentity(defaultTool),
+  message: convertedOnce(() => ({}), (message) => lowerMessage(message)),
   mergeTurns: mergeTurnPatterns,
   annotate: annotateCache,
   finalize: finalizeParams,

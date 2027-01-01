@@ -1,4 +1,4 @@
-import { renderToolResultForModel, type Message, type ToolDescription } from '#/llm/message';
+import { renderToolResultForModel, type Message, type ToolDescription, type ToolMessage } from '#/llm/message';
 import type {
   LlmModelSpec,
   LlmRequestModel,
@@ -8,6 +8,7 @@ import type {
 } from '#/llm/request';
 import type { LlmNotice, LlmNoticeSink } from '#/llm/response';
 import { log } from '#/utils/log';
+import { memoizeByIdentity } from '#/utils/memo';
 
 import { applyPatterns, type Pattern } from './pattern';
 import type { LlmModule, Protocol } from './protocol';
@@ -75,15 +76,16 @@ export interface PipelineSpec<TOptions, TMessage, TTool, TParams, TRequest> exte
   ) => TRequest;
 }
 
+const withRenderedToolResult = memoizeByIdentity((message: ToolMessage): ToolMessage => ({
+  ...message,
+  content: renderToolResultForModel({
+    output: message.content,
+    isError: message.attributes?.isError === true,
+  }),
+}));
+
 function lowerableMessage(message: Message): Message {
-  if (message.role !== 'tool') return message;
-  return {
-    ...message,
-    content: renderToolResultForModel({
-      output: message.content,
-      isError: message.attributes?.isError === true,
-    }),
-  };
+  return message.role === 'tool' ? withRenderedToolResult(message) : message;
 }
 
 function convert<TOptions, TMessage, TTool, TParams extends object>(
