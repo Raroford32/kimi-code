@@ -24,6 +24,8 @@ export interface AgentRunAttemptOptions {
   readonly swarmIndex?: number;
   readonly runInBackground: boolean;
   readonly signal: AbortSignal;
+  /** The server has created the subagent. What is left until it is ready, such as asking git about the repository, is no work for the server. */
+  readonly onCreated?: () => void;
   readonly onReady?: () => void;
   readonly onModelAnswered?: () => void;
   readonly onModelRefused?: () => void;
@@ -61,6 +63,10 @@ const USER_STOP_GRACE_MS = DEFAULT_TASK_STOP_GRACE_MS / 2;
 const LONGEST_LAUNCH_PAUSE_MS = 60_000;
 const AGENT_SWARM_MAX_CONCURRENCY_ENV = 'KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY';
 const WARMUP_SIGNAL_TIMEOUT_MS = 10_000;
+// Creating subagents is work for the server's one thread, so it takes as long however many are under way. But while the server is busy with those that run, each creation waits for its turn dozens of times, and one after the other they would hardly get ahead. In a swarm of 1,000, 8 at once were as good as 16 or 64, and the server answered sooner.
+const CREATED_AT_ONCE = 8;
+// One that takes longer waits for something else, or for a server that is very busy. The others do not wait for it.
+const LONG_CREATION_MS = 1000;
 
 export type QueuedAgentRunTask<T = unknown> = SessionSwarmTask<T>;
 
@@ -141,8 +147,8 @@ export type AgentRunBatchOptions<T = unknown> = {
   readonly retryMaxDelayMs?: number;
   readonly retryBudgetMs?: number;
   readonly stopGraceMs?: number;
-  /** Whether the provider still has what all prompts begin with in its cache. Otherwise the first member runs alone until it is there. */
-  readonly promptIsCached?: boolean;
+  /** The first member runs alone until the provider has what all prompts begin with in its cache. */
+  readonly warmsUp?: boolean;
   readonly hostPressure?: Pick<IHostPressureService, 'watch'>;
   readonly signal?: AbortSignal;
   readonly onStarted?: (task: QueuedAgentRunTask<T>, handle: AgentRunAttemptHandle) => void;
@@ -166,7 +172,8 @@ export class AgentRunBatch<T> {
   private readonly retryBudgetMs: number | undefined;
   private readonly stopGraceMs: number;
   private readonly pacer: LaunchPacer;
-  private startingUp = 0;
+  /** In the order in which they were launched. */
+  private readonly creating = new Set<ActiveAttempt<T>>();
   private launched = false;
   private retriedLast = false;
   private warmupEndsAt = Number.NEGATIVE_INFINITY;
@@ -286,7 +293,7 @@ export class AgentRunBatch<T> {
       return { reason: 'concurrency_limit' };
     }
     if (this.active.size >= this.activeUnderPressure) return { reason: 'host_pressure' };
-    const pacedAt = this.warmupEndsAt > now ? this.warmupEndsAt : this.pacer.nextLaunchAt(this.startingUp > 0);
+    const pacedAt = this.warmupEndsAt > now ? this.warmupEndsAt : Math.max(this.pacer.nextLaunchAt, this.nextCreationAt(now));
     const retryAt = this.queued.size > 0 ? now : this.earliestRetryAt();
     const at = Math.max(pacedAt, retryAt);
     if (at <= now) return undefined;
@@ -294,11 +301,16 @@ export class AgentRunBatch<T> {
     return { at, reason: limited ? 'rate_limit' : 'launch_pacing' };
   }
 
+  // When the user has set a time between two starts, it holds however long they take.
+  private nextCreationAt(now: number): number {
+    if ((this.options.launchIntervalMs ?? 0) > 0) return now;
+    const underWay = [...this.creating].filter(({ launchedAt }) => now - launchedAt < LONG_CREATION_MS);
+    return underWay.length < CREATED_AT_ONCE ? now : underWay[0]!.launchedAt + LONG_CREATION_MS;
+  }
+
   // Members that end free memory only when V8 collects it, so a member may take the place of one that ended. Each reading that still finds too little memory takes away one more place, but never the last.
   private hostPressureChanged(pressure: HostPressure): void {
-    const began = pressure !== 'none' && !Number.isFinite(this.activeUnderPressure);
     this.activeUnderPressure = this.placesUnder(pressure);
-    if (began) this.pacer.startOver(performance.now());
     this.rescheduleSoon();
   }
 
@@ -386,10 +398,9 @@ export class AgentRunBatch<T> {
 
   private startAttempt(state: TaskState<T>, now: number): void {
     state.attempts += 1;
-    this.startingUp += 1;
     if (!this.launched) {
       this.launched = true;
-      if (this.options.promptIsCached !== true) this.warmupEndsAt = now + WARMUP_SIGNAL_TIMEOUT_MS;
+      if (this.options.warmsUp === true) this.warmupEndsAt = now + WARMUP_SIGNAL_TIMEOUT_MS;
     }
 
     const attempt: ActiveAttempt<T> = {
@@ -409,6 +420,7 @@ export class AgentRunBatch<T> {
     };
     attempt.controller.signal.addEventListener('abort', () => this.expectStop(attempt), { once: true });
     attempt.cleanup = this.linkAttemptSignals(attempt, state.task);
+    this.creating.add(attempt);
     this.active.add(attempt);
 
     this.runAttempt(attempt).then(
@@ -459,6 +471,9 @@ export class AgentRunBatch<T> {
       swarmIndex: task.swarmIndex,
       runInBackground: task.runInBackground,
       signal: attempt.controller.signal,
+      onCreated: () => {
+        this.markAttemptCreated(attempt);
+      },
       onReady: () => {
         this.markAttemptReady(attempt);
       },
@@ -538,13 +553,15 @@ export class AgentRunBatch<T> {
     };
   }
 
+  private markAttemptCreated(attempt: ActiveAttempt<T>): void {
+    if (this.creating.delete(attempt)) this.schedule();
+  }
+
   private markAttemptReady(attempt: ActiveAttempt<T>): void {
     if (this.finished || attempt.ready || !this.active.has(attempt)) return;
     attempt.ready = true;
     attempt.state.started = true;
-    this.startingUp -= 1;
-    this.pacer.startedUp(performance.now(), attempt.pace);
-    this.schedule();
+    this.markAttemptCreated(attempt);
   }
 
   private markAttemptAnswered(attempt: ActiveAttempt<T>): void {
@@ -555,7 +572,7 @@ export class AgentRunBatch<T> {
     attempt.outvoted = false;
     if (attempt.answered) return;
     attempt.answered = true;
-    if (!this.endWarmup()) this.pacer.answered(this.answeredAt, attempt.pace);
+    if (!this.endWarmup()) this.pacer.answered(attempt.pace);
     this.outvoteOlderRefusals(attempt);
     this.schedule();
   }
@@ -647,7 +664,7 @@ export class AgentRunBatch<T> {
   private releaseAttempt(attempt: ActiveAttempt<T>): boolean {
     if (!this.active.delete(attempt)) return false;
     attempt.cleanup();
-    if (!attempt.ready) this.startingUp -= 1;
+    this.creating.delete(attempt);
     this.endWarmup();
     return true;
   }
@@ -680,7 +697,7 @@ export class AgentRunBatch<T> {
       agentId,
       reason: RATE_LIMIT_SUSPENDED_REASON,
       attempt: state.attempts + 1,
-      retryAt: this.epochOf(Math.max(state.retryAt, this.pacer.nextLaunchAt(false))),
+      retryAt: this.epochOf(Math.max(state.retryAt, this.pacer.nextLaunchAt)),
     });
   }
 

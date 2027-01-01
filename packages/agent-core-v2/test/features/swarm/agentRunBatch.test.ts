@@ -22,6 +22,8 @@ interface Attempt {
   readonly member: number;
   readonly at: number;
   readonly signal: AbortSignal;
+  /** The server has created the subagent, and what is left of its start only waits. */
+  create(): void;
   /** The launch returns and the subagent is about to send its first request. */
   begin(): void;
   /** The model starts to answer. */
@@ -51,6 +53,8 @@ interface SwarmOptions extends AgentRunBatchOptions<number> {
   readonly signal?: AbortSignal;
   readonly memberSignal?: (member: number) => AbortSignal | undefined;
   readonly timeout?: number;
+  /** How long the server needs to create a subagent. */
+  readonly creationMs?: number;
   readonly holdStart?: (member: number) => boolean;
   readonly ignoresStop?: (member: number) => boolean;
   readonly onLaunch?: (attempt: Attempt) => void;
@@ -67,7 +71,7 @@ afterEach(() => {
 const slowDown = (retryAfterMs?: number): Error => new APIProviderRateLimitError('Slow down.', null, retryAfterMs);
 
 function run(size: number, options: SwarmOptions = {}): Swarm {
-  const { memberSignal, timeout, holdStart, ignoresStop, onLaunch, ...batchOptions } = options;
+  const { memberSignal, timeout, creationMs = 0, holdStart, ignoresStop, onLaunch, ...batchOptions } = options;
   const startedAt = Date.now();
   const attempts: Attempt[] = [];
   const started: number[] = [];
@@ -89,7 +93,7 @@ function run(size: number, options: SwarmOptions = {}): Swarm {
   }));
   const launch = async (
     member: number,
-    { signal, onReady, onModelAnswered, onModelRefused, onModelWait }: AgentRunAttemptOptions,
+    { signal, onCreated, onReady, onModelAnswered, onModelRefused, onModelWait }: AgentRunAttemptOptions,
   ): Promise<AgentRunAttemptHandle> => {
     const start = deferred();
     const completion = deferred<Completion>();
@@ -104,6 +108,7 @@ function run(size: number, options: SwarmOptions = {}): Swarm {
       member,
       at: Date.now() - startedAt,
       signal,
+      create: () => onCreated?.(),
       begin: () => {
         start.resolve();
         onReady?.();
@@ -116,7 +121,10 @@ function run(size: number, options: SwarmOptions = {}): Swarm {
       refuse: (error = slowDown()) => completion.reject(error),
     };
     attempts.push(attempt);
-    if (holdStart?.(member) !== true) attempt.begin();
+    if (holdStart?.(member) !== true) {
+      if (creationMs > 0) setTimeout(attempt.begin, creationMs);
+      else attempt.begin();
+    }
     if (onLaunch !== undefined) queueMicrotask(() => onLaunch(attempt));
     await start.promise;
     return { agentId: `agent-${member}`, profileName: 'coder', completion: completion.promise };
@@ -178,6 +186,7 @@ describe('stopping a swarm', () => {
   it('also reaches a subagent that is still being launched and leaves the others unstarted', async () => {
     const tool = new AbortController();
     const swarm = run(6, {
+      warmsUp: true,
       launchIntervalMs: 700,
       memberSignal: () => tool.signal,
       holdStart: (member) => member === 4,
@@ -205,12 +214,11 @@ describe('a subagent that does not stop when it is told to', () => {
     await pass(5999);
     expect(swarm.launches()).toEqual([[0, 1]]);
     await pass(1);
-    await pass(700);
-    expect(swarm.launches().map(([, member]) => member)).toEqual([1, 2]);
+    expect(swarm.launches()).toEqual([[0, 1], [6000, 2]]);
 
     swarm.latest(1).finish();
     swarm.latest(2).finish();
-    await pass(700);
+    await pass(0);
     swarm.latest(3).finish();
 
     expect(outcomes(await swarm.result)).toEqual([
@@ -224,7 +232,7 @@ describe('a subagent that does not stop when it is told to', () => {
   });
 
   it('is given up while it is still being launched, and does not count as started when the launch returns after all', async () => {
-    const swarm = run(2, { timeout: 1000, stopGraceMs: 5000, holdStart: (member) => member === 1, ignoresStop: (member) => member === 1 });
+    const swarm = run(2, { maxConcurrency: 1, timeout: 1000, stopGraceMs: 5000, holdStart: (member) => member === 1, ignoresStop: (member) => member === 1 });
     await pass(6500);
     swarm.latest(2).finish();
 
@@ -272,7 +280,7 @@ describe('a subagent that does not stop when it is told to', () => {
 
 it('the user gets every report soon after stopping a swarm, even while some subagents are still stopping', async () => {
   const tool = new AbortController();
-  const swarm = run(4, { launchIntervalMs: 700, memberSignal: () => tool.signal, ignoresStop: (member) => member === 3, onLaunch: (attempt) => attempt.answer() });
+  const swarm = run(4, { warmsUp: true, launchIntervalMs: 700, memberSignal: () => tool.signal, ignoresStop: (member) => member === 3, onLaunch: (attempt) => attempt.answer() });
   await pass(700);
   swarm.latest(1).finish();
   await pass(0);
@@ -295,58 +303,59 @@ const answerAfter = (ms: number) => (attempt: Attempt) => {
   setTimeout(() => attempt.answer(), ms);
 };
 
-describe('the pace of a large swarm', () => {
-  it('waits for the first answer, then doubles with each subagent that has started', async () => {
-    const swarm = run(14, { onLaunch: answerAfter(2000) });
-    await pass(MINUTE);
-    expect(swarm.launches().map(([at, member]) => [at - 2000, member])).toEqual([
-      [-2000, 1], [0, 2], [175, 3], [262, 4], [305, 5], [326, 6], [336, 7], [341, 8], [343, 9], [344, 10], [344, 11], [344, 12], [344, 13], [344, 14],
-    ]);
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it.each([
-    { size: 127, latency: 2, seconds: 3 },
-    { size: 1000, latency: 2, seconds: 3 },
-    { size: 127, latency: 9, seconds: 10 },
-    { size: 1000, latency: 60, seconds: 11 },
-  ])('launches $size subagents within $seconds s when the model takes $latency s to answer', async ({ size, latency, seconds }) => {
-    const swarm = run(size, { onLaunch: answerAfter(latency * 1000) });
-    await pass(seconds * 1000);
-    expect(swarm.attempts).toHaveLength(size);
-  });
-
-  it.each([
-    { startup: 40, expected: 'one after the other', gaps: [40] },
-    { startup: 5000, expected: 'every 700 ms', gaps: [700] },
-  ])('at full speed starts subagents that take $startup ms to start $expected', async ({ startup, gaps }) => {
-    const swarm = run(60, {
+describe('the start of a large swarm', () => {
+  it.each([127, 1000, 5000])('takes no longer than the server needs to create %i subagents, of which only a few are under way at once', async (size) => {
+    let underWay = 0;
+    let most = 0;
+    const swarm = run(size, {
       holdStart: () => true,
       onLaunch: (attempt) => {
+        most = Math.max(most, underWay += 1);
+        // The server has one thread, so the more are under way, the longer each of them takes.
         setTimeout(() => {
+          underWay -= 1;
           attempt.begin();
-          attempt.answer();
-        }, startup);
+        }, 20 * underWay);
       },
     });
-    await pass(5 * MINUTE);
-    const at = swarm.attempts.map((attempt) => attempt.at);
-    expect(at).toHaveLength(60);
-    expect(new Set(at.slice(40).map((time, index) => time - at[39 + index]!))).toEqual(new Set(gaps));
+    await pass(size * 20);
+    expect(swarm.attempts).toHaveLength(size);
+    expect(most).toBeLessThan(20);
   });
 
-  it('is fixed when the user sets an interval, and 0 starts everything after the warmup', async () => {
-    const fixed = run(127, { launchIntervalMs: 700, onLaunch: (attempt) => attempt.answer() });
+  it.each([{ latency: 2 }, { latency: 9 }, { latency: 60 }])('waits for the first answer where the provider has a cache to fill, but for no longer than 10 s, here with one that takes $latency s', async ({ latency }) => {
+    const swarm = run(1000, { warmsUp: true, onLaunch: answerAfter(latency * 1000) });
+    await pass(MINUTE);
+    expect(swarm.launches()).toEqual([[0, 1], ...Array.from({ length: 999 }, (_, index) => [Math.min(latency, 10) * 1000, index + 2])]);
+  });
+
+  it('goes on while the subagents that the server has created wait for something else before they begin', async () => {
+    const swarm = run(127, { holdStart: () => true, onLaunch: (attempt) => { setTimeout(attempt.create, 20); } });
+    await pass(127 * 20);
+    expect(swarm.attempts).toHaveLength(127);
+    expect(swarm.started).toEqual([]);
+  });
+
+  it.each([1, 40])('is held up only for moments by %i that the server cannot create', async (stuck) => {
+    const swarm = run(127, { creationMs: 20, holdStart: (member) => member <= stuck });
+    await pass(6000);
+    expect(swarm.attempts).toHaveLength(127);
+    expect(swarm.started).toHaveLength(127 - stuck);
+  });
+
+  it('is fixed when the user sets an interval, and 0 is the same as none', async () => {
+    const fixed = run(127, { warmsUp: true, launchIntervalMs: 700, creationMs: 5000, onLaunch: (attempt) => attempt.answer() });
     await pass(2 * MINUTE);
     expect(fixed.launches()).toEqual([[0, 1], ...Array.from({ length: 126 }, (_, index) => [index * 700, index + 2])]);
 
-    const atOnce = run(127, { launchIntervalMs: 0, onLaunch: answerAfter(500) });
-    await pass(2 * MINUTE);
-    expect(atOnce.launches()).toEqual([[0, 1], ...Array.from({ length: 126 }, (_, index) => [500, index + 2])]);
+    const [unset, zero] = [undefined, 0].map((launchIntervalMs) => run(127, { launchIntervalMs, creationMs: 20 }));
+    await pass(127 * 20);
+    expect(zero!.attempts).toHaveLength(127);
+    expect(zero!.launches()).toEqual(unset!.launches());
   });
 
   it('fills a freed place at once when the user limits how many run', async () => {
-    const swarm = run(4, { maxConcurrency: 2, launchIntervalMs: 700 });
+    const swarm = run(4, { warmsUp: true, maxConcurrency: 2, launchIntervalMs: 700 });
     await pass(10_000);
     swarm.latest(1).finish();
     await pass(0);
@@ -357,8 +366,9 @@ describe('the pace of a large swarm', () => {
   });
 
   it('does not depend on the clock of the machine being set back', async () => {
-    const swarm = run(5, { onLaunch: (attempt) => attempt.answer() });
+    const swarm = run(5, { launchIntervalMs: 200 });
     await pass(400);
+    expect(swarm.attempts).toHaveLength(3);
     vi.setSystemTime(Date.now() - 60 * MINUTE);
     await pass(400);
     expect(swarm.attempts).toHaveLength(5);
@@ -402,7 +412,7 @@ describe('a rate limit', () => {
   };
 
   it('seen once early on costs a swarm of 127 six seconds', async () => {
-    const swarm = run(127, { onLaunch: refuseFirst(({ member }) => member === 1) });
+    const swarm = run(127, { warmsUp: true, onLaunch: refuseFirst(({ member }) => member === 1) });
     await pass(6000);
     expect((await swarm.result).map(({ status }) => status)).toEqual(Array.from({ length: 127 }, () => 'completed'));
     expect(swarm.attempts).toHaveLength(128);
@@ -417,12 +427,12 @@ describe('a rate limit', () => {
   });
 
   it('that costs a subagent its turn slows down the start of the others until they get answers', async () => {
-    const swarm = run(8, { onLaunch: ({ member, answer }) => { if (member !== 2) answer(); } });
+    const swarm = run(8, { launchIntervalMs: 100, onLaunch: ({ member, answer }) => { if (member !== 2) answer(); } });
     await pass(200);
     expect(swarm.attempts).toHaveLength(3);
     swarm.latest(2).refuse();
     await pass(MINUTE);
-    expect(swarm.launches().slice(3)).toEqual([[3200, 2], [6200, 4], [7700, 5], [8450, 6], [8450 + 375, 7], [8450 + 375 + 187, 8]]);
+    expect(swarm.launches().slice(3)).toEqual([[3200, 2], [6200, 4], [7700, 5], [8450, 6], [8550, 7], [8650, 8]]);
   });
 
   it('that applies to everybody is waited out, however long it takes, with a try at least once a minute', async () => {
@@ -449,7 +459,7 @@ describe('a rate limit', () => {
   });
 
   it.each([1, 10])('that the provider applies to subagent %i for good does not keep the others from starting and finishing', async (refused) => {
-    const swarm = run(127, { onLaunch: refuseAlways(({ member }) => member === refused) });
+    const swarm = run(127, { warmsUp: true, onLaunch: refuseAlways(({ member }) => member === refused) });
     await pass(2 * MINUTE);
     expect(new Set(swarm.attempts.map(({ member }) => member)).size).toBe(127);
     expect(Math.max(...firstLaunches(swarm))).toBeLessThan(35_000);
@@ -498,6 +508,7 @@ describe('a rate limit', () => {
   it('is waited out for as long as the provider asks', async () => {
     let refused = false;
     const swarm = run(3, {
+      launchIntervalMs: 100,
       onLaunch: (attempt) => {
         if (attempt.member === 2 && !refused) {
           refused = true;
@@ -508,13 +519,14 @@ describe('a rate limit', () => {
       },
     });
     await pass(MINUTE);
-    expect(swarm.launches()).toEqual([[0, 1], [0, 2], [20_000, 2], [21_500, 3]]);
-    expect(swarm.suspended).toEqual([{ member: 2, at: 0, attempt: 2, retryIn: 20_000 }]);
+    expect(swarm.launches()).toEqual([[0, 1], [100, 2], [20_100, 2], [21_600, 3]]);
+    expect(swarm.suspended).toEqual([{ member: 2, at: 100, attempt: 2, retryIn: 20_000 }]);
   });
 
   it('that lasts an hour for one subagent does not hold the others for longer than a minute', async () => {
     let refused = false;
     const swarm = run(5, {
+      warmsUp: true,
       onLaunch: (attempt) => {
         if (attempt.member === 1 && !refused) {
           refused = true;
@@ -525,7 +537,7 @@ describe('a rate limit', () => {
       },
     });
     await pass(61 * MINUTE);
-    expect(swarm.launches()).toEqual([[0, 1], [60_000, 2], [61_500, 3], [62_250, 4], [62_625, 5], [60 * MINUTE, 1]]);
+    expect(swarm.launches()).toEqual([[0, 1], [60_000, 2], [61_500, 3], [62_250, 4], [62_250, 5], [60 * MINUTE, 1]]);
   });
 
   it('that one subagent never gets past does not hold the others once they get answers', async () => {
@@ -615,22 +627,20 @@ function pressure() {
 }
 
 describe('a server close to its limits', () => {
-  it('lets no more subagents start until it has room again, then twice as many each second, and leaves the running ones alone', async () => {
+  it('lets no more subagents start until it has room again, then all at full speed, and leaves the running ones alone', async () => {
     const hostPressure = pressure();
-    const swarm = run(60, { hostPressure, onLaunch: (attempt) => attempt.answer() });
-    await pass(305);
-    expect(swarm.attempts).toHaveLength(5);
+    const swarm = run(1000, { hostPressure, creationMs: 20, onLaunch: (attempt) => attempt.answer() });
+    await pass(100);
     hostPressure.set('full');
+    await pass(0);
+    const before = swarm.attempts.length;
+    expect(before).toBeLessThan(100);
     await pass(10 * MINUTE);
-    expect(swarm.attempts).toHaveLength(5);
+    expect(swarm.attempts).toHaveLength(before);
     expect(swarm.attempts.some(({ signal }) => signal.aborted)).toBe(false);
     hostPressure.set('none');
-    const startedInSecond: number[] = [];
-    for (let before = 5; startedInSecond.length < 5; before = swarm.attempts.length) {
-      await pass(1000);
-      startedInSecond.push(swarm.attempts.length - before);
-    }
-    expect(startedInSecond).toEqual([3, 6, 11, 21, 14]);
+    await pass(1000 * 20);
+    expect(swarm.attempts).toHaveLength(1000);
   });
 
   it('still finishes a swarm, one subagent at a time if need be', async () => {
@@ -639,6 +649,7 @@ describe('a server close to its limits', () => {
     let running = 0;
     const swarm = run(20, {
       hostPressure,
+      warmsUp: true,
       onLaunch: (attempt) => {
         most = Math.max(most, running += 1);
         attempt.answer();
@@ -680,25 +691,27 @@ describe('a server close to its limits', () => {
 
   it('keeps as many subagents running as there were when it began to react late, for as long as that lasts', async () => {
     const hostPressure = pressure();
-    const swarm = run(60, {
+    const swarm = run(1000, {
       hostPressure,
+      creationMs: 20,
       onLaunch: (attempt) => {
         attempt.answer();
         setTimeout(() => attempt.finish(), 5000);
       },
     });
     const running = () => swarm.attempts.length - swarm.settled.length;
-    await pass(305);
-    expect(running()).toBe(5);
+    await pass(10);
+    const before = running();
+    expect(before).toBeLessThan(100);
     for (let seconds = 0; seconds < 30; seconds += 1) {
       hostPressure.set('slow');
       await pass(1000);
-      expect(running()).toBeLessThanOrEqual(5);
+      expect(running()).toBeLessThanOrEqual(before);
     }
-    expect(swarm.settled.length).toBeGreaterThanOrEqual(20);
+    expect(swarm.settled.length).toBeGreaterThanOrEqual(before * 4);
     hostPressure.set('none');
     await pass(3000);
-    expect(running()).toBeGreaterThan(5);
+    expect(running()).toBeGreaterThan(before);
   });
 
   it('is not watched any more when the swarm is stopped by its own first report', async () => {
@@ -751,7 +764,7 @@ describe('the progress of a swarm', () => {
 
   it('says what runs, what waits, why and until when', async () => {
     const hostPressure = pressure();
-    const { swarm, latest } = follow(6, { hostPressure, maxConcurrency: 3, launchIntervalMs: 700 });
+    const { swarm, latest } = follow(6, { hostPressure, warmsUp: true, maxConcurrency: 3, launchIntervalMs: 700 });
     expect(latest()).toEqual({ queued: 5, running: 1, waitReason: 'launch_pacing', nextAttemptAt: 10_000 });
     swarm.latest(1).answer();
     expect(latest()).toEqual({ queued: 4, running: 2, waitReason: 'launch_pacing', nextAttemptAt: 700 });

@@ -2,6 +2,7 @@
 import type { TokenUsage } from '@moonshot-ai/core/llm/usage';
 import { Error2, ErrorCodes } from '#/errors';
 import { linkAbortSignal, userCancellationReason } from '#/_base/utils/abort';
+import { Disposable } from '#/_base/di/lifecycle';
 import type { IAgentScopeHandle } from '#/_base/di/scope';
 import { IAgentLoopService } from '#/agent/loop/loop';
 import { IAgentPermissionModeService } from '#/agent/permissionMode/permissionMode';
@@ -27,6 +28,7 @@ import {
 } from '#/features/subagent/session/mirrorAgentRun';
 import type { SubagentSpawnPlan } from '#/features/subagent/session/spawn';
 import { type AgentRunHandle, ISessionSubagentService } from '#/features/subagent/session/subagent';
+import { ISessionUsageService } from '#/features/usage/session/sessionUsage';
 import { ISessionMetadata, type AgentMeta } from '#/session/sessionMetadata/sessionMetadata';
 import { IEventDispatcher } from '#/state/eventDispatcher';
 import { IAgentTaskLifecycleBridge } from '#/features/task/agent/taskLifecycle';
@@ -70,10 +72,12 @@ const PROMPT_STAYS_CACHED_MS = 4 * 60_000;
 
 type TerminalizeSubagent = (agentId: string, event: Event2) => void;
 
-export class SessionSwarmService implements ISessionSwarmService {
+export class SessionSwarmService extends Disposable implements ISessionSwarmService {
   declare readonly _serviceBrand: undefined;
 
   private readonly inFlight = new Map<string, AbortController>();
+  /** Whether an answer has told that a provider keeps prompts in a cache. */
+  private cachesPrompts = false;
   /** When subagents that share the beginning of their prompts last got an answer. */
   private readonly answeredAt = new Map<string, number>();
 
@@ -83,7 +87,13 @@ export class SessionSwarmService implements ISessionSwarmService {
     @ISessionMetadata private readonly metadata: ISessionMetadata,
     @IConfigService private readonly config: IConfigService,
     @IHostPressureService private readonly hostPressure: IHostPressureService,
-  ) {}
+    @ISessionUsageService usage: ISessionUsageService,
+  ) {
+    super();
+    this._register(usage.onDidRecord(({ usage: { inputCacheRead = 0, inputCacheCreation } }) => {
+      if (inputCacheRead + inputCacheCreation > 0) this.cachesPrompts = true;
+    }));
+  }
 
   async getSwarmItem(args: {
     readonly callerAgentId: string;
@@ -156,7 +166,7 @@ export class SessionSwarmService implements ISessionSwarmService {
     const promise = new AgentRunBatch(launcher, linkedTasks, {
       maxConcurrency,
       ...resolveSwarmScheduling(this.config),
-      promptIsCached: linkedTasks.every((task) => this.isPromptCached(task)),
+      warmsUp: this.cachesPrompts && !linkedTasks.every((task) => this.isPromptCached(task)),
       hostPressure: this.hostPressure,
       signal: controller.signal,
       onStarted: (task, handle) => members.started(task, handle),
@@ -205,6 +215,7 @@ export class SessionSwarmService implements ISessionSwarmService {
       plan,
       labels: subagentLabels(callerAgentId, { swarmItem: options.swarmItem }),
       prompt: options.prompt,
+      onCreated: options.onCreated,
     });
     emitAgentRunSpawned(caller, spawned.agentId, {
       profileName: plan.profileName,
@@ -250,6 +261,7 @@ export class SessionSwarmService implements ISessionSwarmService {
     const child =
       this.agentLifecycle.handleOf(agentId) ??
       (await this.rebuildSubagent(agentId, meta, caller, options.signal));
+    options.onCreated?.();
     this.requireIdleSubagent(agentId, child);
     const profileName =
       child.accessor.get(IAgentLoopService).data().profileName ?? RESUMED_PROFILE_FALLBACK;

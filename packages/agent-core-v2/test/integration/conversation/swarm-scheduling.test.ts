@@ -1,5 +1,5 @@
 import { deferred } from '@moonshot-ai/testkit/fixtures';
-import { agent as subagent, bash, call, held, httpError, reply, say, type ScriptedStep } from '@moonshot-ai/testkit/model';
+import { agent as subagent, bash, call, held, httpError, reply, say, withUsage, type ScriptedStep } from '@moonshot-ai/testkit/model';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { IAgentLoopService } from '#/agent/loop/loop';
@@ -51,11 +51,12 @@ async function open(...inputs: TestAgentInput[]): Promise<void> {
   await session.rpc.enterSwarm({ trigger: 'manual' });
 }
 
-const check = (first: number, last: number) => call('AgentSwarm', {
+const checkWithoutCache = (first: number, last: number) => call('AgentSwarm', {
   description: 'Check parts',
   prompt_template: 'Check part {{item}}.',
   items: Array.from({ length: last - first + 1 }, (_, index) => String(first + index)),
 });
+const check = (first: number, last: number) => withUsage({ cacheRead: 1 }, checkWithoutCache(first, last));
 const part = (name: number, ...steps: ScriptedStep[]) => model().scriptFor(`Check part ${name}.`, ...steps);
 const heldPart = (name: number) => held(`part ${name}`, say([`${name} is fine`, '']), 1);
 const heldBeforeToken = (name: number, text = `${name} is fine`) => held(`part ${name}`, say(text));
@@ -737,22 +738,41 @@ it('starts queued subagents without waiting for the timeout when the leader fail
   ]);
 });
 
-it('by default all others start soon after the first answer', async () => {
+it('by default all others start at once after the first answer', async () => {
   await open({ initialConfig: { swarm: {} } });
-  heldParts(1, 2, 3, 4, 5, 6);
+  part(1, heldBeforeToken(1));
+  heldParts(2, 3, 4, 5, 6);
   const ended = session.untilTurnEnd();
   await start(check(1, 6), say('Done.'));
-  await pass(0, 2);
-  await pass(174);
-  await pass(1, 1);
-  await pass(87, 1);
-  await pass(43, 1);
-  await pass(21, 1);
-  await finish(1, 2, 3, 4, 5, 6);
+  await pass(0, 1);
+  await pass(2000);
+  model().hold('part 1').release();
+  await pass(0, 5);
+  await finish(2, 3, 4, 5, 6);
   await ended;
 
-  expect(timeline()).toEqual([[0, 1], [0, 2], [175, 3], [262, 4], [305, 5], [326, 6]]);
+  expect(timeline()).toEqual([[0, 1], ...[2, 3, 4, 5, 6].map((name) => [2000, name])]);
   expect(report()).toEqual(['<summary>completed: 6</summary>', ...[1, 2, 3, 4, 5, 6].map(fine)]);
+});
+
+it('by default all start at once where no answer has told of a prompt cache, and the first one goes ahead again once one has', async () => {
+  await open({ initialConfig: { swarm: {} } });
+  for (const name of [1, 2, 3, 4, 5, 6]) part(name, heldBeforeToken(name));
+  const ended = session.untilTurnEnd();
+  await start(checkWithoutCache(1, 3), held('the next swarm', check(4, 6)), say('Done.'));
+  await pass(0, 3);
+  await finish(1, 2, 3);
+  await pass(5 * MINUTE);
+  model().hold('the next swarm').release();
+  await pass(0, 1);
+  await pass(1000);
+  model().hold('part 4').release();
+  await pass(0, 2);
+  await finish(5, 6);
+  await ended;
+
+  const later = 5 * MINUTE;
+  expect(timeline()).toEqual([[0, 1], [0, 2], [0, 3], [later, 4], [later + 1000, 5], [later + 1000, 6]]);
 });
 
 it('a rejected subagent is tried again when the provider says so', async () => {
