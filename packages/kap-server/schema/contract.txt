@@ -3460,6 +3460,7 @@ POST /api/v1/providers:fetch_models response 200: oneOf
 POST /api/v1/providers:fetch_models response 200<code=0>.code: enum 0
 POST /api/v1/providers:fetch_models response 200<code=0>.data: oneOf
 POST /api/v1/providers:fetch_models response 200<code=0>.data<#0>.models: array
+POST /api/v1/providers:fetch_models response 200<code=0>.data<#0>.models[].context_length: integer minimum=0 maximum=9007199254740991 exclusiveMinimum=true optional
 POST /api/v1/providers:fetch_models response 200<code=0>.data<#0>.models[].id: string minLength=1
 POST /api/v1/providers:fetch_models response 200<code=0>.data<#0>.models[].owned_by: string optional
 POST /api/v1/providers:fetch_models response 200<code=0>.data<#0>.models[]: object closed

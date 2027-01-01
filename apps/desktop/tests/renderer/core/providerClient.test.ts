@@ -488,7 +488,7 @@ describe('DaemonKimiWebApi.fetchProviderModels', () => {
     const fetchMock = vi.fn().mockResolvedValue(
       envelope({
         ok: true,
-        models: [{ id: 'example-pro', owned_by: 'acme' }, { id: 'example-lite' }],
+        models: [{ id: 'example-pro', owned_by: 'acme', context_length: 65_536 }, { id: 'example-lite' }],
       }),
     );
     vi.stubGlobal('fetch', fetchMock);
@@ -525,7 +525,7 @@ describe('DaemonKimiWebApi.fetchProviderModels', () => {
     expect(JSON.stringify(restRequest.mock.calls)).not.toContain('sk-trace-secret');
     expect(result).toEqual({
       ok: true,
-      models: [{ id: 'example-pro', ownedBy: 'acme' }, { id: 'example-lite' }],
+      models: [{ id: 'example-pro', ownedBy: 'acme', contextLength: 65_536 }, { id: 'example-lite' }],
     });
   });
 

@@ -20,7 +20,7 @@ interface Envelope<T> {
 }
 
 type WireModelsResult =
-  | { ok: true; models: Array<{ id: string; owned_by?: string }> }
+  | { ok: true; models: Array<{ id: string; owned_by?: string; context_length?: number }> }
   | { ok: false; kind: string; status?: number; detail?: string };
 
 type UpstreamHandler = (req: IncomingMessage, res: ServerResponse) => void;
@@ -93,7 +93,7 @@ describe('POST /api/v1/providers:fetch_models', () => {
       json(res, 200, {
         object: 'list',
         data: [
-          { id: 'example-pro', owned_by: 'acme' },
+          { id: 'example-pro', owned_by: 'acme', max_model_len: 65_536 },
           { id: 'example-lite' },
         ],
       });
@@ -104,7 +104,7 @@ describe('POST /api/v1/providers:fetch_models', () => {
     expect(body.code).toBe(0);
     expect(body.data).toEqual({
       ok: true,
-      models: [{ id: 'example-lite' }, { id: 'example-pro', owned_by: 'acme' }],
+      models: [{ id: 'example-lite' }, { id: 'example-pro', owned_by: 'acme', context_length: 65_536 }],
     });
     expect(seenAuth).toBe('Bearer sk-direct');
     expect(seenAccept).toBe('application/json');
