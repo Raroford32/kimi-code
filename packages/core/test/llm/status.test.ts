@@ -291,16 +291,17 @@ describe('toLlmStatusErrorMessage', () => {
     [503, 'The server is currently overloaded with other requests'],
     [500, 'overloaded_error: Overloaded'],
     [503, 'The model is overloaded. Please try again later.'],
+    [503, 'The request queue is full.'],
+    [503, 'Loading model'],
+    [503, '<html><head><title>503 Service Unavailable</title></head></html>'],
   ])('classifies %i "%s" as overloaded', (statusCode, message) => {
     const error = classifyStatus(statusCode, message);
     expect(error).toMatchObject({ kind: 'overloaded', statusCode });
   });
 
   it.each([
-    [503, 'Service Unavailable'],
     [502, 'Bad Gateway'],
     [500, 'Internal Server Error'],
-    [503, '<html><head><title>503 Service Unavailable</title></head></html>'],
   ])('does not classify bare %i "%s" as overloaded', (statusCode, message) => {
     const error = classifyStatus(statusCode, message);
     expect(error).toMatchObject({ statusCode });

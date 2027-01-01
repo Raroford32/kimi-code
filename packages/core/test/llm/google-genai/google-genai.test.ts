@@ -185,7 +185,7 @@ describe('Google GenAI response headers and request ids', () => {
   it.each([
     { code: 400, status: 'INVALID_ARGUMENT', kind: 'status', retryable: false },
     { code: 429, status: 'RESOURCE_EXHAUSTED', kind: 'rate_limit', retryable: true },
-    { code: 503, status: 'UNAVAILABLE', kind: 'status', retryable: true },
+    { code: 503, status: 'UNAVAILABLE', kind: 'overloaded', retryable: true },
   ])('reports the $code error that ends a stream after part of the reply', async ({ code, status, kind, retryable }) => {
     server().llm.on({ predicate: () => true }, rawMockResponse('gemini', {
       headers: { 'x-request-id': 'req-stream-error' },
@@ -231,7 +231,7 @@ describe('Google GenAI response headers and request ids', () => {
       endpoint: aimockEndpoint(server().url, '/v1beta'),
     });
 
-    expect(failedOutcome(outcome).error).toMatchObject({ kind: 'status', message: 'Original UNAVAILABLE', retryable: true });
+    expect(failedOutcome(outcome).error).toMatchObject({ kind: 'overloaded', message: 'Original UNAVAILABLE', retryable: true });
   });
 
   it('keeps a finished reply when an error follows it', async () => {

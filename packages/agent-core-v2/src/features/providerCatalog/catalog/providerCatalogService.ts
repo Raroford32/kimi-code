@@ -54,6 +54,7 @@ import { createPatientFetch } from '@moonshot-ai/core/llm/transport/patient-fetc
 import { createOutputLimitPolicy } from '@moonshot-ai/core/llm/builtin/policy/output-limit';
 import {
   createLlmRequesterExecution,
+  mergeLlmPolicies,
   runLlmRequest,
   type LlmRequesterExecution,
 } from '@moonshot-ai/core/llm/policy/policy';
@@ -251,6 +252,8 @@ export class ProviderCatalogService extends Disposable implements IProviderCatal
   private readonly cache = new Map<string, Model>();
   private readonly detectedReasoningKeys = new Map<string, string>();
   private readonly outputLimits = createOutputLimitPolicy();
+  /** An endpoint that has answered before and cannot be reached is away, for example while it restarts. Any other URL is probably wrong. */
+  private readonly reachedUrls = new Set<string | undefined>();
   private readonly presets: ProviderRequesterPresets = coreProviderRequesters;
   private readonly runtimeProviders = new Map<string, RuntimeProviderRegistration>();
   private readonly knownDynamicProviders = new Set<string>();
@@ -1139,6 +1142,7 @@ export class ProviderCatalogService extends Disposable implements IProviderCatal
       ...model.endpoint,
       fetch: endpointFetch,
     };
+    const baseUrl = endpoint.baseUrl ?? endpoint.defaultBaseUrl;
     const initialized = createCoreRequester(execution).with(route.requester).with({
       protocol: {
         name: model.protocol,
@@ -1161,10 +1165,17 @@ export class ProviderCatalogService extends Disposable implements IProviderCatal
         providerType: model.providerType,
         providerName: model.providerName,
       },
-      policy: {
-        admission: this.requestAdmission?.of(model.providerName),
-        ...(isKimiApiOrigin(endpoint.baseUrl ?? endpoint.defaultBaseUrl) ? {} : this.outputLimits),
-      },
+      policy: mergeLlmPolicies(
+        {
+          admission: this.requestAdmission?.of(model.providerName),
+          retryables: [({ kind }) => kind === 'connection' && this.reachedUrls.has(baseUrl)],
+          validate: () => {
+            this.reachedUrls.add(baseUrl);
+            return undefined;
+          },
+        },
+        isKimiApiOrigin(baseUrl) ? undefined : this.outputLimits,
+      ),
     });
     const resolved = initialized.with(part ?? {});
     const spec = contentsOf(resolved).model?.spec;
