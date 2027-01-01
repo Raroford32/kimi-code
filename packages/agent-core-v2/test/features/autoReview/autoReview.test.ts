@@ -982,7 +982,8 @@ describe('SessionAutoReviewService', () => {
   });
 
   it.each([
-    ['an exhausted retryable server error', () => httpError(503, { headers: { 'request-id': 'req-503' }, retryAfterMs: 1 }), '5xx_server', 'req-503'],
+    ['an exhausted retryable server error', () => httpError(500, { headers: { 'request-id': 'req-500' }, retryAfterMs: 1 }), '5xx_server', 'req-500'],
+    ['a provider that stays full', () => httpError(503, { headers: { 'request-id': 'req-503' }, retryAfterMs: 1 }), 'overloaded', 'req-503'],
     ['a rate limit', () => httpError(429, { headers: { 'request-id': 'req-429' }, retryAfterMs: 1 }), 'rate_limit', 'req-429'],
     ['an auth error', () => httpError(401, { headers: { 'request-id': 'req-401' } }), 'auth', 'req-401'],
     ['repeated invalid decisions', () => say('not json'), 'invalid_response', undefined],
