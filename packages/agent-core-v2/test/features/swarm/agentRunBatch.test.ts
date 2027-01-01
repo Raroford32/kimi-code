@@ -603,6 +603,23 @@ describe('a rate limit', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each([
+    { budget: 30_000, launches: [0], settled: [[1, 'failed', 'started', 'Slow down. (gave up: the retry budget of 30 s is used up)']] },
+    { budget: 0, launches: [0, 33_000], settled: [] },
+  ])('with a retry budget of $budget ms counts a request that waited in line until it was given up', async ({ budget, launches, settled }) => {
+    const swarm = run(2, {
+      retryBudgetMs: budget,
+      onLaunch: (attempt) => {
+        if (attempt.member === 2) return attempt.answer();
+        attempt.lineUp();
+        setTimeout(attempt.refuse, 30_000);
+      },
+    });
+    await pass(MINUTE);
+    expect(outcomes(swarm.settled)).toEqual(settled);
+    expect(swarm.attempts.filter(({ member }) => member === 1).map(({ at }) => at)).toEqual(launches);
+  });
+
   it('never asks for a timer longer than the platform can keep', async () => {
     const delays = vi.spyOn(globalThis, 'setTimeout');
     const swarm = run(2, { retryMaxDelayMs: 0, onLaunch: (attempt) => attempt.refuse() });

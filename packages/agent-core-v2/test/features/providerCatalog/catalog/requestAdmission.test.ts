@@ -324,6 +324,22 @@ describe('a provider that refuses everything', () => {
     expect(provider.sent - provider.refused).toBe(20 * 10);
   });
 
+  it('ends the waits of subagents after the time that the user allows, but not while it works on something', async () => {
+    let away = false;
+    const provider = new Provider(() => !away, new RequestAdmission(undefined, () => 5 * MINUTE));
+    void provider.ask({ ms: [SECOND, 20 * MINUTE] });
+    await pass(2 * SECOND);
+    away = true;
+    const ended: Ending[] = [];
+    for (let request = 0; request < 5; request += 1) void provider.ask().then((ending) => ended.push(ending));
+    await pass(20 * MINUTE);
+    expect(provider.open).toBe(0);
+    await pass(4 * MINUTE);
+    expect(ended).toEqual([]);
+    await pass(2 * MINUTE);
+    expect(ended).toEqual(Array.from({ length: 5 }, () => 'given up'));
+  });
+
   it('is asked at once for what a person waits for, and again after the usual pauses', async () => {
     let down = true;
     const provider = new Provider(() => !down);

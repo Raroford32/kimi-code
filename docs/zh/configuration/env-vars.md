@@ -172,7 +172,7 @@ kimi
 | `KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS` | 一次 `AgentSwarm` 调用最多包含的 subagent 数量，优先级高于 `[swarm] max_subagents`（不设置则没有上限） | 正整数；非法值被忽略并给出警告 |
 | `KIMI_CODE_SWARM_LAUNCH_INTERVAL_MS` | swarm 两次启动 subagent 之间的固定间隔（毫秒），优先级高于 `[swarm] launch_interval_ms`（不设置或设为 `0` 时，以 Kimi Code 能达到的最快速度启动） | 非负整数；非法值被忽略并给出警告 |
 | `KIMI_CODE_SWARM_RETRY_MAX_DELAY_MS` | swarm 中被限流的 subagent 重试前的最长等待时间（毫秒），优先级高于 `[swarm] retry_max_delay_ms`（默认 `60000`；`0` 表示不设上限） | 非负整数；非法值被忽略并给出警告 |
-| `KIMI_CODE_SWARM_RETRY_BUDGET_MS` | swarm 的 subagent 持续被供应商拒绝多久（毫秒）后视为失败，优先级高于 `[swarm] retry_budget_ms`（未设置时，只有供应商响应了其他 subagent 却始终拒绝的 subagent，会在其他 subagent 结束后视为失败；`0` 表示始终重试到成功） | 非负整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_RETRY_BUDGET_MS` | subagent 持续被供应商拒绝、或供应商持续无法连接多久（毫秒）后视为失败，优先级高于 `[swarm] retry_budget_ms`（未设置时，只有供应商响应了其他 subagent 却始终拒绝的 subagent，会在其他 subagent 结束后视为失败；`0` 表示始终重试到成功） | 非负整数；非法值被忽略并给出警告 |
 | `KIMI_CODE_SWARM_STOP_GRACE_MS` | swarm 等待被停止的 subagent 结束的时间（毫秒），优先级高于 `[swarm] stop_grace_ms`（默认 `15000`；`0` 表示一直等待） | 非负整数；非法值被忽略并给出警告 |
 | `KIMI_CODE_SWARM_MAX_HEAP_PERCENT` | Kimi Code 保存的数据达到其可用内存上限的百分之多少时，swarm 的新 subagent 先等待，优先级高于 `[swarm] max_heap_percent`（默认 `70`；`0` 表示关闭） | `0` 到 `100` 的整数；非法值被忽略并给出警告 |
 | `KIMI_CODE_SWARM_MIN_AVAILABLE_MEMORY_MB` | 空闲内存（MB）低于此值时，swarm 的新 subagent 先等待，优先级高于 `[swarm] min_available_memory_mb`（默认为内存的 10%，最多 `4096`；`0` 表示关闭） | 非负整数；非法值被忽略并给出警告 |

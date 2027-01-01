@@ -685,7 +685,7 @@ export class AgentRunBatch<T> {
     state.refusedAt = now;
     state.retryAt = now + Math.min(retryAfterMs ?? this.retryDelayMs(state.refusals), MAX_TIMER_DELAY_MS);
 
-    const gaveUp = this.reasonToGiveUpOn(state);
+    const gaveUp = this.reasonToGiveUpOn(attempt);
     if (gaveUp !== undefined || this.unfinished === 1) {
       const message = gaveUp === undefined ? error : `${error} (gave up: ${gaveUp})`;
       this.abandon(state, 'failed', message);
@@ -704,11 +704,13 @@ export class AgentRunBatch<T> {
     });
   }
 
-  private reasonToGiveUpOn(state: TaskState<T>): string | undefined {
+  private reasonToGiveUpOn({ state, waiting }: ActiveAttempt<T>): string | undefined {
     if (this.retryBudgetMs === undefined) {
       return this.isSingledOut(state) ? 'the provider kept refusing this subagent while it answered others' : undefined;
     }
-    return state.retryAt - state.refusedSince > this.retryBudgetMs ? `the retry budget of ${this.retryBudgetMs / 1000} s is used up` : undefined;
+    // A request that failed while it was still in line has waited there for the whole budget.
+    const usedUp = waiting ? Number.isFinite(this.retryBudgetMs) : state.retryAt - state.refusedSince > this.retryBudgetMs;
+    return usedUp ? `the retry budget of ${this.retryBudgetMs / 1000} s is used up` : undefined;
   }
 
   /**

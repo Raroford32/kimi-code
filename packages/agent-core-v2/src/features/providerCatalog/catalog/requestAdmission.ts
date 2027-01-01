@@ -70,7 +70,11 @@ export class RequestAdmission implements LlmAdmission {
   private pauseMs = SHORTEST_PAUSE_MS;
   private wakeUp: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly onWait: (line: RequestLine) => void = () => {}) {}
+  constructor(
+    private readonly onWait: (line: RequestLine) => void = () => {},
+    /** How long a subagent waits while the provider takes nothing at all. Undefined when it waits until the provider is back. */
+    private readonly patienceOfSubagents: () => number | undefined = () => undefined,
+  ) {}
 
   admit(request: LlmRequest): LlmAdmissionTicket {
     const ticket = this.tickets++;
@@ -263,10 +267,12 @@ export class RequestAdmission implements LlmAdmission {
   }
 
   // While the provider takes nothing at all, a person must not wait for longer than a request would ask again by itself.
-  // Subagents wait until the provider is back, for example after a restart. Otherwise all that they have done is lost.
+  // Subagents wait until the provider is back, for example after a restart, unless the user limits that. Otherwise they all fail.
   private isHopeless({ background, since }: Pick<Waiting, 'background' | 'since'>): boolean {
-    if (this.refusedAllSince === undefined || (background && this.everAnswered) || this.worksOnSomething()) return false;
-    return performance.now() - Math.max(this.refusedAllSince, since) >= HOPELESS_AFTER_MS;
+    if (this.refusedAllSince === undefined || this.worksOnSomething()) return false;
+    const usualMs = background && this.everAnswered ? Number.POSITIVE_INFINITY : HOPELESS_AFTER_MS;
+    const patienceMs = (background ? this.patienceOfSubagents() : undefined) ?? usualMs;
+    return performance.now() - Math.max(this.refusedAllSince, since) >= patienceMs;
   }
 
   /** Whether the provider has not even begun to work on the request, because it is full or cannot be reached. */
