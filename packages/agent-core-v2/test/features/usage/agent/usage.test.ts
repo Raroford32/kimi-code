@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SyncDescriptor } from '#/_base/di/descriptors';
 import { DisposableStore } from '#/_base/di/lifecycle';
 import { TestInstantiationService } from '#/_base/di/test';
+import { Emitter } from '#/_base/event';
 import type { AgentContext } from '#/agent/agentContext/agentContext';
 import { IAgentScopeContext, makeAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { IAgentStateService } from '#/agent/state/agentState';
@@ -415,6 +416,26 @@ describe('AgentCacheProbeService', () => {
     await svc.record(agent, 'model-a', a2, { type: 'turn', turnId: 2 });
 
     expect(track2).toHaveBeenCalledTimes(1);
+  });
+
+  it('listens only until its agent has a record, because every listener hears of every record in the session', () => {
+    const track2 = stubProbeDeps('main');
+    const records = disposables.add(new Emitter<UsageRecordedContext>());
+    ix.stub(ISessionUsageService, { onDidRecord: records.event } as unknown as ISessionUsageService);
+    disposables.add(ix.createInstance(AgentCacheProbeService));
+    const record = (agentId: string): UsageRecordedContext => ({
+      agent: { ...agent, agentId },
+      model: 'model-a',
+      usage: a1,
+      usageReported: true,
+      source: { type: 'turn', turnId: 1 },
+      firstRecord: true,
+    });
+
+    records.fire(record('another-agent'));
+    expect([records.listenerCount, track2.mock.calls.length]).toEqual([1, 0]);
+    records.fire(record('test-agent'));
+    expect([records.listenerCount, track2.mock.calls.length]).toEqual([0, 1]);
   });
 
   it('stays silent for a non-forked agent', async () => {
