@@ -23,7 +23,8 @@ import { fakeModelConfig, type FakeProviderType } from '#/model/provider-config'
 export type SwarmInterruption =
   | { readonly type: 'cancel' | 'cancel-goal'; readonly afterReports: number }
   | { readonly type: 'reconnect'; readonly afterReports: number; readonly awayMs: number }
-  | { readonly type: 'rate-limit'; readonly afterLaunches: number; readonly forMs: number };
+  | { readonly type: 'rate-limit'; readonly afterLaunches: number; readonly forMs: number }
+  | { readonly type: 'outage'; readonly afterReports: number; readonly forMs: number };
 
 export interface SwarmLoad extends Omit<LoadModelSpec, 'member'> {
   readonly members: number;
@@ -175,13 +176,13 @@ export async function runSwarmLoad(options: SwarmLoadOptions): Promise<SwarmLoad
   const home = await createTestHome('swarm-load');
   const profile: SwarmMemberProfile = { ...STANDARD_MEMBER, ...options.load.member };
   const command = options.command ?? kimiCliCommand();
-  const { worksOnAtOnce, headersSent, maxStreams, refusalStatus, provider } = options.load;
-  const model = await LoadModel.start({ member: profile, worksOnAtOnce, headersSent });
+  const { worksOnAtOnce, headersSent, strictWindow, maxStreams, refusalStatus, provider } = options.load;
+  const model = await LoadModel.start({ member: profile, worksOnAtOnce, headersSent, strictWindow });
   const cgroup = options.load.memoryMiB === undefined ? undefined : memoryCgroup(`testkit-swarm-${process.pid}`, options.load.memoryMiB);
   try {
     if (maxStreams !== undefined) await model.rateLimit({ maxStreams, status: refusalStatus });
     await writeWorkspace(home);
-    await writeKimiConfig(home.dataDir, mergeKimiConfig(fakeModelConfig(model, { type: provider }), { defaultPermissionMode: 'yolo' }));
+    await writeKimiConfig(home.dataDir, mergeKimiConfig(fakeModelConfig(model, { type: provider, maxContextSize: strictWindow }), { defaultPermissionMode: 'yolo' }));
     const inspected: NodeCommand = { ...command, imports: [...(command.imports ?? []), INSPECTOR_PRELOAD.href] };
     const server = await KapProcess.start({
       home,
@@ -414,6 +415,11 @@ class LoadRun {
       case 'rate-limit':
         if (launched < interruption.afterLaunches * plan.members) return false;
         await this.model.rateLimit({ forMs: interruption.forMs });
+        this.interruption = { type: interruption.type, atMs };
+        return false;
+      case 'outage':
+        if (reported < interruption.afterReports * plan.members) return false;
+        await this.model.outage(interruption.forMs);
         this.interruption = { type: interruption.type, atMs };
         return false;
       case 'reconnect':

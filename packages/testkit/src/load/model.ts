@@ -11,6 +11,7 @@ export interface LoadModelSpec {
   readonly member: SwarmMemberProfile;
   readonly worksOnAtOnce?: number;
   readonly headersSent?: 'at-once' | 'with-first-token';
+  readonly strictWindow?: number;
 }
 
 export interface LoadModelRateLimit {
@@ -45,6 +46,7 @@ export interface LoadModelStats {
   readonly working: number;
   readonly peakStreams: number;
   readonly outputLimits: Readonly<Record<string, number>>;
+  readonly refusedLimits: number;
   readonly longestWaitMs: number;
   readonly mainResults: readonly string[];
   readonly memberRequests: readonly (readonly [at: number, bytes: number])[];
@@ -55,7 +57,8 @@ export interface LoadModelStats {
 
 export type LoadModelCommand =
   | { readonly id: number; readonly type: 'stats' }
-  | { readonly id: number; readonly type: 'rate-limit'; readonly limit?: LoadModelRateLimit };
+  | { readonly id: number; readonly type: 'rate-limit'; readonly limit?: LoadModelRateLimit }
+  | { readonly id: number; readonly type: 'outage'; readonly forMs: number };
 
 export type LoadModelReply =
   | { readonly id: 0; readonly origin: string }
@@ -96,6 +99,10 @@ export class LoadModel {
 
   async rateLimit(limit?: LoadModelRateLimit): Promise<void> {
     await this.command({ type: 'rate-limit', limit });
+  }
+
+  async outage(forMs: number): Promise<void> {
+    await this.command({ type: 'outage', forMs });
   }
 
   private get exited(): boolean {

@@ -182,6 +182,26 @@ describe('LoadModel', () => {
     expect((await model.stats()).members[0]).toMatchObject({ rateLimited: 2, sentAgain: 0 });
   });
 
+  it('counts the prompt and the output limit together when its window is strict', async () => {
+    const model = await start({ member: QUICK_MEMBER, strictWindow: 1000 });
+    const post = (limit?: number) => fetch(`${model.baseUrl}/chat/completions`, { method: 'POST', body: JSON.stringify({ messages: [task], max_completion_tokens: limit }) });
+    expect(await (await post(1000)).json()).toMatchObject({ error: { message: expect.stringContaining('maximum context length is 1000 tokens') } });
+    expect((await post(900)).status).toBe(200);
+    expect((await post()).status).toBe(200);
+    expect(await model.stats()).toMatchObject({ refusedLimits: 1 });
+  });
+
+  it('cannot be reached while it is away, and drops what it was working on', async () => {
+    const model = await start({ member: { ...QUICK_MEMBER, firstTokenMs: 600_000 } });
+    const dropped = expect(ask(model, [task])).rejects.toThrow();
+    await until('the request to arrive', async () => (await model.stats()).activeStreams === 1);
+    await model.outage(300);
+    await dropped;
+    await expect(ask(model, [task])).rejects.toThrow('fetch failed');
+    await until('the model to be back', () => ask(model, []).then(() => true, () => false));
+    expect((await model.stats()).members[0]).toMatchObject({ aborted: 1 });
+  });
+
   it('rejects every question once its process died, so a run can still stop its server', async () => {
     const model = await start();
     process.kill(model.pid, 'SIGKILL');
