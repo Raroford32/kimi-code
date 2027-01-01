@@ -21,7 +21,7 @@ export interface OutOfMemoryKill {
 }
 
 export interface AdmittedCommand {
-  /** The CPUs for the command. Undefined when it may use all that commands get. */
+  /** The CPUs for the command. Undefined for all of this machine. */
   readonly cpus: readonly number[] | undefined;
   started(pid: number): void;
   movedToBackground(): void;
@@ -30,14 +30,14 @@ export interface AdmittedCommand {
 }
 
 /**
- * Decides when a command of an agent starts and on which CPUs it runs, so that the commands on this machine do not run
- * out of memory together. However busy the CPUs are, no command waits for one: the system shares them, and this process
- * comes first.
+ * Lets every command of an agent start at once, on all CPUs of this machine. Only when the user wants some memory to stay
+ * free does it decide when a command starts and on which CPUs it runs, so that the commands do not run out of memory
+ * together. However busy the CPUs are, no command waits for one: the system shares them, and this process comes first.
  */
 export interface ICommandAdmissionService {
   readonly _serviceBrand: undefined;
 
-  /** Resolves as soon as there is enough memory for the command, and rejects as soon as its signal aborts. */
+  /** Resolves as soon as the command may start, and rejects as soon as its signal aborts. */
   admit(request: CommandRequest): Promise<AdmittedCommand>;
 }
 

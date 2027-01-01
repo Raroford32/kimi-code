@@ -24,13 +24,16 @@ afterEach(() => {
 });
 
 interface Options {
+  /** Keeps some memory free when left out. */
   readonly task?: { commandMinAvailableMemoryMb?: number };
   readonly measurable?: boolean;
   readonly commandCpus?: readonly number[];
   readonly log?: ILogService;
 }
 
-function open(machine: Machine, { task = {}, measurable = true, commandCpus, log = stubLog() }: Options = {}) {
+function open(machine: Machine, options: Options = {}) {
+  const { measurable = true, commandCpus, log = stubLog() } = options;
+  const { task = { commandMinAvailableMemoryMb: Math.min(machine.totalMb * 0.15, 6144) } } = options;
   const config = { get: (section: string) => (section === 'task' ? task : undefined) } as unknown as IConfigService;
   const processes = {
     agentCommandCpus: commandCpus,
@@ -58,7 +61,7 @@ function open(machine: Machine, { task = {}, measurable = true, commandCpus, log
         const kill = admitted.ended(exitCode);
         if (kill !== undefined) kills.push({ ...kill, command });
         resolve(exitCode);
-      }, admitted.cpus ?? commandCpus);
+      }, admitted.cpus);
       running.set(command, { pid, admitted });
       admitted.started(pid);
     });
@@ -125,6 +128,48 @@ const range = (count: number): number[] => Array.from({ length: count }, (_, ind
 const compile = (member: number): Work => ({ command: `perl tools/compile.pl m${String(member)} 4 300`, cpuS: 4, mb: 308 });
 const suite = (mb: number, command = 'cd /repo && pnpm test 2>&1 | tail -40'): Work => ({ command, cpuS: 20, mb, growS: 10 });
 const small = (command = 'git add a.ts'): Work => ({ command, cpuS: 0.05, mb: 10 });
+
+describe('unless the user wants memory to stay free, every command', () => {
+  const build: Work = { command: 'cargo build', cpuS: 10_000, threads: FOR_EACH_CPU, mb: 300, neverEnds: true };
+
+  it.each([
+    { what: 'without the setting', task: {} },
+    { what: 'with 0', task: { commandMinAvailableMemoryMb: 0 } },
+  ])('starts at once on all CPUs, however many run and however little memory is left, $what', async ({ task }) => {
+    const machine = new Machine(128, 512_000, 511_900);
+    const look = vi.spyOn(machine, 'look');
+    const { run, settle, started, waited, running } = open(machine, { task, commandCpus: range(124) });
+    for (let member = 0; member < 2000; member += 1) void run({ ...build, command: `cargo build -p crate-${String(member)}`, background: member % 2 === 0 });
+    await settle();
+    expect([started.length, waited]).toEqual([2000, []]);
+    expect([...running.values()].filter(({ admitted }) => admitted.cpus !== undefined)).toEqual([]);
+    expect([look.mock.calls.length, vi.getTimerCount()]).toEqual([0, 0]);
+  });
+
+  it('says so when the system killed it for lack of memory, and whether others ran beside it', async () => {
+    const machine = new Machine(128, 512_000, 4000);
+    const { run, pass, kills, running } = open(machine, { task: {} });
+    for (const command of ['one', 'two']) void run({ ...build, command });
+    await pass(1);
+    for (const command of ['one', 'two']) {
+      machine.kills += 1;
+      machine.end(running.get(command)!.pid, 137);
+    }
+    expect(kills).toEqual([{ command: 'one', usedBytes: undefined, alone: false }, { command: 'two', usedBytes: undefined, alone: true }]);
+  });
+
+  it('that waits starts as soon as the user no longer wants that', async () => {
+    const task: { commandMinAvailableMemoryMb?: number } = { commandMinAvailableMemoryMb: 2000 };
+    const { run, pass, started, running } = open(new Machine(128, 64_000, 62_500), { task, commandCpus: range(124) });
+    for (const command of ['one', 'two', 'three']) void run({ ...build, command });
+    await pass(1);
+    expect(started).toEqual(['one']);
+    task.commandMinAvailableMemoryMb = undefined;
+    await pass(1);
+    expect(started).toEqual(['one', 'two', 'three']);
+    expect([running.get('two')!.admitted.cpus, running.get('three')!.admitted.cpus]).toEqual([undefined, undefined]);
+  });
+});
 
 describe('commands that need more memory together than there is', () => {
   it('all finish, about as fast as the cores allow', async () => {
@@ -336,7 +381,7 @@ describe('commands that start one worker for each CPU that they see', () => {
     const { run, pass, running } = openLarge(64_000);
     void run(build(2000));
     await pass(0);
-    expect(running.get('cargo build')!.admitted.cpus).toBeUndefined();
+    expect(running.get('cargo build')!.admitted.cpus).toEqual(range(124));
     const short = open(new Machine(128, 64_000, 57_000), { commandCpus: range(124) });
     void short.run(build(20));
     await short.pass(0);
@@ -647,7 +692,7 @@ describe('no command waits', () => {
 
   it.each([
     { why: 'the setting is 0', task: { commandMinAvailableMemoryMb: 0 }, measurable: true },
-    { why: 'memory cannot be measured', task: {}, measurable: false },
+    { why: 'memory cannot be measured', task: { commandMinAvailableMemoryMb: 600 }, measurable: false },
   ])('when $why, and a kill is still explained', async ({ task, measurable }) => {
     const machine = new Machine(4, 4096, 3500);
     const { run, pass, waited, kills } = open(machine, { task, measurable });
@@ -696,16 +741,16 @@ describe('no command waits', () => {
 });
 
 it.each([
-  { what: 'and that they wait for memory only', task: {}, kept: 6144, waitFor: 'memory' },
-  { what: 'and that none of them waits when the user wants that', task: { commandMinAvailableMemoryMb: 0 }, kept: 0, waitFor: 'nothing' },
-])('logs once how much of the machine commands get, $what', async ({ task, kept, waitFor }) => {
+  { what: 'all of it', task: {}, cpus: 128, kept: 0, waitFor: 'nothing' },
+  { what: 'less when the user wants memory to stay free', task: { commandMinAvailableMemoryMb: 6144 }, cpus: 124, kept: 6144, waitFor: 'memory' },
+])('logs once how much of the machine commands get: $what', async ({ task, cpus, kept, waitFor }) => {
   const info = vi.fn();
   const { run, pass } = open(new Machine(128, 512_000, 4000), { task, commandCpus: range(124), log: { ...stubLog(), info } });
   expect(info).not.toHaveBeenCalled();
   void run(small());
   void run(small());
   await pass(1);
-  expect(info.mock.calls).toEqual([['commands of agents get what this machine has', { cpus: 128, cpusForCommands: 124, memoryMb: [512_000], memoryKeptFreeMb: [kept], waitFor }]]);
+  expect(info.mock.calls).toEqual([['commands of agents get what this machine has', { cpus: 128, cpusForCommands: cpus, memoryMb: [512_000], memoryKeptFreeMb: kept, waitFor }]]);
 });
 
 it('logs why commands wait, at most every ten seconds', async () => {

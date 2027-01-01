@@ -16,7 +16,7 @@ export interface HostProcessOptions {
   readonly outputFile?: string;
   /** Started by an agent's tool call: it may give way to this process for CPU time and memory. */
   readonly agentCommand?: boolean;
-  /** The CPUs for a command of an agent, out of `agentCommandCpus`. */
+  /** The CPUs for a command of an agent, out of `agentCommandCpus`. All of this machine when left out. */
   readonly cpus?: readonly number[];
   /** Exchanges messages with this process for as long as it runs, so it is always a direct child. */
   readonly longLived?: boolean;
@@ -50,7 +50,7 @@ export interface IHostProcess {
 export interface IHostProcessService {
   readonly _serviceBrand: undefined;
 
-  /** The CPUs that commands of agents may use. Those that share a cache are neighbours. Undefined when this service does not place commands. */
+  /** The CPUs to divide among commands of agents. Those that share a cache are neighbours. Undefined when this service does not place commands. */
   readonly agentCommandCpus?: readonly number[];
 
   /** Lets running processes with all their threads use these CPUs instead. Leaves out those that have ended. */

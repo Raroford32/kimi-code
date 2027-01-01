@@ -279,7 +279,7 @@ class HostProcess implements IHostProcess {
 export interface HostProcessServiceOptions {
   /** Starts commands without blocking this process. */
   readonly starter?: Pick<ProcessStarter, 'start'>;
-  /** Whether agent commands give way to this process for CPU time and memory, and leave some CPUs to it on large machines. */
+  /** Whether agent commands give way to this process for CPU time and memory. */
   readonly yieldingAgentCommands?: boolean;
 }
 
@@ -371,8 +371,7 @@ export class HostProcessService implements IHostProcessService {
     const shell = isWindows && WINDOWS_POSIX_SHELL.test(command) ? { path: command, id: randomUUID() } : undefined;
     const spawnOptions = shell === undefined ? options : { ...options, env: { ...options.env, [SHELL_ID_ENV]: shell.id } };
     const yielding = !isWindows && this.hostOptions.yieldingAgentCommands === true && options.agentCommand === true;
-    const cpus = options.cpus ?? (this.cpuLayout?.keptFree.length === 0 ? undefined : this.agentCommandCpus);
-    const [program, programArgs] = yielding ? ['/bin/sh', ['-c', yieldToHost(cpus), 'sh', command, ...args]] : [command, args];
+    const [program, programArgs] = yielding ? ['/bin/sh', ['-c', yieldToHost(options.cpus), 'sh', command, ...args]] : [command, args];
     let child: StartedProcess;
     try {
       if (options.outputFile === undefined) {
