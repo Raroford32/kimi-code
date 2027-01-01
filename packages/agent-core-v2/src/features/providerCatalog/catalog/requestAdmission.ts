@@ -203,7 +203,7 @@ export class RequestAdmission implements LlmAdmission {
   private end(attempt: Attempt, error: LlmErrorMessage | undefined): boolean {
     this.open.delete(attempt);
     const tried = this.endTry(attempt);
-    const refused = error !== undefined && isRefusal(error);
+    const refused = error !== undefined && this.isRefusal(error);
     if (refused) {
       this.refuse(attempt, tried);
       this.endHopelessWaits(error);
@@ -269,6 +269,14 @@ export class RequestAdmission implements LlmAdmission {
     return performance.now() - Math.max(this.refusedAllSince, since) >= HOPELESS_AFTER_MS;
   }
 
+  /** Whether the provider has not even begun to work on the request, because it is full or cannot be reached. */
+  private isRefusal(error: LlmErrorMessage): boolean {
+    if (error.kind === 'rate_limit' || error.kind === 'overloaded') return true;
+    // An address where nothing has ever answered is probably wrong, so there is nothing to wait for.
+    if (error.kind === 'connection') return !error.retryable && this.everAnswered;
+    return error.kind === 'status' && error.statusCode !== undefined && SERVER_IS_AWAY_STATUSES.has(error.statusCode);
+  }
+
   private reopen(): void {
     this.atOnce += 1;
     this.reopened += 1;
@@ -290,13 +298,6 @@ export class RequestAdmission implements LlmAdmission {
     this.nextTriesAt = performance.now() + this.pauseMs;
     this.pauseMs = Math.min(this.pauseMs * 2, LONGEST_PAUSE_MS);
   }
-}
-
-/** Whether the provider has not even begun to work on the request, because it is full or cannot be reached. */
-function isRefusal(error: LlmErrorMessage): boolean {
-  if (error.kind === 'rate_limit' || error.kind === 'overloaded') return true;
-  if (error.kind === 'connection') return !error.retryable;
-  return error.kind === 'status' && error.statusCode !== undefined && SERVER_IS_AWAY_STATUSES.has(error.statusCode);
 }
 
 /** Requests of subagents wait behind those that a person may be waiting for. Otherwise whoever asked first goes first. */

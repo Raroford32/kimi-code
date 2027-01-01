@@ -12,6 +12,7 @@ const MINUTE = 60 * SECOND;
 const ROUND_TRIP_MS = 300;
 const NO_DETAILS = { requestId: null, retryAfterMs: null, headers: null, retryable: true };
 const RATE_LIMIT: LlmErrorMessage = { kind: 'rate_limit', message: 'Too many requests.', ...NO_DETAILS };
+const UNREACHABLE: LlmErrorMessage = { kind: 'connection', message: 'connect ECONNREFUSED 127.0.0.1:8000', retryable: false };
 const OVERLOADED: LlmErrorMessage = { kind: 'overloaded', message: 'The engine is currently overloaded.', ...NO_DETAILS };
 
 /** In the simulated time of the fake timers. */
@@ -159,15 +160,28 @@ it.each<LlmErrorMessage>([
   RATE_LIMIT,
   OVERLOADED,
   { kind: 'status', message: 'Bad Gateway', statusCode: 502, ...NO_DETAILS },
-  { kind: 'connection', message: 'connect ECONNREFUSED 127.0.0.1:8000', retryable: false },
+  UNREACHABLE,
 ])('notices that the provider takes no more when it says "$message", also when the last refusal comes back first', async (refusal) => {
   let delay = 1;
   const provider = new Provider(atMost(3), new RequestAdmission(), refusal, () => (delay -= 0.2));
+  void provider.ask();
+  await pass(10 * SECOND);
   for (let request = 0; request < 6; request += 1) void provider.ask();
   await pass(ROUND_TRIP_MS);
   void provider.ask();
   await pass(0);
-  expect(provider.sent).toBe(6);
+  expect(provider.sent).toBe(7);
+});
+
+it('holds no request back for an address that cannot be reached and has never answered', async () => {
+  const admission = new RequestAdmission();
+  const signal = new AbortController().signal;
+  const request = { attributes: { background: true }, content: { messages: [] } } as unknown as LlmRequest;
+  for (let subagents = 0; subagents < 20; subagents += 1) {
+    const tickets = [admission.admit(request), admission.admit(request)];
+    expect(tickets.map((ticket) => ticket.enter(signal))).toEqual([undefined, undefined]);
+    expect(tickets.map((ticket) => ticket.left(UNREACHABLE))).toEqual(['attempt_counts', 'attempt_counts']);
+  }
 });
 
 describe('a provider that takes 30 requests at once', () => {
