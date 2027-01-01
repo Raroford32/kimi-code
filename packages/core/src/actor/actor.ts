@@ -51,7 +51,6 @@ interface InternalProcess {
   readonly cancel: (reason?: unknown) => void;
 }
 
-/** What the controls of all turns of one actor share. */
 interface ControlTarget<TState, TEvent extends ActorEvent> {
   readonly rootSignal: AbortSignal;
   assertOpen(): void;
@@ -64,10 +63,6 @@ interface ControlTarget<TState, TEvent extends ActorEvent> {
   spawn(runner: (proc: ProcessControl<TState, TEvent>) => Promise<void>): ProcessHandle;
 }
 
-/**
- * Every turn gets a control of its own, and each piece of text that a model streams takes several turns. A class makes
- * one in a twentieth of the time that an object with its own methods and getters takes.
- */
 class ScopedControl<TState, TEvent extends ActorEvent> implements ActorControl<TState, TEvent> {
   constructor(
     private readonly target: ControlTarget<TState, TEvent>,

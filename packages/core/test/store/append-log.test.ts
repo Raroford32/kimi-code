@@ -75,21 +75,19 @@ describe('AppendLogStore', () => {
     vi.useFakeTimers();
     try {
       const warn = vi.fn();
-      let writeMs = 2_000;
-      const slow: Storage = { ...chunkedStorage([]), append: () => new Promise((resolve) => { setTimeout(resolve, writeMs); }) };
+      let finishWrite = (): void => {};
+      const slow: Storage = { ...chunkedStorage([]), append: () => new Promise((resolve) => { finishWrite = resolve; }) };
       const log = new AppendLogStore(slow, { logger: { warn } });
       ownedLogs.push(log);
       for (let second = 0; second < 120; second += 1) {
         log.append<Rec>(SCOPE, KEY, { n: second });
         await vi.advanceTimersByTimeAsync(1_000);
+        if (second % 2 === 1) finishWrite();
       }
       expect(warn).not.toHaveBeenCalled();
-      writeMs = 60_000;
-      log.append<Rec>(SCOPE, KEY, { n: 120 });
       await vi.advanceTimersByTimeAsync(40_000);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(warn.mock.calls[0]![0]).toMatchObject({ scope: SCOPE, key: KEY });
-      await vi.advanceTimersByTimeAsync(120_000);
     } finally {
       vi.useRealTimers();
     }

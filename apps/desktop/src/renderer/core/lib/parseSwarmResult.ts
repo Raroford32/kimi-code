@@ -1,7 +1,6 @@
 import { firstDelimitedText, textAttributes } from './textElements';
 
 export interface SwarmResultSubagent {
-  /** Its place in the swarm. Only in a result that does not list all of them. */
   index?: number;
   outcome: string;
   item?: string;

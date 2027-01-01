@@ -118,7 +118,6 @@ interface LogState {
   readonly key: string;
   pending: unknown[];
   flushStartedAt?: number;
-  /** While new records keep coming, one flush goes on writing them, so how long it takes does not tell whether it is stuck. */
   lastAppendAt?: number;
   flushPromise: Promise<void> | undefined;
   flushScheduled: boolean;

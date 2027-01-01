@@ -85,7 +85,7 @@ describe('a clipped swarm result', () => {
       expect(rows.map(({ attributes }) => [attributes['agent_id'], attributes['outcome']])).toEqual(listed.map((index) => [members[index]!.agentId, members[index]!.status]));
 
       const left = members.filter((_, index) => !listed.includes(index));
-      if (listed.some((index) => members[index]!.status === 'completed')) expect(left.every(({ status }) => status === 'completed')).toBe(true);
+      expect(listed.some((index) => members[index]!.status === 'completed') && left.some(({ status }) => status !== 'completed')).toBe(false);
       const note = /<unlisted_subagents>(.*?)\. Their rows/.exec(clipped)?.[1];
       const counts = ['completed', 'failed', 'aborted'].map((status) => [status, left.filter((one) => one.status === status).length] as const);
       expect(note).toBe(left.length === 0 ? undefined : counts.filter(([, count]) => count > 0).map(([status, count]) => `${status}: ${count}`).join(', '));
