@@ -15,6 +15,7 @@ import {
   type OpenAIParams,
   type Request,
 } from './lower';
+import { readOpenAIStream } from './stream';
 
 export { KNOWN_REASONING_KEYS as OPENAI_REASONING_KEYS } from './decode';
 export type {
@@ -65,10 +66,8 @@ export const openAIProtocol = defineProtocol<
   },
   sendStream: async (client: OpenAI, request, signal) => {
     const params = { ...request.params, stream: true as const, stream_options: { include_usage: true } };
-    const { data, response } = await client.chat.completions
-      .create(params, withJsonBody(params, { signal }))
-      .withResponse();
-    return { body: data as unknown as AsyncIterable<RawChunk>, headers: headersToRecord(response.headers) ?? {} };
+    const response = await client.chat.completions.create(params, withJsonBody(params, { signal })).asResponse();
+    return { body: readOpenAIStream<RawChunk>(response), headers: headersToRecord(response.headers) ?? {} };
   },
   decoder: (module, sink) =>
     createDecoder(sink, module.passthroughKey, module.options?.reasoningKey, module.options?.onReasoningKey),

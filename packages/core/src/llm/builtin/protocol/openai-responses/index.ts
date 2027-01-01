@@ -6,6 +6,7 @@ import { defineProtocol, type ToolMessageConversion } from '#/llm/protocol/proto
 
 import { createOpenAIClient } from '../openai/client';
 import { decodeError } from '../openai/decode';
+import { readOpenAIStream } from '../openai/stream';
 import { getOpenAIResponsesModelCapability } from './capability';
 import { createDecoder, replay, type RawChunk, type RawResponse } from './decode';
 import type { OpenAIResponsesExtraParams } from './extra-params';
@@ -59,8 +60,8 @@ export const openAIResponsesProtocol = defineProtocol<
   },
   sendStream: async (client: OpenAI, request, signal) => {
     const params = { ...request.params, stream: true as const };
-    const { data, response } = await client.responses.create(params, withJsonBody(params, { signal })).withResponse();
-    return { body: data as AsyncIterable<RawChunk>, headers: headersToRecord(response.headers) ?? {} };
+    const response = await client.responses.create(params, withJsonBody(params, { signal })).asResponse();
+    return { body: readOpenAIStream<RawChunk>(response), headers: headersToRecord(response.headers) ?? {} };
   },
   decoder: (_module, sink) => createDecoder(sink),
   replay: (response: RawResponse) => replay(response),

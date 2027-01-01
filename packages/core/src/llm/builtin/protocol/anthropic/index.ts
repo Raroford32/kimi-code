@@ -17,6 +17,7 @@ import {
   type NativeTool,
   type Request,
 } from './lower';
+import { readAnthropicStream } from './stream';
 
 export { CONTEXT_MANAGEMENT_BETA } from './contract';
 export type {
@@ -114,11 +115,11 @@ export const anthropicProtocol = defineProtocol<
   sendStream: async (client: Anthropic, request: Request, signal) => {
     const params = { ...request.params, stream: true as const };
     const options = requestOptionsOf(request, signal, params);
-    const { data, response } = request.useBetaApi
-      ? await client.beta.messages.create(params, options).withResponse()
-      : await client.messages.create(params, options).withResponse();
+    const response = request.useBetaApi
+      ? await client.beta.messages.create(params, options).asResponse()
+      : await client.messages.create(params, options).asResponse();
     return {
-      body: data as AsyncIterable<RawChunk>,
+      body: readAnthropicStream<RawChunk>(response),
       headers: headersToRecord(response.headers) ?? {},
     };
   },
