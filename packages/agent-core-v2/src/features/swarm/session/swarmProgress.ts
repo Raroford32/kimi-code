@@ -1,4 +1,4 @@
-export type SwarmWaitReason = 'rate_limit' | 'host_pressure' | 'concurrency_limit' | 'launch_pacing';
+export type SwarmWaitReason = 'rate_limit' | 'low_memory' | 'host_pressure' | 'concurrency_limit' | 'launch_pacing';
 
 export interface SwarmProgress {
   readonly total: number;

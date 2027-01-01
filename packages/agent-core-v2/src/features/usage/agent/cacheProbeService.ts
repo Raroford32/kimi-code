@@ -1,4 +1,5 @@
 import { Service } from '#/_base/di/service';
+import { Event } from '#/_base/event';
 import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import type { PromptCacheProbeEvent } from '#/app/telemetry/events';
 import { ITelemetryService } from '#/app/telemetry/telemetry';
@@ -14,7 +15,6 @@ export class AgentCacheProbeService extends Service implements IAgentCacheProbeS
   declare readonly _serviceBrand: undefined;
 
   private readonly loadedAt = Date.now();
-  private firstRecordSeen = false;
 
   constructor(
     @ISessionUsageService usage: ISessionUsageService,
@@ -23,16 +23,12 @@ export class AgentCacheProbeService extends Service implements IAgentCacheProbeS
     @IProviderCatalogService private readonly models: IProviderCatalogService,
   ) {
     super();
-    this._register(
-      usage.onDidRecord((e) => {
-        if (e.agent.agentId === scopeContext.agentId) this.probeFirstRecord(e);
-      }),
-    );
+    const onDidRecordOwn = Event.filter(usage.onDidRecord, ({ agent }) => agent.agentId === scopeContext.agentId);
+    // Every agent of the session is told of each record of all the others. With thousands of them, that adds up unless each one leaves after its first record.
+    this._register(Event.once(onDidRecordOwn)((e) => this.probeFirstRecord(e)));
   }
 
   private probeFirstRecord(e: UsageRecordedContext): void {
-    if (this.firstRecordSeen) return;
-    this.firstRecordSeen = true;
     if (e.source?.type !== 'turn') return;
     if (!e.firstRecord) {
       this.probe(e, e.source.turnId, { source: 'resume', gap_ms: this.gapSinceLoadedRecord(e) });

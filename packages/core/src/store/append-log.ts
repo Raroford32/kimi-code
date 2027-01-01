@@ -118,6 +118,7 @@ interface LogState {
   readonly key: string;
   pending: unknown[];
   flushStartedAt?: number;
+  lastAppendAt?: number;
   flushPromise: Promise<void> | undefined;
   flushScheduled: boolean;
   storageFailure: { readonly error: unknown } | undefined;
@@ -571,7 +572,7 @@ export class AppendLogStore {
         }
         return;
       }
-      const stuckMs = Date.now() - startedAt;
+      const stuckMs = Date.now() - Math.max(startedAt, state.lastAppendAt ?? startedAt);
       if (stuckMs < STUCK_FLUSH_WARN_MS) return;
       if (Date.now() - lastWarnAt < STUCK_FLUSH_REPEAT_MS) return;
       lastWarnAt = Date.now();
@@ -667,6 +668,7 @@ export class AppendLogStore {
         state.inFlightBytes = encoded.length - offset;
         this.maxInFlightBytes = Math.max(this.maxInFlightBytes, state.inFlightBytes);
         await this.storage.append(scope, key, encoded.subarray(offset), { durable: true });
+        state.lastAppendAt = Date.now();
         state.inFlightBytes = 0;
         state.recovery = undefined;
         wrote = true;

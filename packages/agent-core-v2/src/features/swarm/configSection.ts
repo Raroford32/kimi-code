@@ -29,8 +29,6 @@ export const DEFAULT_SWARM_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 
 export const SWARM_TIMEOUT_ENV = 'KIMI_CODE_SWARM_TIMEOUT_MS';
 
-export const DEFAULT_SWARM_MAX_SUBAGENTS = 1000;
-
 export const SWARM_MAX_SUBAGENTS_ENV = 'KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS';
 
 export const DEFAULT_SWARM_STOP_GRACE_MS = 15_000;
@@ -51,8 +49,8 @@ export const SWARM_MAX_HEAP_PERCENT_ENV = 'KIMI_CODE_SWARM_MAX_HEAP_PERCENT';
 
 export const SWARM_MIN_AVAILABLE_MEMORY_ENV = 'KIMI_CODE_SWARM_MIN_AVAILABLE_MEMORY_MB';
 
-// With 127 members at work, delays in a healthy server stayed below this. The limit applies to the longest one within a second.
-export const DEFAULT_SWARM_MAX_LOOP_DELAY_MS = 250;
+// Off. A server that reacts late still starts new subagents faster than one that holds them back.
+export const DEFAULT_SWARM_MAX_LOOP_DELAY_MS = 0;
 
 export const SWARM_MAX_LOOP_DELAY_ENV = 'KIMI_CODE_SWARM_MAX_LOOP_DELAY_MS';
 
@@ -117,7 +115,6 @@ function collectInvalidEnv(
 registerConfigSection(SWARM_SECTION, SwarmConfigSchema, {
   defaultValue: {
     timeoutMs: DEFAULT_SWARM_TIMEOUT_MS,
-    maxSubagents: DEFAULT_SWARM_MAX_SUBAGENTS,
     stopGraceMs: DEFAULT_SWARM_STOP_GRACE_MS,
     retryMaxDelayMs: DEFAULT_SWARM_RETRY_MAX_DELAY_MS,
     maxHeapPercent: DEFAULT_SWARM_MAX_HEAP_PERCENT,
@@ -134,10 +131,9 @@ export function resolveSwarmTimeoutMs(config: IConfigService): number {
   );
 }
 
-export function resolveSwarmMaxSubagents(config: IConfigService): number {
-  return (
-    config.get<SwarmConfig | undefined>(SWARM_SECTION)?.maxSubagents ?? DEFAULT_SWARM_MAX_SUBAGENTS
-  );
+/** How many subagents the user allows in one call. Undefined when there is no limit. */
+export function resolveSwarmMaxSubagents(config: IConfigService): number | undefined {
+  return config.get<SwarmConfig | undefined>(SWARM_SECTION)?.maxSubagents;
 }
 
 export interface SwarmScheduling {

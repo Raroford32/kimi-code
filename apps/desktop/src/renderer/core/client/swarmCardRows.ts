@@ -138,6 +138,8 @@ function addRequestedMembers(entries: SwarmEntries, { roster, result, call }: Sw
 }
 
 function numberInResult(result: SwarmResult, row: number): number | undefined {
+  const { index } = result.subagents[row]!;
+  if (index !== undefined) return index;
   const listed = result.subagents.length;
   if (result.rowsAfterGap === undefined) return listed === result.total ? row + 1 : undefined;
   return row < listed - result.rowsAfterGap ? row + 1 : result.total - (listed - 1 - row);

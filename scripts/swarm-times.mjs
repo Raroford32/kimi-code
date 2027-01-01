@@ -30,6 +30,7 @@ const VERSIONS = {
   new1: 'after the first update',
   new2: 'after the second update',
   new3: 'after the third update',
+  new4: 'after the fourth update',
   new: 'after one of the updates, the log does not tell which',
 };
 const LIMIT_BEFORE_THE_UPDATES = 128;
@@ -42,7 +43,7 @@ const RECORDS = new Set([
   'full_compaction.begin', 'full_compaction.complete', 'full_compaction.cancel', 'interaction.request', 'interaction.resolved', 'auto_review.decision',
 ]);
 const LOOP_EVENTS = new Set(['step.begin', 'step.end', 'tool.call', 'tool.result']);
-const LOG_LINES = / (?:engine\.memory |commands wait for running ones|model requests wait |swarm: the server |the server did not respond|the system killed a command)/;
+const LOG_LINES = / (?:engine\.memory |commands of agents get |commands wait for running ones|model requests wait |swarm: the server |the server did not respond|the system killed a command)/;
 
 const FILE_TOOLS = new Set(['Read', 'Write', 'Edit', 'Grep', 'Glob']);
 const COMMAND_CLASSES = [
@@ -262,8 +263,8 @@ async function timelineOf(path) {
         break;
       case 'tools.settled':
       case 'llm.tools_snapshot': {
-        const most = record.tools?.find?.(({ name }) => name === 'AgentSwarm')?.parameters?.properties?.items?.maxItems;
-        if (typeof most === 'number') timeline.limits.push({ at, most });
+        const items = record.tools?.find?.(({ name }) => name === 'AgentSwarm')?.parameters?.properties?.items;
+        if (items !== undefined) timeline.limits.push({ at, most: items.maxItems ?? Number.POSITIVE_INFINITY });
         break;
       }
       case 'subagent.spawned':
@@ -351,16 +352,19 @@ function addLogEntry(log, at, text) {
   }
   const server = log.servers.at(-1) ?? { version: undefined };
   const sinceSecond = at < THIRD_UPDATE_NOT_BEFORE ? 'new2' : 'new';
-  if (text.includes(' commands wait ')) {
-    const wantedCpus = number('wantedCpus');
-    server.version = wantedCpus === undefined ? 'new1' : number('idleCpus') === undefined ? 'new2' : 'new3';
-    log.waits.push({ at, running: number('running'), waiting: number('waiting'), cpus: number('cpus'), wantedCpus, cpuWaitPercent: number('cpuWaitPercent'), availableMb: number('availableMb') });
+  if (text.includes(' commands of agents get ')) {
+    server.version = text.includes(' waitFor=') ? 'new4' : 'new3';
+  } else if (text.includes(' commands wait ')) {
+    const [wantedCpus, idleCpus, expectedGrowthMb] = ['wantedCpus', 'idleCpus', 'expectedGrowthMb'].map(number);
+    if (expectedGrowthMb !== undefined) server.version = 'new4';
+    else server.version = wantedCpus === undefined ? 'new1' : idleCpus === undefined ? 'new2' : 'new3';
+    log.waits.push({ at, running: number('running'), waiting: number('waiting'), cpus: number('cpus'), wantedCpus, idleCpus, expectedGrowthMb, cpuWaitPercent: number('cpuWaitPercent'), availableMb: number('availableMb') });
   } else if (text.includes(' model requests wait ')) {
-    server.version = 'new3';
+    server.version ??= 'new3';
     log.lines.push({ at, atOnce: number('atOnce'), waiting: number('waiting') });
   } else if (text.includes(' is close to a limit')) {
     server.version ??= text.includes('loopBusyPercent=') ? sinceSecond : 'new1';
-    log.holds.push({ at, to: undefined, causes: words('checks', ['heap', 'memory', 'loopDelay']) });
+    log.holds.push({ at, to: undefined, causes: words('checks', ['heap', 'memory', 'subagents', 'loopDelay']) });
   } else if (text.includes(' has room again')) {
     const hold = log.holds.at(-1);
     if (hold !== undefined) hold.to ??= at;
@@ -375,6 +379,7 @@ function addLogEntry(log, at, text) {
 function versionOf({ limit, from }, log) {
   const logged = log.servers.findLast(({ startedAt }) => startedAt <= from)?.version;
   if (limit === undefined) return logged ?? 'old';
+  if (limit === Number.POSITIVE_INFINITY) return 'new4';
   if (limit <= LIMIT_BEFORE_THE_UPDATES) return 'old';
   return logged ?? (from < SECOND_UPDATE_MERGED_AT ? 'new1' : 'new');
 }
@@ -665,7 +670,7 @@ function comparisonRows(log) {
   const lastSpent = (name) => seconds(each((swarm) => swarm.lastToEnd.spent[name]));
   const beforeNext = (read) => (group) => median(group.filter(({ next }) => next.exists).map(({ next }) => read(next)));
   const during = (entries, { from, totalMs }) => entries.filter(({ at }) => at >= from && at <= from + totalMs);
-  const logged = (read, versionsThatTell = ['new1', 'new2', 'new3', 'new']) => (group) => {
+  const logged = (read, versionsThatTell = ['new1', 'new2', 'new3', 'new4', 'new']) => (group) => {
     const known = group.filter(({ from, version }) => from >= log.startsAt && versionsThatTell.includes(version));
     return known.length === 0 ? undefined : read(known);
   };
@@ -725,16 +730,18 @@ function comparisonRows(log) {
     ['  input tokens of its first request (count)', beforeNext(({ firstInput }) => firstInput)],
     ['  compactions, after all swarms (count)', total(({ next }) => next.compactions)],
     ['THE SERVER, PER SWARM: started no new subagents for', seconds(perSwarm(heldBackMs))],
-    ['  froze for half a second or more (count)', perSwarm((swarm) => sum(during(log.freezes, swarm), ({ count }) => count), ['new2', 'new3', 'new'])],
-    ['  longest freeze', seconds(logged(pooled((swarm) => [0, ...during(log.freezes, swarm).map(({ longestMs }) => longestMs)], 1), ['new2', 'new3', 'new']))],
+    ['  froze for half a second or more (count)', perSwarm((swarm) => sum(during(log.freezes, swarm), ({ count }) => count), ['new2', 'new3', 'new4', 'new'])],
+    ['  longest freeze', seconds(logged(pooled((swarm) => [0, ...during(log.freezes, swarm).map(({ longestMs }) => longestMs)], 1), ['new2', 'new3', 'new4', 'new']))],
     ['  commands killed for lack of memory, in all swarms (count)', logged(total((swarm) => during(log.kills, swarm).length))],
-    ['WHILE REQUESTS WAITED: the provider took at once, median (count)', logged(pooled((swarm) => during(log.lines, swarm).map(({ atOnce }) => atOnce)), ['new3'])],
-    ['  others waited, most (count)', logged(pooled((swarm) => during(log.lines, swarm).map(({ waiting }) => waiting), 1), ['new3'])],
+    ['WHILE REQUESTS WAITED: the provider took at once, median (count)', logged(pooled((swarm) => during(log.lines, swarm).map(({ atOnce }) => atOnce)), ['new3', 'new4'])],
+    ['  others waited, most (count)', logged(pooled((swarm) => during(log.lines, swarm).map(({ waiting }) => waiting), 1), ['new3', 'new4'])],
     ['WHILE COMMANDS WAITED: others ran, median (count)', waits(({ running }) => running)],
     ['  others waited, most (count)', waits(({ waiting }) => waiting, 1)],
     ['  CPUs that the running ones wanted, median (count)', waits(({ wantedCpus }) => wantedCpus)],
     ['  CPUs for commands (count)', waits(({ cpus }) => cpus)],
+    ['  of these idle meanwhile, median (count)', waits(({ idleCpus }) => idleCpus)],
     ['  available memory, least (GB)', waits(({ availableMb }) => availableMb / 1024, 0)],
+    ['  memory that the running ones were expected to take on top, most (GB)', waits(({ expectedGrowthMb }) => expectedGrowthMb / 1024, 1)],
     ['  the server waited for a CPU, most (% of the time)', waits(({ cpuWaitPercent }) => cpuWaitPercent, 1)],
   ];
 }

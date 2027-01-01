@@ -52,7 +52,11 @@
 
 前台模式会阻塞当前轮次，直到命令结束或超时；命令运行期间，TUI 会把 stdout 和 stderr 流式显示在正在运行的 `Bash` 工具卡片中。前台命令超时后会转为后台任务继续运行而非终止（后台默认无超时）。如需给后台任务设置默认超时，可通过 [`bash_task_timeout_s`](../configuration/config-files.md#background) 配置秒数（缺省或 `0` = 无超时）。后台模式立即返回任务 ID，任务结束时自动通知 Agent。每次执行都会在子进程环境中注入当前会话的 `KIMI_CODE_SESSION_ID` 与所属工作区的 `KIMI_CODE_WORKSPACE_ID`。stdin 始终被关闭，交互式命令会立即收到 EOF。任务被停止或命中显式配置的后台超时时采用两阶段终止策略（SIGTERM → 5 秒宽限期 → SIGKILL），确保进程可靠结束。在 macOS 和 Linux 上，命令用 `&` 或 `nohup` 留下的进程可以在会话期间继续运行，关闭、归档或删除会话以及退出 Kimi Code 时会以同样的方式结束；把 [`keep_alive_on_exit`](../configuration/config-files.md#background) 设为 `true` 可保留它们。Windows 平台默认使用 Git Bash。
 
-在 Linux 上，内存或 CPU 快用完时，命令会先等待再启动，避免许多 Agent 的命令一起耗尽内存而被系统终止，也避免它们拖慢 Kimi Code 和彼此。Kimi Code 会比较空闲内存与运行中的命令和新命令可能需要的内存，并根据之前同类命令的实际用量来估计；它还会看运行中的命令需要多少 CPU，以及自己等待 CPU 的时间。同时运行的命令数没有固定上限。等待的命令按顺序启动，先前台，后后台；`mkdir` 这类小命令不会排在大型构建后面。工具调用会显示命令正在等待，等待时间不计入超时。没有其他前台命令在运行时，前台命令会立即启动；任何命令排在最前面的时间都不超过 5 分钟。你自己输入的命令不会等待。只读取文件的命令不会等待内存，只有之前同类命令运行较久时才会等待 CPU。已在运行的命令不受影响。如果系统仍因内存不足终止了某个命令，Agent 会得知原因。如需调整保留的空闲内存，或设为 `0` 关闭等待，请配置 [`command_min_available_memory_mb`](../configuration/config-files.md#background)。
+无论同时运行多少命令，每条命令都会立即启动，并且可以使用本机的全部 CPU 和内存，CPU 由系统在命令之间分配。在 `kimi web` 中，[服务优先于命令](../configuration/env-vars.md#运行时开关)。如果系统因内存不足终止了某个命令，Agent 会得知原因。
+
+如果许多 Agent 的命令合起来需要的内存超过本机内存，可以让它们轮流运行，仅在 Linux 上生效。把 [`command_min_available_memory_mb`](../configuration/config-files.md#background) 设为命令需要留出的空闲内存，例如 `6144`。Kimi Code 会比较空闲内存与运行中的命令和新命令可能需要的内存，并根据之前同类命令的实际用量来估计，会占用过多内存的命令先等待。在 `kimi web` 中，许多命令同时运行时，每条命令还只能使用一部分 CPU，至少 8 个，让构建和测试工具少启动一些 worker，此时 `nproc` 显示的就是这个数字。有 32 个或更多 CPU 时，还会留出 2 到 4 个不给命令使用。
+
+等待的命令按顺序启动，先前台，后后台。`mkdir` 这类小命令不会排在大型构建后面，任何命令排在最前面的时间都不超过 5 分钟。没有其他前台命令在运行时，前台命令会立即启动。只读取文件的命令和你自己输入的命令不会等待。工具调用会显示命令正在等待，等待时间不计入超时。
 
 ## 网络类
 
@@ -128,19 +132,19 @@ Agent 任务默认 2 小时超时，可通过 `config.toml` 的 `[subagent] time
 
 未传入 `model` 时，新启动的 subagent 自动绑定池中唯一的候选；候选有 2 个及以上时必须传入 `model`。未配置模型池时则继承调用方模型。恢复的 subagent 保持其原有模型。未传 `items` 时传入 `model` 会报错。
 
-不传 `resume_agent_ids` 时，本工具要求至少 2 个 item；传入时可以恢复 1 个或多个已有 subagent。一次调用默认最多运行 1000 个 subagent，可通过 `config.toml` 的 [`[swarm] max_subagents`](../configuration/config-files.md#swarm) 或 `KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS` 环境变量调整；新值在新建或恢复会话时生效。
+不传 `resume_agent_ids` 时，本工具要求至少 2 个 item；传入时可以恢复 1 个或多个已有 subagent。一次调用可以运行任意数量的 subagent。如需设置上限，可使用 `config.toml` 的 [`[swarm] max_subagents`](../configuration/config-files.md#swarm) 或 `KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS` 环境变量；设置在新建或恢复会话时生效。
 
-本工具会等待全部 subagent 完成，并返回聚合报告，列出每个 subagent 的结果。如果所有报告加起来超出模型上下文能容纳的长度，较长的报告会被截断，较短的保持完整。此时完整报告会保存到文件，聚合报告会告诉模型每份被截断的报告在文件中的行号范围。
+本工具会等待全部 subagent 完成，并返回聚合报告，列出每个 subagent 的结果。如果所有报告加起来超出模型上下文能容纳的长度，较长的报告会被截断，较短的保持完整。此时完整报告会保存到文件，聚合报告会告诉模型每份被截断的报告在文件中的行号范围。subagent 达到数千个时，仅结果列表就可能过长，此时优先列出未完成的 subagent，并说明还有多少个没有列出。
 
 每个 subagent 默认 2 小时超时，可通过 `config.toml` 的 [`[swarm] timeout_ms`](../configuration/config-files.md#swarm) 或 `KIMI_CODE_SWARM_TIMEOUT_MS` 环境变量配置。设为 `0` 表示不限制时间。使用 `kimi -p` 启动的 print 模式默认不限制时间。超时的 subagent 会被中止，并在聚合报告中标记为失败。
 
 在 TUI 中，前台 swarm 会在输入框上方显示实时 `Agent swarm` 进度面板。若一次模型响应调用 `AgentSwarm`，该调用必须是响应中的唯一工具调用。如需运行多个 swarm，应先调用一个并等待结果，再调用下一个；若单个模板可以覆盖这些工作，也可以合并为一个 swarm。
 
-面板会显示每个 subagent 正在处理的内容。subagent 越多，每个占用的空间越小，最少缩为一个符号，此时由状态行统计已完成和失败的数量。swarm 因供应商限流或本机繁忙而等待时，状态行也会说明原因，以及距离下次重试还有多久。
+面板会显示每个 subagent 正在处理的内容。subagent 越多，每个占用的空间越小，最少缩为一个符号，此时由状态行统计已完成和失败的数量。swarm 因供应商限流或内存不足而等待时，状态行也会说明原因，以及距离下次重试还有多久。
 
 swarm mode 开启期间，`AgentSwarm` 会自动放行。权限规则只能按工具名 `AgentSwarm` 匹配，不支持 `AgentSwarm(swarm)` 这类参数模式。
 
-`AgentSwarm` 先启动 1 个 subagent，让后续请求可以复用已缓存的提示词前缀。它首次收到模型流式输出时立即启动其余 subagent；若提前失败也立即启动；若 10 秒内未收到输出也未结束，则在第 10 秒启动。若几分钟内刚运行过使用同类 subagent 的 swarm，前缀仍在缓存中，则无需等待。其余 subagent 依次启动，100 个只需几秒。
+`AgentSwarm` 以 Kimi Code 能达到的最快速度启动 subagent，100 个只需几秒。供应商会缓存提示词时，先启动 1 个 subagent，让其余 subagent 的请求可以复用已缓存的提示词前缀。它首次收到模型流式输出时立即启动其余 subagent；若提前失败也立即启动；若 10 秒内未收到输出也未结束，则在第 10 秒启动。如果会话中还没有任何回复报告过缓存 token，或者几分钟内刚运行过使用同类 subagent 的 swarm、前缀仍在缓存中，则无需等待第 1 个。
 
 许多模型供应商只同时处理一定数量的请求，例如 30 个。供应商连续拒绝多个请求时，Kimi Code 会保持供应商仍在处理的请求数量，其余 subagent 排队等待，一有请求结束就立即发送下一个。已经开始工作的 subagent 优先，这样第一批能较早完成。Kimi Code 还会不时尝试供应商能否接受更多请求。
 
@@ -148,7 +152,7 @@ swarm 的进度会显示有多少个 subagent 在排队，排队时间不计入�
 
 请求一再被供应商拒绝的 subagent 会暂停，并按供应商给出的时间重试；供应商未给出时间时，3 秒后重试，之后每次加倍等待，最长 1 分钟。在 subagent 重新收到回复之前，每 3 秒只启动 1 个新的 subagent。
 
-本机内存即将耗尽或 Kimi Code 响应缓慢时，新的 subagent 会先等待。已在运行的 subagent 继续运行，并且始终至少有 1 个在运行。这些限制、重试前的最长等待时间以及固定的启动间隔都可以在 [`[swarm]`](../configuration/config-files.md#swarm) 中设置。
+本机或 Kimi Code 的内存即将耗尽时，新的 subagent 会先等待。已在运行的 subagent 继续运行，并且始终至少有 1 个在运行。除了内存不足和供应商拒绝请求，只有你自己设置的限制会推迟新的 subagent。这些限制、重试前的最长等待时间以及固定的启动间隔都可以在 [`[swarm]`](../configuration/config-files.md#swarm) 中设置。
 
 将 `KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY` 设为正整数可限制同时运行的 subagent 数量，不设置则不限制。若设置为非正整数的值，本次 `AgentSwarm` 调用会立即失败。
 

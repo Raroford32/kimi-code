@@ -50,6 +50,11 @@ describe('tool input JSON Schema', () => {
     expect(required).toContain('label');
   });
 
+  it('is one object for each schema, so that the compiled check of the arguments is shared too', () => {
+    expect(toInputJsonSchema(inputSchema)).toBe(toInputJsonSchema(inputSchema));
+    expect(toInputJsonSchema(inputSchema)).not.toBe(toInputJsonSchema(inputSchema.describe('another one')));
+  });
+
   it('accepts an empty object through runtime argument validation', () => {
     const schema = toInputJsonSchema(inputSchema);
     const validator = compileToolArgsValidator(schema);

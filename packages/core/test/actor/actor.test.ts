@@ -308,6 +308,12 @@ describe('createActor', () => {
     await isolated.close();
   });
 
+  it('has one set of methods for the controls of all its turns, because every piece of text that streams in takes turns', () => {
+    const actor = createActor<'idle'>({ initial: 'idle' });
+    const [one, other] = [1, 2].map(() => actor.act(({ setState, emit, defer, bind, afterDeliver, spawn }) => [setState, emit, defer, bind, afterDeliver, spawn]));
+    expect(one!.every((method, index) => method === other![index])).toBe(true);
+  });
+
   it('rejects escaped control handles used outside their active synchronous turn or while suspended', async () => {
     type Ev = { readonly type: 'leaked' };
     const events: Ev[] = [];

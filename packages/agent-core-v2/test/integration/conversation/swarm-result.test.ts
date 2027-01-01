@@ -142,6 +142,23 @@ it('a swarm of 1,000 still gives the model a row for each subagent within half o
   expect(session.tokenCounting.estimateText(text)).toBeLessThan(FREE_BEFORE_COMPACTION / 2);
 });
 
+it('a swarm of 6,000 does not take more than half of the free context either, and the model sees all that did not finish', async () => {
+  const failed = [3, 2_000, 5_999];
+  runSwarm = async ({ tasks }) => settle(tasks, (index) => failed.includes(index)
+    ? { agentId: `agent-${index}`, status: 'failed', state: 'started', error: 'Subagent timed out.' }
+    : { agentId: `agent-${index}`, status: 'completed', result: reportOf(index, 30) });
+  const text = await ask(swarmOf(6000), say('Done.'));
+  const rows = rowsOf(text);
+  expect(text).toContain('<summary>completed: 5997, failed: 3</summary>');
+  expect(rows.length).toBeGreaterThan(1000);
+  expect(rows.filter(({ attributes }) => attributes['outcome'] === 'failed').map(({ attributes }) => [attributes['index'], attributes['item']])).toEqual(failed.map((index) => [String(index + 1), `src/module-${index}.ts`]));
+  expect(text).toContain(`<unlisted_subagents>completed: ${6000 - rows.length}. Their rows did not fit into this result.`);
+  expect(session.tokenCounting.estimateText(text)).toBeLessThan(FREE_BEFORE_COMPACTION / 2);
+
+  const saved = await readFile(savedPath(text), 'utf8');
+  expect(saved).toContain(`<subagent agent_id="agent-5998" item="src/module-5998.ts" outcome="completed">${reportOf(5998, 30)}</subagent>`);
+});
+
 it('stopping a swarm hands the model the same bounded result', async () => {
   const started = deferred();
   runSwarm = ({ tasks }) => new Promise((resolve) => {

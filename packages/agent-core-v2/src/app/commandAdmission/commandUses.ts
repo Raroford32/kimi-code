@@ -11,9 +11,7 @@ const LARGE_WORKER = 256 * MB;
 export interface CommandRun {
   /** The most memory it took. Undefined when it ended before anybody looked at it. */
   readonly peakBytes: number | undefined;
-  /** How many CPUs it kept busy or waited for, on average. */
-  readonly cpus: number | undefined;
-  /** How many it did at its busiest moment. */
+  /** How many CPUs it kept busy or waited for at its busiest moment. */
   readonly mostCpus: number;
   /** How many it saw when it started. */
   readonly seenCpus: number;
@@ -30,11 +28,10 @@ interface KindUse {
   readonly peaks: readonly Peak[];
   /** Of commands that also ran something else, which may have taken most of it. */
   readonly sharedPeaks: readonly Peak[];
-  readonly cpus: number | undefined;
   readonly quickRuns: number;
 }
 
-const UNUSED: KindUse = { peaks: [], sharedPeaks: [], cpus: undefined, quickRuns: 0 };
+const UNUSED: KindUse = { peaks: [], sharedPeaks: [], quickRuns: 0 };
 
 /** What earlier commands of each kind took. */
 export class CommandUses {
@@ -55,16 +52,12 @@ export class CommandUses {
     return Math.max(...peaks.map((peak) => Math.max(scaledTo(cpus, peak), Math.min(peak.bytes, cpus * LARGE_WORKER))));
   }
 
-  cpusOf(kind: string): number | undefined {
-    return this.uses.get(kind)?.cpus;
-  }
-
   /** How many of the last commands of this kind in a row were quick. Undefined for a new kind. */
   quickRunsOf(kind: string): number | undefined {
     return this.uses.get(kind)?.quickRuns;
   }
 
-  learn(kinds: readonly string[], { peakBytes, cpus, mostCpus, seenCpus, quick }: CommandRun): void {
+  learn(kinds: readonly string[], { peakBytes, mostCpus, seenCpus, quick }: CommandRun): void {
     const alone = kinds.length === 1;
     for (const kind of kinds) {
       const use = this.uses.get(kind) ?? UNUSED;
@@ -74,7 +67,6 @@ export class CommandUses {
       this.uses.set(kind, {
         peaks: alone ? peaksWith(use.peaks) : use.peaks,
         sharedPeaks: alone ? use.sharedPeaks : peaksWith(use.sharedPeaks),
-        cpus: cpus === undefined || use.cpus === undefined ? cpus ?? use.cpus : (cpus + use.cpus) / 2,
         quickRuns: quick ? use.quickRuns + 1 : alone ? 0 : use.quickRuns,
       });
     }

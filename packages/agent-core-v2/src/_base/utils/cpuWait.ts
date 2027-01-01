@@ -19,7 +19,3 @@ export function readMainThreadTime(): MainThreadTime | undefined {
     return undefined;
   }
 }
-
-export function readCpuWaitMs(): number | undefined {
-  return readMainThreadTime()?.waitedMs;
-}

@@ -60,20 +60,8 @@ export class Machine {
   lookMs = 0;
   spentLookingMs = 0;
   mostAtOnce = 0;
-  /** How long this process waited for a CPU. A thread of a command has a hundredth of its weight. */
-  waitedMs = 0;
-  /** Some CPUs stay free of commands for this process. */
-  keepsFree = false;
-  /** For which share of the time it waits while commands keep all CPUs busy, whatever their weight. */
-  waitsForCommands = 0;
-  /** For which share of the time it waits because of each command, however little that needs, because all of them wake up again and again. */
-  waitsForEach = 0;
-  /** How many CPUs this process uses itself. */
-  ownCpus = 0;
   /** The share of all CPUs that other programs take, which do not give way. */
   takenByOthers = 0;
-  /** This process has nothing to do in every other period of this length. */
-  pauseMs = 0;
   /**
    * Each command gets the same share of all CPUs, and what one cannot use goes to the others. So no CPU is idle while a
    * command could use it.
@@ -119,9 +107,8 @@ export class Machine {
     }
     if (this.changed) this.schedule();
     this.changed = false;
-    this.waitForCpu();
     for (const process of this.processes.values()) this.advance(process);
-    this.idleMs += TICK_MS * Math.max(0, this.cores * (1 - this.takenByOthers) - this.ownCpus - this.usedCpus);
+    this.idleMs += TICK_MS * Math.max(0, this.cores * (1 - this.takenByOthers) - this.usedCpus);
     while (this.usedBytes > this.totalMb * MB && this.processes.size > 0) {
       const [pid] = [...this.processes].toSorted(([, a], [, b]) => b.bytes - a.bytes)[0]!;
       this.kills += 1;
@@ -158,17 +145,8 @@ export class Machine {
     return left.last > 0 ? 1 : 0;
   }
 
-  private waitForCpu(): void {
-    const busy = [...this.processes.values()].filter(({ threads }) => threads > 0);
-    const threads = busy.reduce((sum, process) => sum + process.threads, 0);
-    const load = this.keepsFree ? 0 : threads / this.cores / 100;
-    const pauses = this.pauseMs > 0 && Math.floor(performance.now() / this.pauseMs) % 2 === 1;
-    if (pauses) return;
-    this.waitedMs += TICK_MS * Math.max(this.takenByOthers, threads < this.cores ? 0 : this.waitsForCommands, load / (1 + load), Math.min(0.9, busy.length * this.waitsForEach));
-  }
-
   private schedule(): void {
-    const left = (this.cores - this.ownCpus) * (1 - this.takenByOthers);
+    const left = this.cores * (1 - this.takenByOthers);
     const busy = [...this.processes.values()].filter(({ threads }) => threads > 0);
     for (const process of this.processes.values()) process.speed = 0;
     if (this.ideal) shareEqually(busy, left);

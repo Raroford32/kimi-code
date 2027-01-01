@@ -190,6 +190,7 @@ export class SessionSubagentService extends Service implements ISessionSubagentS
       created.accessor
         .get(IAgentUserToolService)
         .inheritUserTools(caller.accessor.get(IAgentUserToolService));
+      opts.onCreated?.();
       const promptText = await this.applyPromptPrefix(
         plan.profileName,
         opts.prompt,

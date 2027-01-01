@@ -640,6 +640,7 @@ export default {
     cancelledSub: '{count} 个已取消',
     waitRateLimit: '模型服务限流，正在等待重试',
     waitRateLimitUntil: '模型服务限流，{time}后重试',
+    waitLowMemory: '内存即将用尽，有空余后继续启动子任务',
     waitHostPressure: '服务器负载较高，恢复后继续启动子任务',
     waitConcurrencyLimit: '已达到并发上限，有子任务结束后再启动下一个',
     waitForModel: '已达到模型服务的并发请求上限，{count} 个子任务正在排队',

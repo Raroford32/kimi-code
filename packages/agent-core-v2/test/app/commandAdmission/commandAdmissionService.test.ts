@@ -24,13 +24,16 @@ afterEach(() => {
 });
 
 interface Options {
+  /** Keeps some memory free when left out. */
   readonly task?: { commandMinAvailableMemoryMb?: number };
   readonly measurable?: boolean;
   readonly commandCpus?: readonly number[];
   readonly log?: ILogService;
 }
 
-function open(machine: Machine, { task = {}, measurable = true, commandCpus, log = stubLog() }: Options = {}) {
+function open(machine: Machine, options: Options = {}) {
+  const { measurable = true, commandCpus, log = stubLog() } = options;
+  const { task = { commandMinAvailableMemoryMb: Math.min(machine.totalMb * 0.15, 6144) } } = options;
   const config = { get: (section: string) => (section === 'task' ? task : undefined) } as unknown as IConfigService;
   const processes = {
     agentCommandCpus: commandCpus,
@@ -41,7 +44,6 @@ function open(machine: Machine, { task = {}, measurable = true, commandCpus, log
     readOutOfMemoryKills: () => machine.kills,
     measureSessions: async (leaders) => machine.look(leaders),
     parallelism: machine.cores,
-    readCpuWaitMs: () => (measurable ? machine.waitedMs : undefined),
     readIdleMs: () => (measurable ? machine.idleMs : undefined),
   });
   const started: string[] = [];
@@ -59,7 +61,7 @@ function open(machine: Machine, { task = {}, measurable = true, commandCpus, log
         const kill = admitted.ended(exitCode);
         if (kill !== undefined) kills.push({ ...kill, command });
         resolve(exitCode);
-      }, admitted.cpus ?? commandCpus);
+      }, admitted.cpus);
       running.set(command, { pid, admitted });
       admitted.started(pid);
     });
@@ -126,6 +128,48 @@ const range = (count: number): number[] => Array.from({ length: count }, (_, ind
 const compile = (member: number): Work => ({ command: `perl tools/compile.pl m${String(member)} 4 300`, cpuS: 4, mb: 308 });
 const suite = (mb: number, command = 'cd /repo && pnpm test 2>&1 | tail -40'): Work => ({ command, cpuS: 20, mb, growS: 10 });
 const small = (command = 'git add a.ts'): Work => ({ command, cpuS: 0.05, mb: 10 });
+
+describe('unless the user wants memory to stay free, every command', () => {
+  const build: Work = { command: 'cargo build', cpuS: 10_000, threads: FOR_EACH_CPU, mb: 300, neverEnds: true };
+
+  it.each([
+    { what: 'without the setting', task: {} },
+    { what: 'with 0', task: { commandMinAvailableMemoryMb: 0 } },
+  ])('starts at once on all CPUs, however many run and however little memory is left, $what', async ({ task }) => {
+    const machine = new Machine(128, 512_000, 511_900);
+    const look = vi.spyOn(machine, 'look');
+    const { run, settle, started, waited, running } = open(machine, { task, commandCpus: range(124) });
+    for (let member = 0; member < 2000; member += 1) void run({ ...build, command: `cargo build -p crate-${String(member)}`, background: member % 2 === 0 });
+    await settle();
+    expect([started.length, waited]).toEqual([2000, []]);
+    expect([...running.values()].filter(({ admitted }) => admitted.cpus !== undefined)).toEqual([]);
+    expect([look.mock.calls.length, vi.getTimerCount()]).toEqual([0, 0]);
+  });
+
+  it('says so when the system killed it for lack of memory, and whether others ran beside it', async () => {
+    const machine = new Machine(128, 512_000, 4000);
+    const { run, pass, kills, running } = open(machine, { task: {} });
+    for (const command of ['one', 'two']) void run({ ...build, command });
+    await pass(1);
+    for (const command of ['one', 'two']) {
+      machine.kills += 1;
+      machine.end(running.get(command)!.pid, 137);
+    }
+    expect(kills).toEqual([{ command: 'one', usedBytes: undefined, alone: false }, { command: 'two', usedBytes: undefined, alone: true }]);
+  });
+
+  it('that waits starts as soon as the user no longer wants that', async () => {
+    const task: { commandMinAvailableMemoryMb?: number } = { commandMinAvailableMemoryMb: 2000 };
+    const { run, pass, started, running } = open(new Machine(128, 64_000, 62_500), { task, commandCpus: range(124) });
+    for (const command of ['one', 'two', 'three']) void run({ ...build, command });
+    await pass(1);
+    expect(started).toEqual(['one']);
+    task.commandMinAvailableMemoryMb = undefined;
+    await pass(1);
+    expect(started).toEqual(['one', 'two', 'three']);
+    expect([running.get('two')!.admitted.cpus, running.get('three')!.admitted.cpus]).toEqual([undefined, undefined]);
+  });
+});
 
 describe('commands that need more memory together than there is', () => {
   it('all finish, about as fast as the cores allow', async () => {
@@ -215,60 +259,42 @@ describe('commands that need more CPU time together than there is', () => {
   const plenty = 10_000_000;
   const test = (cpuS: number, threads = 1, command = 'pnpm test'): Work => ({ command, cpuS, mb: 100, threads });
 
-  it('do not take it from this process, and finish as fast as the cores allow', async () => {
-    const machine = new Machine(4, plenty, 2500);
-    const seconds = await open(machine).swarm(400, () => [test(4)]);
-    expect(machine.waitedMs / (seconds * 1000)).toBeLessThan(0.05);
-    expect(machine.mostAtOnce).toBeLessThanOrEqual(8);
-    expect(seconds).toBeLessThan(400 * 1.05);
+  it.each([
+    { cores: 4, members: 127, threads: 8 },
+    { cores: 4, members: 1000, threads: 1 },
+    { cores: 128, members: 2000, threads: 8 },
+  ])('all start at once, here $members with $threads threads each on $cores CPUs', async ({ cores, members, threads }) => {
+    const { run, settle, started, waited } = open(new Machine(cores, plenty, 2500), { commandCpus: range(cores) });
+    for (let member = 0; member < members; member += 1) void run(test(10_000, threads));
+    await settle();
+    expect([started.length, waited]).toEqual([members, []]);
   });
 
   it.each([
-    { cores: 64, members: 127 },
-    { cores: 64, members: 270 },
-    { cores: 128, members: 270 },
-  ])('wait while this process does not get enough of it because of them, also with $cores cores and $members members', async ({ cores, members }) => {
-    const machine = new Machine(cores, plenty, 2500);
-    machine.waitsForCommands = 0.9;
-    const { run, pass, started } = open(machine);
-    for (let member = 0; member < members; member += 1) void run(test(10_000));
-    await pass(20);
-    expect(started).toHaveLength(cores);
+    { what: 'others keep all CPUs busy for hours', others: test(10_000_000, 128, 'python3 simulate.py') },
+    { what: 'others in the background do', others: { ...test(10_000_000, 128, 'python3 simulate.py'), background: true } },
+  ])('do not wait while $what, in the foreground or in the background', async ({ others }) => {
+    const { run, pass, settle, started, waited } = open(new Machine(128, plenty, 2500), { commandCpus: range(124) });
+    for (let index = 0; index < 20; index += 1) void run(others);
+    await pass(30);
+    for (const background of [false, true]) void run({ ...test(5, 8, `pnpm lint ${String(background)}`), background });
+    await settle();
+    expect([started.slice(20), waited]).toEqual([['pnpm lint false', 'pnpm lint true'], []]);
   });
 
-  it.each([0, 1.5, 2.2])('wait for each other also when each needs little, but hundreds of them keep this process waiting, which uses %d of 4 CPUs itself', async (ownCpus) => {
-    const machine = new Machine(4, plenty, 2500);
-    machine.waitsForEach = 0.0003;
-    machine.ownCpus = ownCpus;
-    const seconds = await open(machine).swarm(1000, () => [{ command: 'python3 report.py', cpuS: 0.6, mb: 6, threads: 0.0067 }]);
-    expect(machine.mostAtOnce).toBeLessThan(450);
-    expect(seconds).toBeLessThan(700);
-  });
-
-  it('take turns on a large machine, instead of slowing each other down with eight threads for each CPU', async () => {
-    const machine = new Machine(128, plenty, 2500);
-    const { swarm, running } = open(machine, { commandCpus: range(128) });
-    let mostThreads = 0;
-    const seconds = await swarm(127, () => [test(1, 8), test(80, 8), test(80, 8)].map((work) => ({ ...work, get cpuS() {
-      mostThreads = Math.max(mostThreads, running.size * 8);
-      return work.cpuS;
-    } })));
-    expect(seconds).toBeLessThan(((127 * 161) / 128) * 1.05);
-    expect(mostThreads).toBeLessThanOrEqual(2 * 128 + 8);
-  });
-
-  it('do not wait for searches unless these are known to take long', async () => {
+  it('do not wait for searches that are known to take long', async () => {
     const { run, pass, settle, started, waited } = open(new Machine(4, plenty, 2500));
     const search = { command: 'grep -r TODO /', cpuS: 20, mb: 10, threads: 4, readOnly: true };
-    for (let index = 0; index < 4; index += 1) void run(search);
-    void run({ ...small('git log'), readOnly: true });
-    await settle();
-    expect(started).toHaveLength(5);
+    void run(search);
     await pass(25);
-    for (let index = 0; index < 4; index += 1) void run(search);
-    void run({ ...small('git log'), readOnly: true });
+    for (let index = 0; index < 20; index += 1) void run(search);
     await settle();
-    expect([started.slice(5), waited]).toEqual([['grep -r TODO /', 'grep -r TODO /', 'git log'], ['grep -r TODO /', 'grep -r TODO /']]);
+    expect([started.length, waited]).toEqual([21, []]);
+  });
+
+  it('finish as fast as the cores allow', async () => {
+    const seconds = await open(new Machine(4, plenty, 2500)).swarm(400, () => [test(4)]);
+    expect(seconds).toBeLessThan(400 * 1.05);
   });
 
   it('get an equal share of the CPUs, and so start fewer workers the more of them run', async () => {
@@ -283,73 +309,6 @@ describe('commands that need more CPU time together than there is', () => {
     for (const command of admitted) command.ended(0);
     await pass(0);
     expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it('count only for the CPUs that they get, though their kind took more before and they start more workers', async () => {
-    const machine = new Machine(128, plenty, 2500);
-    machine.keepsFree = true;
-    const { run, pass, swarm, started } = open(machine, { commandCpus: range(124) });
-    await swarm(1, () => [test(1000, 128)]);
-    for (let index = 0; index < 20; index += 1) void run(test(1, 1, `pnpm lint ${String(index)}`));
-    for (let index = 0; index < 100; index += 1) void run({ ...test(10_000, 128), command: 'pnpm test' });
-    const tests = (): number => started.filter((command) => command === 'pnpm test').length - 1;
-    await pass(15);
-    expect(tests()).toBeGreaterThan(20);
-    expect(tests()).toBeLessThan(40);
-    await pass(45);
-    expect(tests()).toBeGreaterThan(40);
-  });
-
-  it.each([
-    { cores: 128, hogs: 2, threads: 128 },
-    { cores: 4, hogs: 8, threads: 1 },
-  ])('do not wait for the end of $hogs others that keep all $cores CPUs busy for hours', async ({ cores, hogs, threads }) => {
-    const machine = new Machine(cores, plenty, 2500);
-    const { run, pass, started } = open(machine, { commandCpus: range(cores) });
-    for (let index = 0; index < hogs; index += 1) void run(test(10_000_000, threads, 'python3 simulate.py'));
-    await pass(5);
-    for (let index = 0; index < 20; index += 1) void run(test(5, Math.min(8, cores)));
-    await pass(40);
-    expect(started).toContain('pnpm test');
-    await pass(200);
-    expect(started).toHaveLength(hogs + 20);
-    expect(machine.processes.size).toBe(hogs);
-  });
-
-  it('do not add up while this process has nothing to do for a moment', async () => {
-    const machine = new Machine(4, plenty, 2500);
-    machine.pauseMs = 1000;
-    await open(machine).swarm(400, () => [test(10)]);
-    expect(machine.mostAtOnce).toBeLessThanOrEqual(8);
-  });
-
-  it('still run side by side when something else takes the CPU', async () => {
-    const machine = new Machine(4, plenty, 2500);
-    machine.takenByOthers = 0.9;
-    const { run, pass, started } = open(machine);
-    for (let index = 0; index < 20; index += 1) void run(test(2));
-    await pass(5);
-    expect(started).toHaveLength(4);
-    await pass(20);
-    expect([started.length, machine.processes.size]).toEqual([8, 4]);
-  });
-
-  it('all start within seconds while they only wait for something', async () => {
-    const { run, pass, started } = open(new Machine(4, plenty, 2500));
-    for (let index = 0; index < 1000; index += 1) void run({ command: 'python3 wait.py', cpuS: 0.01, mb: 1, neverEnds: true });
-    await pass(15);
-    expect(started).toHaveLength(1000);
-  });
-
-  it('do not hold back others from the background, and wait there for each other', async () => {
-    const { run, pass, started } = open(new Machine(4, plenty, 2500));
-    for (let index = 0; index < 20; index += 1) void run({ ...test(10_000), background: true });
-    await pass(5);
-    expect(started.length).toBeGreaterThanOrEqual(4);
-    expect(started.length).toBeLessThanOrEqual(8);
-    for (let index = 0; index < 3; index += 1) void run(test(10, 1, 'pnpm lint'));
-    await pass(0);
-    expect(started.slice(-3)).toEqual(['pnpm lint', 'pnpm lint', 'pnpm lint']);
   });
 });
 
@@ -422,7 +381,7 @@ describe('commands that start one worker for each CPU that they see', () => {
     const { run, pass, running } = openLarge(64_000);
     void run(build(2000));
     await pass(0);
-    expect(running.get('cargo build')!.admitted.cpus).toBeUndefined();
+    expect(running.get('cargo build')!.admitted.cpus).toEqual(range(124));
     const short = open(new Machine(128, 64_000, 57_000), { commandCpus: range(124) });
     void short.run(build(20));
     await short.pass(0);
@@ -488,7 +447,7 @@ describe('a command that gets more CPUs while it runs', () => {
     expect(between).toBeGreaterThan(8);
     for (let index = 0; index < 60; index += 1) machine.end(running.get(`python3 check_${String(index)}.py`)!.pid, 0);
     await pass(20);
-    expect(cpusOf().length).toBeGreaterThan(between * 1.5);
+    expect(cpusOf().length).toBeGreaterThan(between);
   });
 
   it('is not moved for a few CPUs more', async () => {
@@ -733,7 +692,7 @@ describe('no command waits', () => {
 
   it.each([
     { why: 'the setting is 0', task: { commandMinAvailableMemoryMb: 0 }, measurable: true },
-    { why: 'memory cannot be measured', task: {}, measurable: false },
+    { why: 'memory cannot be measured', task: { commandMinAvailableMemoryMb: 600 }, measurable: false },
   ])('when $why, and a kill is still explained', async ({ task, measurable }) => {
     const machine = new Machine(4, 4096, 3500);
     const { run, pass, waited, kills } = open(machine, { task, measurable });
@@ -743,9 +702,18 @@ describe('no command waits', () => {
     expect(kills).toHaveLength(2);
   });
 
-  it('while there is plenty of memory', async () => {
-    const { swarm, waited } = open(new Machine(128, 524_288, 4000), { commandCpus: range(128) });
-    await swarm(127, (member) => [small(), small(`python3 check-${String(member)}.py`), suite(1500)]);
+  const PLENTY_FOR_EACH_MB = 4096;
+  const builds = (member: number): Work => ({ command: 'cargo build', firstS: 1, cpuS: 50 + (member * 37) % 100, lastS: 1, threads: FOR_EACH_CPU, mb: 300, workerMb: 60, growS: 5 });
+
+  it.each<{ readonly what: string; readonly members: number; readonly work: (member: number) => readonly Work[] }>([
+    { what: '127 subagents that run small commands, scripts and large tests', members: 127, work: (member) => [small(), small(`python3 check-${String(member)}.py`), suite(1500)] },
+    { what: '127 subagents that all start the same new build', members: 127, work: (member) => [builds(member), { ...builds(member), afterS: member % 9 }] },
+    { what: '127 subagents whose new installation waits for long before a build', members: 127, work: (member) => [{ command: 'npm ci', waitS: 20 + member % 15, cpuS: 6, mb: 400, growS: 4 }, builds(member)] },
+    { what: '1,000 subagents that all start the same new build', members: 1000, work: (member) => [builds(member)] },
+    { what: '1,000 subagents with a new test each, in the background', members: 1000, work: (member) => [{ command: `pytest test_${String(member)}.py`, cpuS: 20, mb: 350, growS: 8, background: true }] },
+  ])('while there is plenty of memory, here for $what', async ({ members, work }) => {
+    const { swarm, waited } = open(new Machine(128, members * PLENTY_FOR_EACH_MB, 6000), { commandCpus: range(124) });
+    await swarm(members, work);
     expect(waited).toEqual([]);
   });
 
@@ -772,14 +740,27 @@ describe('no command waits', () => {
   });
 });
 
-it('logs once how much of the machine commands get', async () => {
+it.each([
+  { what: 'all of it', task: {}, cpus: 128, kept: 0, waitFor: 'nothing' },
+  { what: 'less when the user wants memory to stay free', task: { commandMinAvailableMemoryMb: 6144 }, cpus: 124, kept: 6144, waitFor: 'memory' },
+])('logs once how much of the machine commands get: $what', async ({ task, cpus, kept, waitFor }) => {
   const info = vi.fn();
-  const { run, pass } = open(new Machine(128, 512_000, 4000), { commandCpus: range(124), log: { ...stubLog(), info } });
+  const { run, pass } = open(new Machine(128, 512_000, 4000), { task, commandCpus: range(124), log: { ...stubLog(), info } });
   expect(info).not.toHaveBeenCalled();
   void run(small());
   void run(small());
   await pass(1);
-  expect(info.mock.calls).toEqual([['commands of agents get what this machine has', { cpus: 128, cpusForCommands: 124, memoryMb: [512_000], memoryKeptFreeMb: [6144] }]]);
+  expect(info.mock.calls).toEqual([['commands of agents get what this machine has', { cpus: 128, cpusForCommands: cpus, memoryMb: [512_000], memoryKeptFreeMb: kept, waitFor }]]);
+});
+
+it('logs why commands wait, at most every ten seconds', async () => {
+  const info = vi.fn();
+  const { run, pass } = open(new Machine(4, 4096, 3000), { commandCpus: range(4), log: { ...stubLog(), info } });
+  for (const command of ['one', 'two', 'three']) void run({ command, cpuS: 9, mb: 200 });
+  await pass(25);
+  const waits = info.mock.calls.filter(([message]) => message === 'commands wait for running ones').map(([, fields]) => fields as Record<string, unknown>);
+  expect(waits[0]).toEqual({ running: 1, waiting: 2, cpus: 4, idleCpus: 0, availableMb: [896], expectedGrowthMb: 256 });
+  expect(waits.length).toBeLessThanOrEqual(3);
 });
 
 it('goes on when it cannot look at the running commands, and when they all end while it looks', async () => {

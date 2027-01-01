@@ -51,6 +51,72 @@ interface InternalProcess {
   readonly cancel: (reason?: unknown) => void;
 }
 
+interface ControlTarget<TState, TEvent extends ActorEvent> {
+  readonly rootSignal: AbortSignal;
+  assertOpen(): void;
+  getState(): TState;
+  setState(next: TState): void;
+  emit<E extends TEvent>(event: E): E;
+  defer(fn: (ctrl: ActorControl<TState, TEvent>) => void): void;
+  bind<Args extends unknown[]>(fn: (ctrl: ActorControl<TState, TEvent>, ...args: Args) => void): (...args: Args) => void;
+  afterDeliver(fn: () => void): void;
+  spawn(runner: (proc: ProcessControl<TState, TEvent>) => Promise<void>): ProcessHandle;
+}
+
+class ScopedControl<TState, TEvent extends ActorEvent> implements ActorControl<TState, TEvent> {
+  constructor(
+    private readonly target: ControlTarget<TState, TEvent>,
+    private readonly isValid: () => boolean,
+  ) {}
+
+  get state(): TState {
+    return this.target.getState();
+  }
+
+  get rootSignal(): AbortSignal {
+    return this.target.rootSignal;
+  }
+
+  setState(next: TState): void {
+    this.guard();
+    this.target.setState(next);
+  }
+
+  emit<E extends TEvent>(event: E): E {
+    this.guard();
+    return this.target.emit(event);
+  }
+
+  defer(fn: (ctrl: ActorControl<TState, TEvent>) => void): void {
+    this.guard();
+    this.target.defer(fn);
+  }
+
+  bind<Args extends unknown[]>(
+    fn: (ctrl: ActorControl<TState, TEvent>, ...args: Args) => void,
+  ): (...args: Args) => void {
+    this.guard();
+    return this.target.bind(fn);
+  }
+
+  afterDeliver(fn: () => void): void {
+    this.guard();
+    this.target.afterDeliver(fn);
+  }
+
+  spawn(runner: (proc: ProcessControl<TState, TEvent>) => Promise<void>): ProcessHandle {
+    this.guard();
+    return this.target.spawn(runner);
+  }
+
+  private guard(): void {
+    this.target.assertOpen();
+    if (!this.isValid()) {
+      throw new Error('ActorControl cannot be used outside its active synchronous turn');
+    }
+  }
+}
+
 export function createActor<TState, TEvent extends ActorEvent = never>(
   options: ActorOptions<TState, TEvent>,
 ): Actor<TState, TEvent> {
@@ -119,51 +185,26 @@ export function createActor<TState, TEvent extends ActorEvent = never>(
     };
   };
 
-  const createScopedControl = (isValid: () => boolean): ActorControl<TState, TEvent> => {
-    const guard = (): void => {
-      assertOpen();
-      if (!isValid()) {
-        throw new Error('ActorControl cannot be used outside its active synchronous turn');
-      }
-    };
-    return {
-      get state() {
-        return state;
-      },
-      get rootSignal() {
-        return rootScope.signal;
-      },
-      setState(next) {
-        guard();
-        state = next;
-      },
-      emit(event) {
-        guard();
-        return emitRaw(event);
-      },
-      defer(fn) {
-        guard();
-        deferRaw(fn);
-      },
-      bind(fn) {
-        guard();
-        return bindRaw(fn);
-      },
-      afterDeliver(fn) {
-        guard();
-        afterDeliverQueue.push(fn);
-      },
-      spawn(runner) {
-        guard();
-        return spawnInternal(runner);
-      },
-    };
+  const controlTarget: ControlTarget<TState, TEvent> = {
+    rootSignal: rootScope.signal,
+    assertOpen,
+    getState: () => state,
+    setState: (next) => {
+      state = next;
+    },
+    emit: emitRaw,
+    defer: deferRaw,
+    bind: bindRaw,
+    afterDeliver: (fn) => {
+      afterDeliverQueue.push(fn);
+    },
+    spawn: (runner) => spawnInternal(runner),
   };
 
   const withTurnControl = <R>(fn: (ctrl: ActorControl<TState, TEvent>) => R): R => {
     assertOpen();
     let valid = true;
-    const ctrl = createScopedControl(() => valid);
+    const ctrl = new ScopedControl(controlTarget, () => valid);
     try {
       return fn(ctrl);
     } finally {
@@ -419,7 +460,7 @@ export function createActor<TState, TEvent extends ActorEvent = never>(
           try {
             let taskPromise: Promise<R> | R;
             let launchValid = true;
-            const launchCtrl = createScopedControl(() => launchValid && !settled);
+            const launchCtrl = new ScopedControl(controlTarget, () => launchValid && !settled);
             try {
               taskPromise = task(stepScope.signal, stepControl, launchCtrl);
             } finally {
@@ -437,7 +478,7 @@ export function createActor<TState, TEvent extends ActorEvent = never>(
       return gate.promise;
     };
 
-    const procBase = createScopedControl(() => active && internal.inSegment);
+    const procBase = new ScopedControl(controlTarget, () => active && internal.inSegment);
 
     const procControl: ProcessControl<TState, TEvent> = {
       get state() {

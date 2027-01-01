@@ -39,11 +39,11 @@ describe.runIf(process.platform === 'linux')('the CPUs of an agent command and o
     expect(await runOn([100_000])).toBe(everywhere);
   });
 
-  it('leave out those that stay free for this process', async () => {
+  it('are all of them unless the request names some, also where some are left out of those to divide', async () => {
     const { all, processes, runOn } = open((cpus) => ({ commandCpus: cpus.slice(1, 2), keptFree: cpus.slice(0, 1) }));
     expect(processes.agentCommandCpus).toEqual([all[1]]);
-    expect(await runOn()).toBe(String(all[1]));
-    expect(await runOn(undefined, false)).not.toBe(String(all[1]));
+    expect(await runOn()).toBe(await runOn(undefined, false));
+    expect(await runOn()).not.toBe(String(all[1]));
   });
 
   it('are all of them when commands do not give way', async () => {

@@ -2045,7 +2045,7 @@ describe('BashTool and the room left on the machine', () => {
       const handler = call({ command: 'pnpm test', timeout: 1 });
       await vi.advanceTimersByTimeAsync(0);
       admission.requests[0]!.onWait();
-      expect(handler.fields()).toMatchObject({ status: 'Waiting for other commands. This one starts once there is enough memory and CPU time.', statusReplace: true, 'bash.start_wait_ms': 0 });
+      expect(handler.fields()).toMatchObject({ status: 'Waiting for other commands. This one starts once there is enough memory.', statusReplace: true, 'bash.start_wait_ms': 0 });
       expect(handler.fields()['task']).toBeUndefined();
       await vi.advanceTimersByTimeAsync(90_000);
       expect(exec).not.toHaveBeenCalled();

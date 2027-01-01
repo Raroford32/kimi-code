@@ -9,6 +9,7 @@ const NS_PER_MS = 1e6;
 
 export interface HostReading {
   readonly liveHeapPercent: number | undefined;
+  readonly heapLimitBytes: number;
   readonly heapCollections: number;
   readonly memory: readonly MemoryRoom[];
   /** The longest that the event loop was late since the last reading. The mean hides freezes: it was 20 ms for one of half a second. */
@@ -47,14 +48,16 @@ export function openHostReader(): HostReader {
   };
 
   return {
-    read: () => ({
-      liveHeapPercent: liveHeapBytes === undefined
-        ? undefined
-        : (liveHeapBytes / getHeapStatistics().heap_size_limit) * 100,
-      heapCollections,
-      memory: readMemory(),
-      ...takeLoop(),
-    }),
+    read: () => {
+      const { heap_size_limit: heapLimitBytes } = getHeapStatistics();
+      return {
+        liveHeapPercent: liveHeapBytes === undefined ? undefined : (liveHeapBytes / heapLimitBytes) * 100,
+        heapLimitBytes,
+        heapCollections,
+        memory: readMemory(),
+        ...takeLoop(),
+      };
+    },
     dispose: () => {
       liveHeap.dispose();
       loopDelay.disable();

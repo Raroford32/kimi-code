@@ -26,6 +26,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await session.dispose();
   for (const pid of started) if (isRunning(pid)) process.kill(pid, 'SIGKILL');
   started.clear();
@@ -73,6 +74,7 @@ const ends = () => ['completed', 'failed', 'cancelled']
   .toSorted((one, other) => one - other);
 
 it('cancelling the goal that started a swarm ends every subagent once, with its command and its model request, whatever it was doing', async () => {
+  vi.stubEnv('KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY', '5');
   part('streaming', held('streaming', say(['Looking', ' around.']), 1));
   part('first', command('first'));
   part('second', command('second'));

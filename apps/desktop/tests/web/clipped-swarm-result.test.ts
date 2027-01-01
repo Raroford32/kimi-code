@@ -1,6 +1,7 @@
 import { clipSwarmResult, renderSwarmResult, type SwarmMemberResult } from '@moonshot-ai/agent-core-v2/features/swarm/tools/agent-swarm/swarmResult';
 import { expect, it } from 'vitest';
 
+import { buildSwarmCardRows, swarmRosterOf } from '../../src/renderer/core/client';
 import { parseSwarmResult } from '../../src/renderer/core/lib';
 
 const QUOTED_TAG = 'The tool starts each row with `<subagent agent_id=` and never closes it here.';
@@ -23,4 +24,14 @@ it.each([
   expect(parsed.subagents.map(({ agentId, item, outcome }) => [agentId, item, outcome])).toEqual(
     members.map(({ agentId, item, status }) => [agentId, item, status]),
   );
+});
+
+it('shows every subagent of a reopened swarm in its place, also when the result lists only some of them', () => {
+  const text = clipSwarmResult(members, 20_000, '/tasks/output.log', 20_000);
+  const result = parseSwarmResult(text)!;
+  expect(result.subagents.length).toBeLessThan(500);
+
+  const roster = swarmRosterOf({ description: 'Check modules', prompt_template: 'Check {{item}}.', items: members.map(({ item }) => item) });
+  const rows = buildSwarmCardRows({ members: [], result, roster, running: false });
+  expect(rows.map(({ number, name, phase }) => [number, name, phase])).toEqual(members.map(({ item, status }, index) => [index + 1, item, status]));
 });

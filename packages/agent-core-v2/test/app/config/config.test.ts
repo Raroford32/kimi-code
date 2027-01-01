@@ -105,7 +105,6 @@ import {
   wrapSubagentModelError,
 } from '#/features/subagent/session/configSection';
 import {
-  DEFAULT_SWARM_MAX_SUBAGENTS,
   DEFAULT_SWARM_TIMEOUT_MS,
   resolveSwarmHostLimits,
   resolveSwarmMaxSubagents,
@@ -2601,10 +2600,10 @@ describe('swarm config section', () => {
     disposables.dispose();
   });
 
-  it('reports max_subagents = 0 in config.toml and uses the default', async () => {
+  it('has no max_subagents by default, and reports max_subagents = 0 in config.toml', async () => {
     const { config, disposables } = await createConfig({ [SWARM_MAX_SUBAGENTS_ENV]: '' }, '[swarm]\nmax_subagents = 0\n');
 
-    expect(resolveSwarmMaxSubagents(config)).toBe(DEFAULT_SWARM_MAX_SUBAGENTS);
+    expect(resolveSwarmMaxSubagents(config)).toBeUndefined();
     expect(config.diagnostics()).toEqual([
       expect.objectContaining({ domain: SWARM_SECTION, message: expect.stringContaining('max_subagents') }),
     ]);
@@ -2622,7 +2621,7 @@ describe('swarm config section', () => {
     { key: 'retry_budget_ms', field: 'retryBudgetMs', env: SWARM_RETRY_BUDGET_ENV, byDefault: undefined },
     { key: 'max_heap_percent', field: 'maxHeapPercent', env: SWARM_MAX_HEAP_PERCENT_ENV, byDefault: 70, invalid: [...INVALID, '101'] },
     { key: 'min_available_memory_mb', field: 'minAvailableMemoryMb', env: SWARM_MIN_AVAILABLE_MEMORY_ENV, byDefault: undefined },
-    { key: 'max_loop_delay_ms', field: 'maxLoopDelayMs', env: SWARM_MAX_LOOP_DELAY_ENV, byDefault: 250 },
+    { key: 'max_loop_delay_ms', field: 'maxLoopDelayMs', env: SWARM_MAX_LOOP_DELAY_ENV, byDefault: 0 },
   ] satisfies SwarmSettingCase[])('$key', ({ key, field, env: name, byDefault, invalid = INVALID }: SwarmSettingCase) => {
     it('has a default, takes 0 and other whole numbers from config.toml, and lets the env var win', async () => {
       const unset = await createConfig({});
@@ -2683,11 +2682,10 @@ describe('swarm config section', () => {
     delete env[SWARM_TIMEOUT_ENV];
     expect(config.get<SwarmConfig>(SWARM_SECTION)).toEqual({
       timeoutMs: DEFAULT_SWARM_TIMEOUT_MS,
-      maxSubagents: DEFAULT_SWARM_MAX_SUBAGENTS,
       stopGraceMs: 15_000,
       retryMaxDelayMs: 60_000,
       maxHeapPercent: 70,
-      maxLoopDelayMs: 250,
+      maxLoopDelayMs: 0,
     });
 
     disposables.dispose();

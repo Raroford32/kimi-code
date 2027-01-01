@@ -163,6 +163,15 @@ it('a swarm call that cannot work starts no subagent', async () => {
   expect(delegated()).toEqual([]);
 });
 
+it('a call can have thousands of subagents when the user sets no limit', async () => {
+  await open();
+  await session.rpc.enterSwarm({ trigger: 'manual' });
+  const many = Array.from({ length: 5000 }, (_, index) => `src/${index}.ts`);
+  const [twice] = await ask(swarm({ items: [...many, 'src/4999.ts'] }));
+  expect(twice).toContain('Duplicate subagent prompts from items 5000 and 5001.');
+  expect(delegated()).toEqual([]);
+});
+
 it('a swarm must be the only call in a reply while swarm mode is on, and never runs while it is off', async () => {
   await open(permissionModeServices('manual'), permissionRulesServices([
     { decision: 'allow', scope: 'user', pattern: 'Bash' },
@@ -286,8 +295,9 @@ it.each([false, true])('the model sees the same AgentSwarm tool whether swarm mo
   expect(offered).toEqual([offered[0], offered[0], offered[0]]);
   expect(offered[0]?.description).toContain('{{item}}');
   expect(offered[0]?.description).not.toContain('Available models');
-  expect(offered[0]?.description).toContain('AgentSwarm supports up to 1000 subagents');
-  expect(offered[0]?.parameters).toMatchObject({ properties: { subagent_type: { type: 'string' }, model: { type: 'string' }, items: { maxItems: 1000 } } });
+  expect(offered[0]?.description).toContain('AgentSwarm supports any number of subagents');
+  expect(offered[0]?.parameters).toMatchObject({ properties: { subagent_type: { type: 'string' }, model: { type: 'string' }, items: { type: 'array' } } });
+  expect(JSON.stringify(offered[0]?.parameters)).not.toContain('maxItems');
   expect(model().requests('main').at(-1)!.rawBody).not.toContain('has an update, but the update is not applied');
 });
 

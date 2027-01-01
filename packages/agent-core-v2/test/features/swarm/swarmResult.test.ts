@@ -75,6 +75,23 @@ describe('a clipped swarm result', () => {
     expect(Math.max(...long) - Math.min(...long)).toBeLessThan(10);
   });
 
+  it('lists as many subagents as fit when the rows alone are too long, those that did not finish first, and counts the others', () => {
+    fc.assert(fc.property(fc.array(member, { minLength: 1, maxLength: 40 }), fc.integer({ min: 0, max: 8_000 }), (members, maxRowChars) => {
+      const clipped = clipSwarmResult(members, 0, '/tasks/output.log', maxRowChars);
+      const rows = rowsOf(clipped);
+      const listed = rows.length === members.length ? members.map((_, index) => index) : rows.map(({ attributes }) => Number(attributes['index']) - 1);
+      expect(rows.map(({ source }) => source).join('\n').length).toBeLessThanOrEqual(maxRowChars);
+      expect(listed).toEqual(listed.toSorted((a, b) => a - b));
+      expect(rows.map(({ attributes }) => [attributes['agent_id'], attributes['outcome']])).toEqual(listed.map((index) => [members[index]!.agentId, members[index]!.status]));
+
+      const left = members.filter((_, index) => !listed.includes(index));
+      expect(listed.some((index) => members[index]!.status === 'completed') && left.some(({ status }) => status !== 'completed')).toBe(false);
+      const note = /<unlisted_subagents>(.*?)\. Their rows/.exec(clipped)?.[1];
+      const counts = ['completed', 'failed', 'aborted'].map((status) => [status, left.filter((one) => one.status === status).length] as const);
+      expect(note).toBe(left.length === 0 ? undefined : counts.filter(([, count]) => count > 0).map(([status, count]) => `${status}: ${count}`).join(', '));
+    }), { seed: 1027, numRuns: 300 });
+  });
+
   it('shortens an item only in the clipped result, so the saved file still names it in full', () => {
     const item = 'Review the whole request path. '.repeat(20);
     const members = [{ ...completed(1, 'y'.repeat(500)), item }];

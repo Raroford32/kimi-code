@@ -6,6 +6,7 @@ export const SWARM_PROGRESS_FIELD = 'swarm.progress';
 
 export const swarmWaitReasonSchema = z.enum([
   'rate_limit',
+  'low_memory',
   'host_pressure',
   'concurrency_limit',
   'launch_pacing',

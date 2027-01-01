@@ -20,6 +20,8 @@ export interface SpawnSubagentOptions {
   readonly plan: SubagentSpawnPlan;
   readonly labels?: Readonly<Record<string, string>>;
   readonly prompt: string;
+  /** Called once the subagent exists, before its profile adds to the prompt. */
+  readonly onCreated?: () => void;
 }
 
 export interface SpawnedSubagent {
