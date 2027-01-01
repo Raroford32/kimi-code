@@ -58,7 +58,10 @@ function mainThreadCpu(read: ReadFile): number {
   return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[36]);
 }
 
-/** The main thread needs one, and the threads that collect garbage and access files need some now and then. */
+/**
+ * The main thread needs one, and the threads that collect garbage and access files need some now and then. With 64 CPUs,
+ * four free ones would make a swarm that keeps all others busy take up to 5% longer.
+ */
 function freeCpusOf(parallelism: number, usable: number): number {
   // Under a quota, this process waits together with its commands, on whatever CPU it is.
   if (parallelism < usable || usable < 32) return 0;
