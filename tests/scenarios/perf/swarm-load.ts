@@ -11,6 +11,7 @@ const MINUTE = 60_000;
 const PROVIDERS = ['kimi', 'openai', 'openai_responses', 'anthropic', 'google-genai'] as const;
 const SLICE_MS = 20_000;
 const LONG_HISTORY = { work: 'reading', toolSteps: 44, firstTokenMs: 3_000, deltasPerStep: 50, command: { lines: 55, lineBytes: 200, intervalMs: 5 } } as const;
+const QUICK_MODEL = { work: 'reading', toolSteps: 12, firstTokenMs: 200, deltaIntervalMs: 5, command: { lines: 20, lineBytes: 200, intervalMs: 5 } } as const;
 const EVERY_MEMBER_LOGS = { ...STANDARD_MEMBER.log, every: 1, intervalMs: 2.6 };
 
 const LOADS: Readonly<Record<string, SwarmLoad>> = {
@@ -19,6 +20,8 @@ const LOADS: Readonly<Record<string, SwarmLoad>> = {
   '256': { members: 256 },
   '512': { members: 512 },
   '1000': { members: 1_000 },
+  quick: { members: 127, member: QUICK_MODEL },
+  'quick-long': { members: 127, member: { ...QUICK_MODEL, toolSteps: 44, deltasPerStep: 50 } },
   project: { members: 127, member: { work: 'project', toolSteps: 12, firstTokenMs: 6_500, compile: { cpuSeconds: 0.5, memoryMiB: 60 } } },
   capped: { members: 127, maxStreams: 30, member: { work: 'project', toolSteps: 6, firstTokenMs: 6_500, compile: { cpuSeconds: 0.5, memoryMiB: 60 } } },
   queued: { members: 127, worksOnAtOnce: 16, member: { toolSteps: 1, firstTokenMs: 39_000 } },
