@@ -3,7 +3,11 @@ import type { AddressInfo } from 'node:net';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 
 import type { LoadModelCommand, LoadModelMember, LoadModelRateLimit, LoadModelReply, LoadModelSpec, LoadModelStats } from '#/load/model';
-import { answerReply, mainAt, mainReply, memberAt, memberItem, memberReply, type MemberTag, type ModelMessage, type ReplyFrames } from '#/load/swarm-script';
+import { answerReply, mainAt, mainReply, memberAt, memberItem, memberReply, type MemberTag, type ReplyFrames } from '#/load/swarm-script';
+import type { ProtocolCodec } from '#/model/protocols/codec';
+import { asRecord } from '#/model/protocols/json';
+import { codecForPath } from '#/model/protocols/registry';
+import type { ErrorSpec } from '#/model/types';
 
 interface MemberRecord {
   readonly item: string;
@@ -15,8 +19,10 @@ interface MemberRecord {
   aborted: number;
   rateLimited: number;
   repeated: number;
+  sentAgain: number;
   contextBytes: number;
   nextStep: number;
+  askedStep: number;
 }
 
 interface Stream {
@@ -24,16 +30,19 @@ interface Stream {
   readonly reply: ReplyFrames;
   readonly member: MemberRecord | undefined;
   readonly step: number;
+  readonly since: number;
   next: number;
-  dueAt: number;
+  dueAt: number | undefined;
 }
 
 const TICK_MS = 5;
 const BYTES_PER_TOKEN = 4;
+const OUTPUT_LIMITS = ['max_tokens', 'max_completion_tokens', 'max_output_tokens', 'maxOutputTokens'];
 
 const spec = JSON.parse(process.argv[2] ?? '{}') as LoadModelSpec;
 const members = new Map<string, MemberRecord>();
 const streams = new Set<Stream>();
+const outputLimits = new Map<string, number>();
 const mainResults: string[] = [];
 const memberRequests: (readonly [at: number, bytes: number])[] = [];
 const delay = monitorEventLoopDelay({ resolution: 10 });
@@ -46,13 +55,14 @@ let peakStreams = 0;
 let deltas = 0;
 let requestBytes = 0;
 let largestRequest = 0;
+let longestWaitMs = 0;
 
 const now = (): number => performance.timeOrigin + performance.now();
 
 const server = createServer((request, response) => {
   void answer(request, response).catch((error: unknown) => {
     if (response.headersSent) response.destroy();
-    else fail(response, 400, `swarm load model: ${String(error)}`);
+    else response.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message: `swarm load model: ${String(error)}` } }));
   });
 });
 server.keepAliveTimeout = 120_000;
@@ -69,39 +79,51 @@ async function answer(request: IncomingMessage, response: ServerResponse): Promi
   requests += 1;
   requestBytes += body.byteLength;
   largestRequest = Math.max(largestRequest, body.byteLength);
-  const messages = (JSON.parse(body.toString('utf8')) as { readonly messages: readonly ModelMessage[] }).messages;
-  const role = roleOf(request);
-  if (role === 'main') {
+  const path = request.url ?? '/';
+  const codec = codecForPath(path.split('?')[0]!);
+  if (codec === undefined) {
+    response.writeHead(404).end();
+    return;
+  }
+  const json: unknown = JSON.parse(body.toString('utf8'));
+  const { messages } = codec.parseRequest(json, path);
+  const main = mainAt(messages);
+  if (main !== undefined) {
     mainRequests += 1;
-    const main = mainAt(messages);
-    if (main?.result !== undefined) mainResults.push(main.result);
-    stream(response, main === undefined ? answerReply('Ready.') : mainReply(main.plan, main.result, `main_${mainRequests}`), undefined, 0);
+    countOutputLimit('main', json);
+    if (main.result !== undefined) mainResults.push(main.result);
+    stream(response, mainReply(codec, main.plan, main.result, `main_${mainRequests}`), undefined, 0);
     return;
   }
   const at = memberAt(messages);
   if (at === undefined) {
     otherRequests += 1;
-    stream(response, answerReply('Ready.'), undefined, 0);
+    countOutputLimit('other', json);
+    stream(response, answerReply(codec, 'Ready.'), undefined, 0);
     return;
   }
   const member = recordOf(at.tag);
   member.requests += 1;
   member.contextBytes = body.byteLength;
   memberRequests.push([now(), body.byteLength]);
+  countOutputLimit('member', json);
   if (at.step < member.nextStep) member.repeated += 1;
   if (limited()) {
     member.rateLimited += 1;
-    fail(response, 429, 'The engine is currently overloaded, please try again later');
+    const full = rateLimit?.status === 503 ? { status: 503, message: 'The request queue is full.' } : { status: 429, message: 'The engine is currently overloaded, please try again later', type: 'rate_limit_reached_error' };
+    fail(response, codec, full);
     return;
   }
-  stream(response, memberReply(at.tag, at.step, spec.member, Math.ceil(body.byteLength / BYTES_PER_TOKEN)), member, at.step);
+  if (at.step <= member.askedStep) member.sentAgain += 1;
+  member.askedStep = Math.max(member.askedStep, at.step);
+  stream(response, memberReply(codec, at.tag, at.step, spec.member, Math.ceil(body.byteLength / BYTES_PER_TOKEN)), member, at.step);
 }
 
-function roleOf(request: IncomingMessage): string {
-  const header = request.headers['x-msh-client-metadata'];
-  if (typeof header !== 'string') return 'main';
-  const role = (JSON.parse(header) as { readonly agent_role?: unknown }).agent_role;
-  return typeof role === 'string' ? role : 'main';
+function countOutputLimit(role: string, body: unknown): void {
+  const fields = { ...asRecord(body), ...asRecord(asRecord(body)['generationConfig']) };
+  const sent = OUTPUT_LIMITS.filter((name) => fields[name] !== undefined).map((name) => `${name}=${String(fields[name])}`);
+  const label = `${role} ${sent.length === 0 ? 'none' : sent.join(' ')}`;
+  outputLimits.set(label, (outputLimits.get(label) ?? 0) + 1);
 }
 
 function recordOf(tag: MemberTag): MemberRecord {
@@ -110,7 +132,7 @@ function recordOf(tag: MemberTag): MemberRecord {
   const existing = members.get(key);
   if (existing !== undefined) return existing;
   const at = now();
-  const record: MemberRecord = { item, pass: tag.pass, firstRequestAt: at, lastEventAt: at, requests: 0, reports: 0, aborted: 0, rateLimited: 0, repeated: 0, contextBytes: 0, nextStep: 0 };
+  const record: MemberRecord = { item, pass: tag.pass, firstRequestAt: at, lastEventAt: at, requests: 0, reports: 0, aborted: 0, rateLimited: 0, repeated: 0, sentAgain: 0, contextBytes: 0, nextStep: 0, askedStep: -1 };
   members.set(key, record);
   return record;
 }
@@ -122,29 +144,55 @@ function limited(): boolean {
   return since >= 0 && since < (rateLimit.forMs ?? Number.POSITIVE_INFINITY);
 }
 
-function fail(response: ServerResponse, status: number, message: string): void {
-  response.writeHead(status, { 'content-type': 'application/json' });
-  response.end(JSON.stringify({ error: { message, type: status === 429 ? 'rate_limit_reached_error' : 'invalid_request_error' } }));
+function fail(response: ServerResponse, codec: ProtocolCodec, error: ErrorSpec): void {
+  const { status, headers, body } = codec.encodeError(error);
+  response.writeHead(status, headers);
+  response.end(body);
 }
 
 function stream(response: ServerResponse, reply: ReplyFrames, member: MemberRecord | undefined, step: number): void {
-  response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
-  response.flushHeaders();
-  const entry: Stream = { response, reply, member, step, next: 0, dueAt: performance.now() + reply.firstFrameMs };
+  const entry: Stream = { response, reply, member, step, since: performance.now(), next: 0, dueAt: undefined };
   streams.add(entry);
   peakStreams = Math.max(peakStreams, streams.size);
+  if (spec.headersSent !== 'with-first-token') answerHead(response);
   response.once('close', () => {
-    if (!streams.delete(entry) || member === undefined) return;
+    if (!streams.delete(entry)) return;
+    workOnNext();
+    if (member === undefined) return;
     member.aborted += 1;
     member.lastEventAt = now();
   });
+  workOnNext();
+}
+
+function answerHead(response: ServerResponse): void {
+  response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
+  response.flushHeaders();
+}
+
+function working(): number {
+  return [...streams].filter(({ dueAt }) => dueAt !== undefined).length;
+}
+
+function workOnNext(): void {
+  let free = (spec.worksOnAtOnce ?? Number.POSITIVE_INFINITY) - working();
+  for (const entry of streams) {
+    if (free <= 0) return;
+    if (entry.dueAt !== undefined) continue;
+    entry.dueAt = performance.now() + entry.reply.firstFrameMs;
+    free -= 1;
+  }
 }
 
 const timer = setInterval(() => {
   const at = performance.now();
   for (const entry of streams) {
-    if (entry.dueAt > at) continue;
+    if (entry.dueAt === undefined || entry.dueAt > at) continue;
     const { frames, intervalMs, report } = entry.reply;
+    if (entry.next === 0) {
+      longestWaitMs = Math.max(longestWaitMs, at - entry.since);
+      if (!entry.response.headersSent) answerHead(entry.response);
+    }
     const due = intervalMs <= 0 ? frames.length - entry.next : Math.min(frames.length - entry.next, 1 + Math.floor((at - entry.dueAt) / intervalMs));
     entry.response.write(due === 1 ? frames[entry.next]! : frames.slice(entry.next, entry.next + due).join(''));
     entry.next += due;
@@ -153,6 +201,7 @@ const timer = setInterval(() => {
     if (entry.next < frames.length) continue;
     streams.delete(entry);
     entry.response.end();
+    workOnNext();
     const { member } = entry;
     if (member === undefined) continue;
     member.lastEventAt = now();
@@ -171,12 +220,15 @@ function stats(): LoadModelStats {
     largestRequest,
     deltas,
     activeStreams: streams.size,
+    working: working(),
     peakStreams,
+    outputLimits: Object.fromEntries(outputLimits),
+    longestWaitMs,
     mainResults,
     memberRequests,
     loopDelayMs: { p50: delay.percentile(50) / 1e6, p99: delay.percentile(99) / 1e6, max: delay.max / 1e6 },
     cpuMs: (process.cpuUsage().user + process.cpuUsage().system) / 1_000,
-    members: [...members.values()].map(({ nextStep: _nextStep, ...member }): LoadModelMember => member),
+    members: [...members.values()].map(({ nextStep: _nextStep, askedStep: _askedStep, ...member }): LoadModelMember => member),
   };
 }
 

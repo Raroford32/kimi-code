@@ -1,3 +1,6 @@
+import type { ProtocolCodec } from '#/model/protocols/codec';
+import type { ReplyPart, ViewMessage } from '#/model/types';
+
 export type SwarmMemberWork = 'mixed' | 'reading' | 'compiling' | 'project';
 
 export interface SwarmMemberProfile {
@@ -41,10 +44,7 @@ export interface MemberTag {
   readonly pass: number;
 }
 
-export interface ModelMessage {
-  readonly role?: unknown;
-  readonly content?: unknown;
-}
+export type ModelMessage = Pick<ViewMessage, 'role' | 'text'>;
 
 export interface ReplyFrames {
   readonly frames: readonly string[];
@@ -140,8 +140,7 @@ export function planOf(text: string): SwarmPlan | undefined {
   const start = text.lastIndexOf(PLAN_MARKER);
   if (start < 0) return undefined;
   const from = start + PLAN_MARKER.length;
-  const end = text.indexOf('\n', from);
-  return JSON.parse(text.slice(from, end < 0 ? undefined : end)) as SwarmPlan;
+  return JSON.parse(text.slice(from, text.indexOf('}', from) + 1)) as SwarmPlan;
 }
 
 export function swarmArguments(plan: SwarmPlan): Readonly<Record<string, unknown>> {
@@ -160,20 +159,13 @@ export function swarmArguments(plan: SwarmPlan): Readonly<Record<string, unknown
   };
 }
 
-export function messageText(message: ModelMessage): string {
-  const { content } = message;
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content.map((part: { readonly text?: unknown }) => (typeof part.text === 'string' ? part.text : '')).join('');
-}
-
 export function memberAt(messages: readonly ModelMessage[]): { readonly tag: MemberTag; readonly step: number } | undefined {
   let step = 0;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
     if (message.role === 'assistant') step += 1;
     if (message.role !== 'user') continue;
-    const match = TAG.exec(messageText(message));
+    const match = TAG.exec(message.text);
     if (match !== null) return { tag: { round: Number(match[1]), index: Number(match[2]), pass: Number(match[3]) }, step };
   }
   return undefined;
@@ -183,9 +175,9 @@ export function mainAt(messages: readonly ModelMessage[]): { readonly plan: Swar
   let result: string | undefined;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
-    if (message.role === 'tool') result ??= messageText(message);
+    if (message.role === 'tool') result ??= message.text;
     if (message.role !== 'user') continue;
-    const plan = planOf(messageText(message));
+    const plan = planOf(message.text);
     if (plan !== undefined) return { plan, result };
   }
   return undefined;
@@ -202,25 +194,25 @@ export function printsLog(tag: MemberTag, profile: SwarmMemberProfile): boolean 
   return profile.log.every > 0 && (tag.index - 1) % profile.log.every === 0;
 }
 
-export function memberReply(tag: MemberTag, step: number, profile: SwarmMemberProfile, promptTokens: number): ReplyFrames {
+export function memberReply(codec: ProtocolCodec, tag: MemberTag, step: number, profile: SwarmMemberProfile, promptTokens: number): ReplyFrames {
   const shared = { firstFrameMs: jittered(profile.firstTokenMs, tag.index * 31 + step), intervalMs: profile.deltaIntervalMs };
   if (step >= profile.toolSteps) {
-    return { ...shared, report: true, frames: textReply(pieces(reportOf(tag, profile.reportChars), profile.deltaChars), promptTokens) };
+    return { ...shared, report: true, frames: textReply(codec, pieces(reportOf(tag, profile.reportChars), profile.deltaChars), promptTokens) };
   }
   const text = pieces(filler(profile.deltasPerStep * profile.deltaChars, tag.index + step), profile.deltaChars);
   const id = `${memberItem(tag.round, tag.index)}_p${tag.pass}_s${step}`;
-  return { ...shared, report: false, frames: callReply(text, callsAt(tag, step, profile), id, promptTokens) };
+  return { ...shared, report: false, frames: callReply(codec, text, callsAt(tag, step, profile), id, promptTokens) };
 }
 
-export function mainReply(plan: SwarmPlan, result: string | undefined, id: string): ReplyFrames {
+export function mainReply(codec: ProtocolCodec, plan: SwarmPlan, result: string | undefined, id: string): ReplyFrames {
   if (result !== undefined) {
-    return { frames: textReply(pieces(`Round ${plan.round} pass ${plan.pass} is done. ${filler(400, plan.round)}`, 12)), firstFrameMs: 200, intervalMs: 20, report: false };
+    return { frames: textReply(codec, pieces(`Round ${plan.round} pass ${plan.pass} is done. ${filler(400, plan.round)}`, 12)), firstFrameMs: 200, intervalMs: 20, report: false };
   }
-  return { frames: callReply(['Starting ', 'the swarm.'], [{ name: 'AgentSwarm', args: swarmArguments(plan) }], id), firstFrameMs: 200, intervalMs: ARGUMENT_INTERVAL_MS, report: false };
+  return { frames: callReply(codec, ['Starting ', 'the swarm.'], [{ name: 'AgentSwarm', args: swarmArguments(plan) }], id), firstFrameMs: 200, intervalMs: ARGUMENT_INTERVAL_MS, report: false };
 }
 
-export function answerReply(text: string): ReplyFrames {
-  return { frames: textReply([text]), firstFrameMs: 0, intervalMs: 0, report: false };
+export function answerReply(codec: ProtocolCodec, text: string): ReplyFrames {
+  return { frames: textReply(codec, [text]), firstFrameMs: 0, intervalMs: 0, report: false };
 }
 
 function callsAt(tag: MemberTag, step: number, profile: SwarmMemberProfile): readonly CallSpec[] {
@@ -262,27 +254,23 @@ function projectCalls(tag: MemberTag, step: number, profile: SwarmMemberProfile,
   return calls[(tag.index + step) % calls.length]!();
 }
 
-function textReply(text: readonly string[], promptTokens = MAIN_PROMPT_TOKENS): readonly string[] {
-  return [...text.map((content, index) => chunk(index === 0 ? { role: 'assistant', content } : { content }, null)), ...ending('stop', text.length, promptTokens)];
+function textReply(codec: ProtocolCodec, text: readonly string[], promptTokens = MAIN_PROMPT_TOKENS): readonly string[] {
+  return framesOf(codec, text.map((piece) => ({ type: 'text', text: piece })), 'swarm-load', promptTokens);
 }
 
-function callReply(text: readonly string[], calls: readonly CallSpec[], id: string, promptTokens = MAIN_PROMPT_TOKENS): readonly string[] {
+function callReply(codec: ProtocolCodec, text: readonly string[], calls: readonly CallSpec[], id: string, promptTokens = MAIN_PROMPT_TOKENS): readonly string[] {
   const thinking = Math.floor((text.length * 2) / 3);
-  const frames = text.map((piece, index) => chunk({ ...(index === 0 ? { role: 'assistant' } : {}), ...(index < thinking ? { reasoning_content: piece } : { content: piece }) }, null));
-  for (const [index, { name, args }] of calls.entries()) {
-    frames.push(chunk({ tool_calls: [{ index, id: `call_${id}_${index}`, type: 'function', function: { name, arguments: '' } }] }, null));
-    for (const piece of pieces(JSON.stringify(args), ARGUMENT_PIECE)) frames.push(chunk({ tool_calls: [{ index, function: { arguments: piece } }] }, null));
-  }
-  return [...frames, ...ending('tool_calls', frames.length, promptTokens)];
+  const parts: ReplyPart[] = text.map((piece, index) => ({ type: index < thinking ? 'think' : 'text', text: piece }));
+  const argumentChunks = calls.map(({ args }) => Math.ceil(JSON.stringify(args).length / ARGUMENT_PIECE));
+  return framesOf(codec, [...parts, ...calls.map((call, index): ReplyPart => ({ type: 'call', call: { ...call, argumentChunks: argumentChunks[index] } }))], id, promptTokens);
 }
 
-function ending(finish: string, frames: number, promptTokens: number): readonly string[] {
-  const completionTokens = frames * TOKENS_PER_FRAME;
-  return [chunk({}, finish, { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: promptTokens + completionTokens }), 'data: [DONE]\n\n'];
-}
-
-function chunk(delta: Readonly<Record<string, unknown>>, finish: string | null, usage?: Readonly<Record<string, number>>): string {
-  return `data: ${JSON.stringify({ id: 'swarm-load', object: 'chat.completion.chunk', created: 0, model: 'testkit-model', choices: [{ index: 0, delta, finish_reason: finish }], usage })}\n\n`;
+function framesOf(codec: ProtocolCodec, parts: readonly ReplyPart[], id: string, promptTokens: number): readonly string[] {
+  const { segments, trailer } = codec.encodeStream(
+    { kind: 'reply', label: id, parts, timing: {}, ending: { type: 'complete' }, interleaveCalls: false },
+    { responseId: id, model: 'testkit-model', usage: { input: promptTokens, output: parts.length * TOKENS_PER_FRAME, cacheRead: 0, cacheWrite: 0 }, callId: (index) => `call_${id}_${index}` },
+  );
+  return [...segments.map(({ data }) => data), ...trailer];
 }
 
 function pieces(text: string, size: number): string[] {

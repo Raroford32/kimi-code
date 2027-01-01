@@ -69,12 +69,15 @@ export const openaiResponsesCodec: ProtocolCodec = {
 };
 
 class EventWriter {
+  private readonly context: EncodeContext;
   private sequence = 0;
   private readonly output: OutputItem[] = [];
   private open: OpenText | undefined;
   private readonly calls: OpenCall[] = [];
 
-  constructor(private readonly context: EncodeContext) {}
+  constructor(context: EncodeContext) {
+    this.context = context;
+  }
 
   created(): string {
     return this.event('response.created', { response: this.response(undefined) });
