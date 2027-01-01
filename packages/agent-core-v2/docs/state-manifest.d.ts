@@ -1103,8 +1103,6 @@ export interface AgentStateSnapshot {
     };
     readonly systemPromptHash: string;
     readonly toolsHash: string;
-    readonly messageCount: number;
-    readonly historyHash: string;
   } | undefined;
   // src/agent/loop/turnOps.ts
   // replayable · durable — folds: ContextAppendLoopEvent, TurnPrompt, TurnSteer, ToolsSettled, ContextUndo, ContextApplyCompaction, ContextClear, TurnCancel, TurnEnded
