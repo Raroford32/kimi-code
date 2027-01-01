@@ -710,7 +710,7 @@
     "packages/agent-core-v2/src/features/plugin/app/archive.ts": 2,
     "packages/agent-core-v2/src/state/eventDispatcherService.ts": 1,
     "packages/agent-core-v2/test/harness/agent.ts": 1,
-    "packages/agent-core-v2/test/tool/tool.test.ts": 10,
+    "packages/agent-core-v2/test/tool/tool.test.ts": 9,
     "packages/core/src/loop/loop-actor.ts": 1,
     "packages/core/src/store/append-log.ts": 1,
     "packages/core/src/tool/tool-executor.ts": 3,

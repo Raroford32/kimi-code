@@ -294,17 +294,9 @@ export class RequestAdmission implements LlmAdmission {
 
 /** Whether the provider has not even begun to work on the request, because it is full or cannot be reached. */
 function isRefusal(error: LlmErrorMessage): boolean {
-  switch (error.kind) {
-    case 'rate_limit':
-    case 'overloaded':
-      return true;
-    case 'connection':
-      return !error.retryable;
-    case 'status':
-      return error.statusCode !== undefined && SERVER_IS_AWAY_STATUSES.has(error.statusCode);
-    default:
-      return false;
-  }
+  if (error.kind === 'rate_limit' || error.kind === 'overloaded') return true;
+  if (error.kind === 'connection') return !error.retryable;
+  return error.kind === 'status' && error.statusCode !== undefined && SERVER_IS_AWAY_STATUSES.has(error.statusCode);
 }
 
 /** Requests of subagents wait behind those that a person may be waiting for. Otherwise whoever asked first goes first. */
