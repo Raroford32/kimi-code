@@ -829,9 +829,11 @@ it('when the provider takes only three at once the others wait in line, and each
   for (const name of [4, 5, 6]) part(name, slowDown, heldPart(name));
   const ended = session.untilTurnEnd();
   await start(check(1, 8), say('Done.'));
+  const waiting = () => (told('tool.updated').at(-1)?.['fields'] as Record<string, { readonly waiting_for_model?: number } | undefined> | undefined)?.['swarm.progress']?.waiting_for_model;
   await startInOrder(6);
-  for (const _name of [7, 8]) await pass(1);
-  await pass(894);
+  // The swarm tells its progress four times a second, so the clock has to move on until the last two are in line.
+  while ((waiting() ?? 0) < 2) await pass(10);
+  await pass(900 - (performance.now() - clock));
   expect(told('tool.updated').at(-1)).toMatchObject({ fields: { 'swarm.progress': { running: 8, waiting_for_model: 5 } } });
   await finish(1);
   await pass(0, 1);
