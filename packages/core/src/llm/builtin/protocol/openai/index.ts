@@ -1,11 +1,10 @@
-import OpenAI from 'openai';
+import type OpenAI from 'openai';
 
-import type { ResolvedEndpoint } from '#/llm/endpoint';
 import { headersToRecord, requestIdFromHeader } from '#/llm/protocol/kit/http';
 import { defineProtocol, type ToolMessageConversion } from '#/llm/protocol/protocol';
-import { LONGEST_SDK_TIMEOUT_MS } from '#/llm/transport/patient-fetch';
 
 import { getOpenAILegacyModelCapability } from './capability';
+import { createOpenAIClient } from './client';
 import { createDecoder, decodeError, replay, type RawChunk, type RawResponse } from './decode';
 import type { OpenAIExtraParams } from './extra-params';
 import {
@@ -43,17 +42,6 @@ export interface OpenAIOptions {
   readonly toolMessageConversion?: ToolMessageConversion;
 }
 
-function createClient(endpoint: ResolvedEndpoint): OpenAI {
-  return new OpenAI({
-    apiKey: endpoint.apiKey ?? 'unused',
-    baseURL: endpoint.baseUrl,
-    defaultHeaders: endpoint.headers,
-    maxRetries: 0,
-    timeout: LONGEST_SDK_TIMEOUT_MS,
-    fetch: endpoint.fetch,
-  });
-}
-
 export const openAIProtocol = defineProtocol<
   OpenAIOptions,
   NativeMessage,
@@ -66,7 +54,7 @@ export const openAIProtocol = defineProtocol<
 >({
   ...openAIPipeline,
   capability: getOpenAILegacyModelCapability,
-  client: createClient,
+  client: createOpenAIClient,
   send: async (client: OpenAI, request, signal) => {
     const { data, response } = await client.chat.completions
       .create({ ...request.params, stream: false }, { signal })
