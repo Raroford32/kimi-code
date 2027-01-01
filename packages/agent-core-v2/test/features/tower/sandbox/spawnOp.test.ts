@@ -37,7 +37,6 @@ import { type Model } from '#/features/providerCatalog/catalog/model/catalog';
 import { IAgentLifecycleService } from '#/session/agentLifecycle/agentLifecycle';
 import { ISessionContext } from '#/session/sessionContext/sessionContext';
 import {
-  DEFAULT_SUBAGENT_TIMEOUT_MS,
   SECONDARY_MODEL_SECTION,
   SUBAGENT_SECTION,
   type SecondaryModelConfig,
@@ -705,7 +704,7 @@ describe('TowerSpawnOp', () => {
     );
     expect(lastHandler?.snapshot()).toMatchObject({
       detached: true,
-      fields: { task: { timeoutMs: DEFAULT_SUBAGENT_TIMEOUT_MS } },
+      fields: { task: { timeoutMs: 0 } },
     });
 
     const state = await store.load();
@@ -750,19 +749,8 @@ describe('TowerSpawnOp', () => {
     });
   });
 
-  it('falls back to the 2h default timeout when no subagent timeout is configured', async () => {
-    const result = await execute(WORKER_ARGS);
-
-    expect(result.isError).toBeUndefined();
-    expect(lastHandler?.snapshot()).toMatchObject({
-      detached: true,
-      fields: { task: { timeoutMs: DEFAULT_SUBAGENT_TIMEOUT_MS } },
-    });
-  });
-
-  it('treats [subagent].timeout_ms = 0 as no deadline and preserves the metadata', async () => {
+  it('lets a worker run without a deadline unless one is set', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    subagentTimeoutMs = 0;
     runAgent = vi.fn(
       async (agent: AgentContext, _request: unknown, options: { signal: AbortSignal }) =>
         ({
@@ -786,7 +774,7 @@ describe('TowerSpawnOp', () => {
     );
 
     const result = await execute(WORKER_ARGS);
-    await vi.advanceTimersByTimeAsync(DEFAULT_SUBAGENT_TIMEOUT_MS + 1_000);
+    await vi.advanceTimersByTimeAsync(100 * 60 * 60_000);
 
     expect(result.isError).toBeUndefined();
     expect(lastHandler?.snapshot()).toMatchObject({

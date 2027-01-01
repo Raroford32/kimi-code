@@ -51,7 +51,8 @@ export const SubagentConfigSchema = z.object({
 
 export type SubagentConfig = z.infer<typeof SubagentConfigSchema>;
 
-export const DEFAULT_SUBAGENT_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+// 0 means no limit: how long a subagent needs depends on its task and on how fast the model answers.
+export const DEFAULT_SUBAGENT_TIMEOUT_MS = 0;
 
 export const SUBAGENT_TIMEOUT_ENV = 'KIMI_SUBAGENT_TIMEOUT_MS';
 

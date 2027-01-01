@@ -110,7 +110,7 @@ Collaboration tools handle inter-Agent coordination, user interaction, and Skill
 
 Without `model`, the subagent binds the pool's only candidate; when the pool has two or more candidates, `model` is required. Without a configured pool, subagents always inherit the caller's model.
 
-Agent tasks time out after 2 hours by default. Configure the limit with `[subagent] timeout_ms` in `config.toml` or the `KIMI_SUBAGENT_TIMEOUT_MS` environment variable. A value of `0` means no timeout. Print mode started with `kimi -p` defaults to no timeout.
+Agent tasks have no time limit by default. Set one with `[subagent] timeout_ms` in `config.toml` or the `KIMI_SUBAGENT_TIMEOUT_MS` environment variable.
 
 In foreground mode, the parent Agent waits for the sub-Agent to complete before continuing. In background mode, a task ID is returned immediately and the result is automatically delivered back to the main Agent via a synthetic User message when done. If a subagent is stopped, times out, or fails before it finishes, the parent Agent still receives the text the subagent wrote during that run, marked as incomplete.
 

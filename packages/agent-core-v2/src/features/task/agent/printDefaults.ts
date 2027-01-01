@@ -2,7 +2,6 @@ import { MAX_TIMER_DELAY_MS } from '#/_base/utils/timer';
 import { ConfigTarget, type ConfigInspectValue, type IConfigService } from '#/app/config/config';
 import { LOOP_CONTROL_SECTION } from '#/agent/loop/configSection';
 import { SWARM_SECTION } from '#/features/swarm/configSection';
-import { SUBAGENT_SECTION } from '#/features/subagent/session/configSection';
 
 import { LEGACY_BACKGROUND_SECTION, TASK_SECTION } from './configSection';
 
@@ -11,8 +10,6 @@ export const PRINT_WAIT_CEILING_S_DEFAULT = Math.floor(MAX_TIMER_DELAY_MS / 1000
 export const PRINT_MAX_TURNS_DEFAULT = 100_000;
 
 export const PRINT_BASH_TASK_TIMEOUT_S_DEFAULT = 0;
-
-export const PRINT_SUBAGENT_TIMEOUT_MS_DEFAULT = 0;
 
 export const PRINT_SWARM_TIMEOUT_MS_DEFAULT = 0;
 
@@ -49,11 +46,5 @@ export async function applyPrintModeConfigDefaults(config: IConfigService): Prom
     config.inspect<SectionValue>(LEGACY_BACKGROUND_SECTION).userValue,
   );
   await fillSectionDefault(config, LOOP_CONTROL_SECTION, 'maxStepsPerTurn', 0);
-  await fillSectionDefault(
-    config,
-    SUBAGENT_SECTION,
-    'timeoutMs',
-    PRINT_SUBAGENT_TIMEOUT_MS_DEFAULT,
-  );
   await fillSectionDefault(config, SWARM_SECTION, 'timeoutMs', PRINT_SWARM_TIMEOUT_MS_DEFAULT);
 }
