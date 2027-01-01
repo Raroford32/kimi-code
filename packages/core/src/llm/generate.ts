@@ -11,6 +11,7 @@ import type {
   LlmRemoteErrorMessage,
   LlmTiming,
 } from '#/llm/response';
+import { requestRefusalOf } from '#/llm/transport/refused-request';
 import { onAbort } from '#/utils/abort';
 import { clock } from '#/utils/clock';
 import { log } from '#/utils/log';
@@ -47,6 +48,8 @@ function remoteErrorOf(
   source?: 'stream',
 ): LlmRemoteErrorMessage {
   if (isAbortError(error)) return toLlmErrorMessage(error);
+  const refusal = requestRefusalOf(error);
+  if (refusal !== undefined) return { kind: 'provider', message: refusal.message, retryable: false };
   return request.protocol.base.decodeError(error, source);
 }
 
