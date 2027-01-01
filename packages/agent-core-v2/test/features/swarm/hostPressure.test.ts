@@ -139,8 +139,8 @@ describe('host pressure', () => {
       return reads({ heapLimitBytes });
     };
     expect(await readsWith(fit)).toEqual([]);
-    expect(await readsWith(fit + 1)).toEqual(['slow']);
-    expect(await readsWith(fit - 1)).toEqual(['slow']);
+    expect(await readsWith(fit + 1)).toEqual(['filling']);
+    expect(await readsWith(fit - 1)).toEqual(['filling']);
     expect(await readsWith(Math.floor(fit * 0.9))).toEqual(['none']);
   });
 

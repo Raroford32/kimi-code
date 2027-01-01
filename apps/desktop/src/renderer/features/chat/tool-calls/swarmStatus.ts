@@ -12,6 +12,7 @@ export interface SwarmStatusTexts {
 
 const WAIT_KEYS: Record<SwarmWaitReason, string | undefined> = {
   rate_limit: 'tools.swarm.waitRateLimit',
+  low_memory: 'tools.swarm.waitLowMemory',
   host_pressure: 'tools.swarm.waitHostPressure',
   concurrency_limit: 'tools.swarm.waitConcurrencyLimit',
   launch_pacing: undefined,

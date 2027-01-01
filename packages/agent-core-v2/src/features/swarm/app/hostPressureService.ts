@@ -77,8 +77,9 @@ export class HostPressureService implements IHostPressureService {
   }
 
   private get pressure(): HostPressure {
-    if (this.failing.size === 0) return 'none';
-    return this.failing.has('heap') || this.failing.has('memory') ? 'full' : 'slow';
+    if (this.failing.has('heap') || this.failing.has('memory')) return 'full';
+    if (this.failing.has('subagents')) return 'filling';
+    return this.failing.has('loopDelay') ? 'slow' : 'none';
   }
 
   private check(): void {

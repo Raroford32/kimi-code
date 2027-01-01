@@ -180,6 +180,7 @@ export class AgentRunBatch<T> {
   private answeredAt = Number.NEGATIVE_INFINITY;
   private newestAnsweredLaunch = Number.NEGATIVE_INFINITY;
   private hostPressureWatch: IDisposable | undefined;
+  private pressure: HostPressure = 'none';
   private activeUnderPressure = Number.POSITIVE_INFINITY;
   private epochOffset = Date.now() - performance.now();
   private wakeupTimer: ReturnType<typeof setTimeout> | undefined;
@@ -292,7 +293,7 @@ export class AgentRunBatch<T> {
     if (this.maxConcurrency !== undefined && this.active.size >= this.maxConcurrency) {
       return { reason: 'concurrency_limit' };
     }
-    if (this.active.size >= this.activeUnderPressure) return { reason: 'host_pressure' };
+    if (this.active.size >= this.activeUnderPressure) return { reason: this.pressure === 'slow' ? 'host_pressure' : 'low_memory' };
     const pacedAt = this.warmupEndsAt > now ? this.warmupEndsAt : Math.max(this.pacer.nextLaunchAt, this.nextCreationAt(now));
     const retryAt = this.queued.size > 0 ? now : this.earliestRetryAt();
     const at = Math.max(pacedAt, retryAt);
@@ -310,6 +311,7 @@ export class AgentRunBatch<T> {
 
   // Members that end free memory only when V8 collects it, so a member may take the place of one that ended. Each reading that still finds too little memory takes away one more place, but never the last.
   private hostPressureChanged(pressure: HostPressure): void {
+    this.pressure = pressure;
     this.activeUnderPressure = this.placesUnder(pressure);
     this.rescheduleSoon();
   }
@@ -319,6 +321,7 @@ export class AgentRunBatch<T> {
       case 'none':
         return Number.POSITIVE_INFINITY;
       case 'slow':
+      case 'filling':
         return Number.isFinite(this.activeUnderPressure) ? this.activeUnderPressure : Math.max(1, this.active.size);
       case 'full':
         return Math.max(1, this.active.size - 1);

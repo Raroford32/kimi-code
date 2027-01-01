@@ -77,6 +77,7 @@ const RESUMED_ITEM_LABEL: LocalizedText = { en: '(resumed)', zh: '（已恢复�
 const STATUS_DETAIL_SEPARATOR = ' · ';
 const WAIT_LABELS: Readonly<Record<string, LocalizedText>> = {
   rate_limit: { en: 'rate limited', zh: '限流中' },
+  low_memory: { en: 'low memory', zh: '内存不足' },
   host_pressure: { en: 'machine busy', zh: '本机繁忙' },
 };
 const CANCELLED_LABEL_DARKEN_FACTOR = 0.72;

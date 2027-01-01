@@ -641,6 +641,7 @@ export default {
     cancelledSub: '{count} cancelled',
     waitRateLimit: 'Rate limited by the model provider',
     waitRateLimitUntil: 'Rate limited by the model provider. Next try in {time}',
+    waitLowMemory: 'Memory is nearly used up. New subagents start when there is room again',
     waitHostPressure: 'The server is under heavy load. New subagents start when it recovers',
     waitConcurrencyLimit: 'Concurrency limit reached. The next subagent starts when one finishes',
     waitForModel: 'The model provider takes no more requests at once. Subagents waiting for their turn: {count}',

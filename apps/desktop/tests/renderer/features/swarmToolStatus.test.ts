@@ -68,6 +68,12 @@ describe('what a running swarm is waiting for', () => {
       zh: ['2 个进行中 · 6 个排队中 · 1 个等待重试', '模型服务限流，1 分钟 5 秒后重试', '最近一次错误：Too many requests'],
     },
     {
+      state: 'held because memory is nearly used up',
+      over: { suspended: 0, queued: 7, waitReason: 'low_memory' },
+      en: ['2 in progress · 7 queued', 'Memory is nearly used up. New subagents start when there is room again'],
+      zh: ['2 个进行中 · 7 个排队中', '内存即将用尽，有空余后继续启动子任务'],
+    },
+    {
       state: 'held because the server is under pressure',
       over: { suspended: 0, queued: 7, waitReason: 'host_pressure', nextAttemptAt: at(3) },
       en: ['2 in progress · 7 queued', 'The server is under heavy load. New subagents start when it recovers'],

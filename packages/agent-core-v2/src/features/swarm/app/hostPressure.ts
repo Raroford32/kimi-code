@@ -2,10 +2,10 @@ import { createDecorator, type ServiceIdentifier } from '#/_base/di/instantiatio
 import type { IDisposable } from '#/_base/di/lifecycle';
 
 /**
- * `slow`: more work at once would be too much, because the server reacts late or because the subagents that run will need
- * the rest of its memory. `full`: it runs out of memory, so it needs less work at once.
+ * `slow`: the server reacts late. `filling`: the subagents that run will need the rest of its memory. Both mean that more
+ * work at once would be too much. `full`: it runs out of memory, so it needs less work at once.
  */
-export type HostPressure = 'none' | 'slow' | 'full';
+export type HostPressure = 'none' | 'slow' | 'filling' | 'full';
 
 export interface IHostPressureService {
   readonly _serviceBrand: undefined;

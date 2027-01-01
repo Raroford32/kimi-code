@@ -544,6 +544,7 @@ describe('AgentSwarmProgressComponent', () => {
   });
 
   it.each([
+    ['low_memory', 'Working… low memory  ━'],
     ['host_pressure', 'Working… machine busy  ━'],
     ['concurrency_limit', 'Working…  ━'],
     ['launch_pacing', 'Working…  ━'],

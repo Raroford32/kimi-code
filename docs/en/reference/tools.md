@@ -134,13 +134,13 @@ Without `model`, item-spawned subagents bind the pool's only candidate; when the
 
 Without `resume_agent_ids`, the tool requires at least 2 items. With `resume_agent_ids`, it can resume one or more existing subagents. One call can run any number of subagents. To set a limit, use [`[swarm] max_subagents`](../configuration/config-files.md#swarm) in `config.toml` or the `KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS` environment variable; the value takes effect when a session is started or resumed.
 
-The tool waits for all subagents to finish and returns an aggregated report with the outcome of each one. When the reports together are too long for the model's context, long ones are cut and short ones stay whole. The complete reports are then saved to a file, and the aggregated report tells the model which lines of it belong to each cut one.
+The tool waits for all subagents to finish and returns an aggregated report with the outcome of each one. When the reports together are too long for the model's context, long ones are cut and short ones stay whole. The complete reports are then saved to a file, and the aggregated report tells the model which lines of it belong to each cut one. With several thousand subagents, even the list of outcomes can be too long. Then those that did not finish come first, and the aggregated report says how many are missing.
 
 Each subagent times out after 2 hours by default. Configure the limit with [`[swarm] timeout_ms`](../configuration/config-files.md#swarm) in `config.toml` or the `KIMI_CODE_SWARM_TIMEOUT_MS` environment variable. A value of `0` means no timeout. Print mode started with `kimi -p` defaults to no timeout. A timed-out subagent is aborted and marked as failed in the aggregated report.
 
 In the TUI, foreground swarms show a live `Agent swarm` progress panel above the input box. If a model response calls `AgentSwarm`, that call must be the only tool call in the response. To run multiple swarms, call one, wait for its result, then call the next, or combine the work into one swarm when a single template can cover it.
 
-The panel shows what each subagent works on. The more subagents there are, the less room each one gets, down to a single symbol; the status line then counts the completed and failed ones. The status line also says when the swarm waits for a provider rate limit or a busy machine, and how long it is until the next try.
+The panel shows what each subagent works on. The more subagents there are, the less room each one gets, down to a single symbol; the status line then counts the completed and failed ones. The status line also says when the swarm waits for a provider rate limit or for memory, and how long it is until the next try.
 
 While swarm mode is on, `AgentSwarm` is auto-approved. Permission rules match it by tool name only; argument patterns such as `AgentSwarm(swarm)` are not supported.
 
@@ -152,7 +152,7 @@ The progress of the swarm shows how many subagents wait in line, and the wait do
 
 A subagent whose request the provider keeps refusing is paused. It is tried again when the provider says so, or otherwise after 3 seconds, doubling each time up to one minute. Until subagents get answers again, new ones start only every 3 seconds.
 
-While the machine or Kimi Code is about to run out of memory, new subagents wait. Subagents that already run go on, and at least one is always running. Nothing else holds new subagents back, unless you set a limit yourself. The [`[swarm]`](../configuration/config-files.md#swarm) section has settings for these limits, for the longest wait before a retry and for a fixed wait between starts.
+While the machine or Kimi Code is about to run out of memory, new subagents wait. Subagents that already run go on, and at least one is always running. Apart from that and a provider that refuses requests, nothing holds new subagents back, unless you set a limit yourself. The [`[swarm]`](../configuration/config-files.md#swarm) section has settings for these limits, for the longest wait before a retry and for a fixed wait between starts.
 
 Set `KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY` to a positive integer to cap how many subagents run at the same time, or leave it unset for no cap. A value that is not a positive integer makes the `AgentSwarm` call fail immediately.
 

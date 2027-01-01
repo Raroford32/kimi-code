@@ -780,6 +780,12 @@ describe('the progress of a swarm', () => {
     expect(latest()).toEqual({ queued: 3, running: 2, completed: 1, waitReason: 'launch_pacing', nextAttemptAt: 1400 });
     hostPressure.set('full');
     await pass(0);
+    expect(latest()).toEqual({ queued: 3, running: 2, completed: 1, waitReason: 'low_memory' });
+    hostPressure.set('filling');
+    await pass(0);
+    expect(latest()).toEqual({ queued: 3, running: 2, completed: 1, waitReason: 'low_memory' });
+    hostPressure.set('slow');
+    await pass(0);
     expect(latest()).toEqual({ queued: 3, running: 2, completed: 1, waitReason: 'host_pressure' });
     hostPressure.set('none');
     swarm.latest(2).refuse();
