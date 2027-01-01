@@ -154,6 +154,7 @@ kimi
 | `KIMI_CODE_SESSION_IDLE_RECLAIM_MS` | `kimi web` 会话空闲多久（毫秒）后从内存卸载；之后访问会自动恢复（默认 `1800000`；`0` 表示不卸载） | 非负整数；非法值会立即失败 |
 | `KIMI_CODE_SERVER_MAX_HEAP_MB` | `kimi web` 服务自身数据（会话、运行中的 Agent 等）最多使用多少内存（MB）。如果服务因为 [内存用尽](../guides/web.md#服务内存用尽了怎么办) 而停止，可以调大。默认是机器内存的一半；在容器或 systemd 单元里，是其内存上限的一半。通过 `NODE_OPTIONS` 设置的上限会取代默认值，这个变量又优先于两者。`0` 表示沿用 Node.js 的默认值（最多约 4 GB）。Agent 运行的命令不受影响 | 非负整数；非法值会立即失败 |
 | `KIMI_CODE_SERVER_COMMAND_PRIORITY` | 在 Linux 和 macOS 上，`kimi web` 里 Agent 运行的命令是否给服务让路。`low`（默认）时命令仍会用满空闲的 CPU 核心，但服务优先获得 CPU；在 Linux 上内存用尽时，系统也会先结束命令，再轮到服务。`normal` 时服务和命令同等对待 | `low` 或 `normal`；非法值会立即失败 |
+| `UV_THREADPOOL_SIZE` | Kimi Code 用于文件操作和域名解析的线程数。线程较多时，大量 Agent 同时工作也不会因为磁盘慢而互相等待。默认每个 CPU 4 个，最少 `64`，最多 `1024`，Agent 运行的命令不会带上这个变量。自行设置的值也会传给这些命令 | 正整数，最大 `1024` |
 | `KIMI_CODE_BACKGROUND_KEEP_ALIVE_ON_EXIT` | 会话关闭或退出时是否保留本机上仍在运行的后台 `Bash` 命令，优先级高于 `config.toml`。默认会停止它们 | 真值：`1`/`true`/`yes`/`on`；假值：`0`/`false`/`no`/`off` |
 | `KIMI_CODE_BACKGROUND_BASH_TASK_TIMEOUT_S` | 后台 `Bash` 任务的默认超时（秒），也用于前台命令转入后台后的重新计时，优先级高于 `[task] bash_task_timeout_s`；`0` 或未设置表示无超时 | 非负整数；非法值被忽略 |
 | `KIMI_CODE_BACKGROUND_PRINT_BACKGROUND_MODE` | `kimi -p` 主轮次结束后仍有后台任务待处理时的行为，优先级高于 `[task] print_background_mode` | `exit`、`drain` 或 `steer`；非法值被忽略 |

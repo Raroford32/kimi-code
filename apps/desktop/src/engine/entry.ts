@@ -1,5 +1,7 @@
 import { createRequire } from 'node:module';
 
+import { startFileThreads } from '@moonshot-ai/agent-core-v2/host-process';
+
 import type { EngineHost } from './engine-host';
 import { bridgeEngineLog, serveEngineBridge } from './host-bridge';
 import { utilityParentPort } from './rpc';
@@ -21,6 +23,8 @@ function exitWithParent(parentPid: number, engine: EngineHost): void {
   }, PARENT_CHECK_INTERVAL_MS);
   timer.unref();
 }
+
+startFileThreads();
 
 const parentPort = (process as NodeJS.Process & { readonly parentPort?: ParentPort }).parentPort;
 if (parentPort === undefined) throw new Error('The Kimi Code engine must run in an Electron utility process');
