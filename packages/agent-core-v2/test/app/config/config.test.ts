@@ -2622,7 +2622,7 @@ describe('swarm config section', () => {
     { key: 'retry_budget_ms', field: 'retryBudgetMs', env: SWARM_RETRY_BUDGET_ENV, byDefault: undefined },
     { key: 'max_heap_percent', field: 'maxHeapPercent', env: SWARM_MAX_HEAP_PERCENT_ENV, byDefault: 70, invalid: [...INVALID, '101'] },
     { key: 'min_available_memory_mb', field: 'minAvailableMemoryMb', env: SWARM_MIN_AVAILABLE_MEMORY_ENV, byDefault: undefined },
-    { key: 'max_loop_delay_ms', field: 'maxLoopDelayMs', env: SWARM_MAX_LOOP_DELAY_ENV, byDefault: 250 },
+    { key: 'max_loop_delay_ms', field: 'maxLoopDelayMs', env: SWARM_MAX_LOOP_DELAY_ENV, byDefault: 0 },
   ] satisfies SwarmSettingCase[])('$key', ({ key, field, env: name, byDefault, invalid = INVALID }: SwarmSettingCase) => {
     it('has a default, takes 0 and other whole numbers from config.toml, and lets the env var win', async () => {
       const unset = await createConfig({});
@@ -2687,7 +2687,7 @@ describe('swarm config section', () => {
       stopGraceMs: 15_000,
       retryMaxDelayMs: 60_000,
       maxHeapPercent: 70,
-      maxLoopDelayMs: 250,
+      maxLoopDelayMs: 0,
     });
 
     disposables.dispose();

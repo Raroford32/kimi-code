@@ -51,8 +51,8 @@ export const SWARM_MAX_HEAP_PERCENT_ENV = 'KIMI_CODE_SWARM_MAX_HEAP_PERCENT';
 
 export const SWARM_MIN_AVAILABLE_MEMORY_ENV = 'KIMI_CODE_SWARM_MIN_AVAILABLE_MEMORY_MB';
 
-// With 127 members at work, delays in a healthy server stayed below this. The limit applies to the longest one within a second.
-export const DEFAULT_SWARM_MAX_LOOP_DELAY_MS = 250;
+// Off. A server that reacts late still starts new subagents faster than one that holds them back.
+export const DEFAULT_SWARM_MAX_LOOP_DELAY_MS = 0;
 
 export const SWARM_MAX_LOOP_DELAY_ENV = 'KIMI_CODE_SWARM_MAX_LOOP_DELAY_MS';
 
