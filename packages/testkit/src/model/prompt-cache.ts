@@ -132,11 +132,14 @@ export function pickedFields(record: Readonly<Record<string, unknown>>, keys: re
 }
 
 export class PromptCacheLedger {
+  private readonly options: PromptCacheLedgerOptions;
   private readonly observations: Observation[] = [];
   private readonly expectations: Expectation[] = [];
   private readonly allowances = new Map<number, string>();
 
-  constructor(private readonly options: PromptCacheLedgerOptions = {}) {}
+  constructor(options: PromptCacheLedgerOptions = {}) {
+    this.options = options;
+  }
 
   observe(source: ObservedRequest, prefix: PromptPrefix): void {
     const thread: Thread = { protocol: source.protocol, cacheKey: prefix.cacheKey, model: prefix.model };

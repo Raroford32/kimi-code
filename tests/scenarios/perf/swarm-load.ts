@@ -8,6 +8,7 @@ import { kimiCliCommand, repoPath } from '@moonshot-ai/testkit/fixtures';
 import { runSwarmLoad, STANDARD_MEMBER, topFunctions, type SwarmLoad, type SwarmLoadResult } from '@moonshot-ai/testkit/load';
 
 const MINUTE = 60_000;
+const PROVIDERS = ['kimi', 'openai', 'openai_responses', 'anthropic', 'google-genai'] as const;
 const SLICE_MS = 20_000;
 const LONG_HISTORY = { work: 'reading', toolSteps: 44, firstTokenMs: 3_000, deltasPerStep: 50, command: { lines: 55, lineBytes: 200, intervalMs: 5 } } as const;
 const EVERY_MEMBER_LOGS = { ...STANDARD_MEMBER.log, every: 1, intervalMs: 2.6 };
@@ -20,6 +21,7 @@ const LOADS: Readonly<Record<string, SwarmLoad>> = {
   '1000': { members: 1_000 },
   project: { members: 127, member: { work: 'project', toolSteps: 12, firstTokenMs: 6_500, compile: { cpuSeconds: 0.5, memoryMiB: 60 } } },
   capped: { members: 127, maxStreams: 30, member: { work: 'project', toolSteps: 6, firstTokenMs: 6_500, compile: { cpuSeconds: 0.5, memoryMiB: 60 } } },
+  queued: { members: 127, worksOnAtOnce: 16, member: { toolSteps: 1, firstTokenMs: 39_000 } },
   rounds: { members: 127, rounds: [127, 127, 127, 127] },
   steps: { members: 127, rounds: Array.from({ length: 30 }, () => 127), member: { toolSteps: 3, firstTokenMs: 300, deltasPerStep: 20 }, limitMs: 60 * MINUTE },
   resume: { members: 48, resumes: 2 },
@@ -43,6 +45,7 @@ const { values, positionals } = parseArgs({
     label: { type: 'string', default: 'current' },
     env: { type: 'string', multiple: true, default: [] },
     members: { type: 'string' },
+    provider: { type: 'string' },
     'cpu-slices': { type: 'boolean', default: false },
     'cpu-profile': { type: 'boolean', default: false },
     'heap-snapshot': { type: 'boolean', default: false },
@@ -54,6 +57,8 @@ const { values, positionals } = parseArgs({
 async function measure(names: readonly string[]): Promise<void> {
   const unknown = names.filter((name) => LOADS[name] === undefined);
   if (unknown.length > 0) throw new Error(`Unknown load ${unknown.join(', ')}; choose from ${Object.keys(LOADS).join(', ')}`);
+  const provider = PROVIDERS.find((type) => type === values.provider);
+  if (values.provider !== undefined && provider === undefined) throw new Error(`Unknown provider ${values.provider}; choose from ${PROVIDERS.join(', ')}`);
   const out = resolve(values.out ?? repoPath('.tmp', 'swarm-load', values.label));
   await mkdir(out, { recursive: true });
   const command = values.entry === undefined ? kimiCliCommand('dist') : { entry: resolve(values.entry) };
@@ -63,10 +68,10 @@ async function measure(names: readonly string[]): Promise<void> {
   process.on('SIGTERM', () => stop.abort());
   for (const load of names) {
     const members = values.members === undefined ? LOADS[load]!.members : Number(values.members);
-    const name = members === LOADS[load]!.members ? load : `${load}-${members}`;
+    const name = [load, ...(members === LOADS[load]!.members ? [] : [members]), ...(provider === undefined ? [] : [provider])].join('-');
     const { result, series, results, cpuProfile } = await runSwarmLoad({
       name,
-      load: { ...LOADS[load]!, members, rounds: LOADS[load]!.rounds?.map((round) => (values.members === undefined ? round : members)) },
+      load: { ...LOADS[load]!, provider, members, rounds: LOADS[load]!.rounds?.map((round) => (values.members === undefined ? round : members)) },
       command,
       env: { KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS: String(members), ...Object.fromEntries(values.env.map((entry) => [entry.slice(0, entry.indexOf('=')), entry.slice(entry.indexOf('=') + 1)])) },
       cpuProfile: values['cpu-profile'],
@@ -142,6 +147,10 @@ const METRICS: readonly (readonly [string, (result: SwarmLoadResult) => Shown])[
   ['first launch s', (result) => (result.rounds[0]?.firstLaunchMs ?? 0) / 1_000],
   ['last launch s', (result) => (last(result)?.lastLaunchMs ?? 0) / 1_000],
   ['completions per minute', (result) => last(result)?.completionsPerMinute],
+  ['requests open at most', (result) => result.model.peakStreams],
+  ['requests sent twice', (result) => last(result)?.account.model.sentAgain],
+  ['longest wait for a first token s', (result) => result.model.longestWaitMs / 1_000],
+  ['output limits', (result) => Object.entries({ ...result.model.outputLimits }).map(([limit, requests]) => `${requests}x ${limit}`).join(', ')],
   ['peak active members', (result) => Math.max(0, ...result.rounds.map((round) => round.peakActive))],
   ['reported (last round)', (result) => counted(result, (account) => account.model.reported)],
   ['parent sees rows', (result) => counted(result, (account) => account.result?.rows ?? 0)],

@@ -65,6 +65,7 @@ pnpm exec tsx tests/scenarios/perf/swarm-load.ts --compare /tmp/swarm/before /tm
 ```
 
 - 不写负载名就跑全部，要几个小时。不传 `--entry` 就用当前构建的 `apps/kimi-code/dist/main.mjs`。`--members <人数>` 改大小，多轮的负载每一轮都用这个人数。`--env 名称=值` 给服务加环境变量，可以重复。中途按 Ctrl-C，它先停掉服务和假模型再退出，不写这一份结果。
+- `--provider <类型>` 让每种负载改用另一种协议：`kimi`（默认）、`openai`、`openai_responses`、`anthropic`、`google-genai`。结果里的 `output limits` 是每个请求带的输出上限，`requests sent twice` 是同一步发了两次的请求。
 - `--keep-data` 把服务的数据目录（会话和日志）留在 `<负载名>.data` 里。`node scripts/swarm-times.mjs --home <这个目录>` 从会话算出每个 swarm 的时间花在哪里，对真实的 `~/.kimi-code` 也能用。
 
 | 负载 | 内容 |
@@ -72,6 +73,7 @@ pnpm exec tsx tests/scenarios/perf/swarm-load.ts --compare /tmp/swarm/before /tm
 | `32`、`127`、`256`、`512`、`1000` | 这么多成员，每人 10 次模型请求，32 人里有一人打印 8 MiB 日志 |
 | `project` | 127 个成员，第一个 token 要等 3 到 10 秒，命令有快的、单线程的、每个 CPU 一个进程的，也有基本在等待的 |
 | `capped` | 同样的命令，但模型同时只接受 30 个请求，其余的回 429，和有并发上限的套餐一样 |
+| `queued` | 127 个成员，模型收下所有请求，但同时只处理 16 个，其余的在它自己的队列里等，和自建的推理服务一样。每个请求约 6 分钟后才有第一个 token |
 | `rounds`、`resume` | 连续四轮 127 个新成员；48 个成员，再恢复两次 |
 | `steps` | 连续 30 轮 127 个新成员，每人 4 次模型请求，看会话越来越长时每一轮是否变慢 |
 | `parent-failure`、`cancel`、`reconnect`、`rate-limit` | 40 个成员，中途取消目标、取消回合、断开页面 4 秒，或者让模型连续三分钟回 429 |
