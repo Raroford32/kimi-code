@@ -1545,6 +1545,22 @@ describe('tool parameter schemas', () => {
     expectObjectParameters();
   });
 
+  it('shares the schema of each built-in tool among all agents, so that hundreds of them do not each compile a check of its arguments', async () => {
+    ctx = await openTestAgent();
+    const lifecycle = ctx.get(IAgentLifecycleService);
+    const registries = await Promise.all([1, 2].map(async () => {
+      const { agentId } = await lifecycle.create();
+      return lifecycle.handleOf(agentId)!.accessor.get(IAgentToolRegistryService);
+    }));
+    const names = registries[0]!.listReferences().map(({ name }) => name);
+    expect(names).toEqual(expect.arrayContaining(['Bash', 'Read', 'Edit', 'Grep']));
+    const own = names.filter((name) => {
+      const [one, other] = registries.map((registry) => registry.resolve(name)!.parameters);
+      return one !== other;
+    });
+    expect(own).toEqual([]);
+  });
+
   it('normalizes missing object type and properties when registering external tool schemas', async () => {
     ctx = await openTestAgent();
     const registry = ctx.get(IAgentToolRegistryService);

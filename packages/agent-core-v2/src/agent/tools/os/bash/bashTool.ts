@@ -48,7 +48,7 @@ import { trackCommandStop } from './commandStops';
 import {
   BASH_INTERRUPTED_BY_USER,
   type BashInput,
-  createBashInputSchema,
+  BashInputSchema,
   DEFAULT_TIMEOUT_S,
   IBashTool,
   isBashUserCancellation,
@@ -102,7 +102,7 @@ async function disposeProcess(proc: IHostProcess): Promise<void> {
 export class BashTool implements IBashTool {
   declare readonly _serviceBrand: undefined;
   readonly name = 'Bash' as const;
-  readonly parameters: Record<string, unknown> = toInputJsonSchema(createBashInputSchema());
+  readonly parameters: Record<string, unknown> = toInputJsonSchema(BashInputSchema);
 
   constructor(
     @IAgentEnvironmentService private readonly environment: IAgentEnvironmentService,
