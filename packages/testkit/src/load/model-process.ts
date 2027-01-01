@@ -56,6 +56,7 @@ let deltas = 0;
 let requestBytes = 0;
 let largestRequest = 0;
 let longestWaitMs = 0;
+let refusedLimits = 0;
 
 const now = (): number => performance.timeOrigin + performance.now();
 
@@ -88,6 +89,13 @@ async function answer(request: IncomingMessage, response: ServerResponse): Promi
   const json: unknown = JSON.parse(body.toString('utf8'));
   const { messages } = codec.parseRequest(json, path);
   const main = mainAt(messages);
+  const limit = outputLimitIn(json);
+  const promptTokens = Math.ceil(body.byteLength / BYTES_PER_TOKEN);
+  if (spec.strictWindow !== undefined && promptTokens + (limit ?? 0) > spec.strictWindow) {
+    refusedLimits += 1;
+    fail(response, codec, { status: 400, message: `This model's maximum context length is ${spec.strictWindow} tokens. However, you requested ${promptTokens + (limit ?? 0)} tokens (${promptTokens} in the messages, ${limit ?? 0} in the completion). Please reduce the length of the messages or completion.` });
+    return;
+  }
   if (main !== undefined) {
     mainRequests += 1;
     countOutputLimit('main', json);
@@ -116,11 +124,20 @@ async function answer(request: IncomingMessage, response: ServerResponse): Promi
   }
   if (at.step <= member.askedStep) member.sentAgain += 1;
   member.askedStep = Math.max(member.askedStep, at.step);
-  stream(response, memberReply(codec, at.tag, at.step, spec.member, Math.ceil(body.byteLength / BYTES_PER_TOKEN)), member, at.step);
+  stream(response, memberReply(codec, at.tag, at.step, spec.member, promptTokens), member, at.step);
+}
+
+function requestFields(body: unknown): Readonly<Record<string, unknown>> {
+  return { ...asRecord(body), ...asRecord(asRecord(body)['generationConfig']) };
+}
+
+function outputLimitIn(body: unknown): number | undefined {
+  const fields = requestFields(body);
+  return OUTPUT_LIMITS.map((name) => fields[name]).find((value) => typeof value === 'number');
 }
 
 function countOutputLimit(role: string, body: unknown): void {
-  const fields = { ...asRecord(body), ...asRecord(asRecord(body)['generationConfig']) };
+  const fields = requestFields(body);
   const sent = OUTPUT_LIMITS.filter((name) => fields[name] !== undefined).map((name) => `${name}=${String(fields[name])}`);
   const label = `${role} ${sent.length === 0 ? 'none' : sent.join(' ')}`;
   outputLimits.set(label, (outputLimits.get(label) ?? 0) + 1);
@@ -174,6 +191,13 @@ function working(): number {
   return [...streams].filter(({ dueAt }) => dueAt !== undefined).length;
 }
 
+function goAway(ms: number): void {
+  const { port } = server.address() as AddressInfo;
+  server.close();
+  server.closeAllConnections();
+  setTimeout(() => server.listen(port, '127.0.0.1'), ms);
+}
+
 function workOnNext(): void {
   let free = (spec.worksOnAtOnce ?? Number.POSITIVE_INFINITY) - working();
   for (const entry of streams) {
@@ -223,6 +247,7 @@ function stats(): LoadModelStats {
     working: working(),
     peakStreams,
     outputLimits: Object.fromEntries(outputLimits),
+    refusedLimits,
     longestWaitMs,
     mainResults,
     memberRequests,
@@ -241,6 +266,9 @@ process.on('message', (command: LoadModelCommand) => {
     case 'rate-limit':
       rateLimit = command.limit;
       rateLimitFrom = now();
+      break;
+    case 'outage':
+      goAway(command.forMs);
       break;
     default: {
       const unknown: never = command;
