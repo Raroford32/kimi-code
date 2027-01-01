@@ -600,7 +600,7 @@ const UNPARSED_BODIES = [
   { status: 429, body: htmlPage('429 Too Many Requests'), message: '429 Too Many Requests', kind: 'rate_limit', retryable: true },
   { status: 403, body: 'rate limit: this key cannot use the model', message: 'rate limit: this key cannot use the model', kind: 'auth', retryable: false },
   { status: 404, body: htmlPage('Page not found'), message: 'Page not found', kind: 'status', retryable: false },
-  { status: 503, body: 'overloaded', message: 'overloaded', kind: 'status', retryable: true },
+  { status: 503, body: 'overloaded', message: 'overloaded', kind: 'overloaded', retryable: true },
 ] as const;
 
 describe('error bodies that are not JSON', () => {
@@ -660,14 +660,14 @@ describe('Google error decoding', () => {
     });
     const converted = convertGoogleGenAIError(raw, 'stream');
     expect(converted).toMatchObject({
-      kind: 'status',
+      kind: 'overloaded',
       message: 'backend google business 503',
       retryable: true,
     });
     expect(converted).not.toHaveProperty('statusCode');
     expect(isRetryableError(converted)).toBe(true);
     expect(convertGoogleGenAIError(raw)).toMatchObject({
-      kind: 'status',
+      kind: 'overloaded',
       message: 'backend google business 503',
       statusCode: 503,
     });
@@ -693,7 +693,7 @@ describe('Google errors without a usable HTTP answer', () => {
       retryable: false,
     },
     { raw: Object.assign(new Error('Permission denied'), { code: 403 }), kind: 'auth', message: 'Permission denied', retryable: false, statusCode: 403 },
-    { raw: Object.assign(new Error('Try later'), { code: 503 }), kind: 'status', message: 'Try later', retryable: true, statusCode: 503 },
+    { raw: Object.assign(new Error('Try later'), { code: 503 }), kind: 'overloaded', message: 'Try later', retryable: true, statusCode: 503 },
     { raw: new Error('Unexpected end of JSON input'), kind: 'provider', message: 'GoogleGenAI error: Unexpected end of JSON input', retryable: true },
     { raw: 'aborted', kind: 'unknown', message: 'GoogleGenAI error: aborted', retryable: false },
   ])('tells a user of Gemini what failed and whether trying again can help: $message ($kind)', ({ raw, ...expected }) => {

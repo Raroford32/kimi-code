@@ -1,0 +1,5 @@
+---
+"@moonshot-ai/agent-core-v2": minor
+---
+
+Let the requests of subagents wait in line without a time limit while a provider that has answered before takes none at all, and count a 502, 521, 523 or 530 of a gateway and a refused connection as such a refusal. Retry a refused connection when the endpoint has answered before. Requests no longer give up waiting while the provider still works on one that it has not begun to answer. Compaction requests get 10 attempts by default like all others, instead of 5.

@@ -83,3 +83,44 @@ describe('an endpoint that refuses the output limit of a request', () => {
     expect(endpoint.requests()).toHaveLength(1);
   });
 });
+
+describe('an endpoint that cannot be reached', () => {
+  function unreachable(endpoint: FakeModel): { away: boolean; asked: number } {
+    const connection = { away: false, asked: 0 };
+    vi.stubGlobal('fetch', (...request: Parameters<typeof fetch>) => {
+      connection.asked += 1;
+      if (!connection.away) return endpoint.fetch(...request);
+      return Promise.reject(new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8000'), { code: 'ECONNREFUSED' }) }));
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    });
+    return connection;
+  }
+
+  it.each(PROVIDERS)('gets the request again when it has answered before, as it may only restart ($name)', async ({ type, ...provider }) => {
+    const endpoint = await startEndpoint();
+    const connection = unreachable(endpoint);
+    const agent = startAgents('http://127.0.0.1:8000/v1', { type, ...provider });
+    endpoint.lane('side').script(say('first'), say('second'));
+    expect((await agent()).type).toBe('done');
+
+    connection.away = true;
+    const asking = agent();
+    await vi.advanceTimersByTimeAsync(20_000);
+    connection.away = false;
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(await asking).toMatchObject({ type: 'done', message: { content: [{ type: 'text', text: 'second' }] } });
+  });
+
+  it('is asked only once when it has never answered, as its URL may be wrong', async () => {
+    const connection = unreachable(await startEndpoint());
+    connection.away = true;
+
+    expect(await startAgents('http://127.0.0.1:8000/v1', { type: 'openai' })()).toMatchObject({ type: 'failed', error: { kind: 'connection' } });
+    expect(connection.asked).toBe(1);
+  });
+});

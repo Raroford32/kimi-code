@@ -25,6 +25,7 @@ import {
 } from '@moonshot-ai/core/llm/response';
 import type { LlmResponseValidator } from '@moonshot-ai/core/llm/policy/policy';
 import type { LlmRecovery } from '@moonshot-ai/core/llm/policy/recovery';
+import { DEFAULT_MAX_RETRY_ATTEMPTS } from '@moonshot-ai/core/llm/policy/retry';
 import { onAbort } from '@moonshot-ai/core/utils/abort';
 import { retryBackoffDelay } from '#/_base/utils/retry';
 import { IAgentLoopService, type LoopSuspensionBarrier } from '#/agent/loop/loop';
@@ -121,7 +122,6 @@ import {
 } from './types';
 import { Emitter, type Event } from '#/_base/event';
 
-export const MAX_COMPACTION_RETRY_ATTEMPTS = 5;
 // A summary that was cut off with this much room was not short of room, so compacting less history would not help.
 const AMPLE_SUMMARY_ROOM_TOKENS = 128 * 1024;
 const OVERFLOW_CONTEXT_SAFETY_RATIO = 0.85;
@@ -1081,7 +1081,7 @@ export class AgentFullCompactionService extends Service implements IAgentFullCom
 
       const instruction = renderCompactionInstruction({ customInstruction: data.instruction });
 
-      const maxAttempts = resolvedModel.compactionMaxAttempts ?? MAX_COMPACTION_RETRY_ATTEMPTS;
+      const maxAttempts = resolvedModel.compactionMaxAttempts ?? DEFAULT_MAX_RETRY_ATTEMPTS;
       const instructionMessage = createUserMessage(instruction);
       const instructionTokens = this.estimateHistoryMessage(instructionMessage, keepThinking);
       const toolStubTokens = this.estimateHistoryMessages(cut.toolStubs, keepThinking);

@@ -155,9 +155,14 @@ it('does not hold the others back because of a single refusal', async () => {
   expect(provider.open).toBe(8);
 });
 
-it('notices that the provider is full also when the last refusal comes back first', async () => {
+it.each<LlmErrorMessage>([
+  RATE_LIMIT,
+  OVERLOADED,
+  { kind: 'status', message: 'Bad Gateway', statusCode: 502, ...NO_DETAILS },
+  { kind: 'connection', message: 'connect ECONNREFUSED 127.0.0.1:8000', retryable: false },
+])('notices that the provider takes no more when it says "$message", also when the last refusal comes back first', async (refusal) => {
   let delay = 1;
-  const provider = new Provider(atMost(3), new RequestAdmission(), RATE_LIMIT, () => (delay -= 0.2));
+  const provider = new Provider(atMost(3), new RequestAdmission(), refusal, () => (delay -= 0.2));
   for (let request = 0; request < 6; request += 1) void provider.ask();
   await pass(ROUND_TRIP_MS);
   void provider.ask();
@@ -269,7 +274,7 @@ describe('a provider that refuses everything', () => {
     expect(await provider.averageOpen(MINUTE)).toBeGreaterThan(110);
   });
 
-  it('lets nobody wait for longer than a request asks again by itself', async () => {
+  it('lets nobody wait for longer than a request asks again by itself when it has never answered', async () => {
     const provider = new Provider(() => false);
     const ended: Ending[] = [];
     for (let request = 0; request < 20; request += 1) void provider.ask().then((ending) => ended.push(ending));
@@ -279,14 +284,30 @@ describe('a provider that refuses everything', () => {
     expect(ended).toEqual(Array.from({ length: 20 }, () => 'given up'));
   });
 
-  it('does not end the waits while it still works on a long answer', async () => {
+  it.each([
+    { work: 'writes a long answer', ms: [SECOND, 10 * MINUTE] as const },
+    { work: 'has not begun with an answer', ms: [10 * MINUTE, SECOND] as const },
+  ])('does not end the waits while it still $work', async ({ ms }) => {
     const provider = new Provider(atMost(1));
     const ended: Ending[] = [];
     for (let request = 0; request < 5; request += 1) {
-      void provider.ask({ ms: [SECOND, 10 * MINUTE] }).then((ending) => ended.push(ending));
+      void provider.ask({ ms, background: request % 2 === 0 }).then((ending) => ended.push(ending));
     }
-    await pass(51 * MINUTE);
+    await pass(52 * MINUTE);
     expect(ended).toEqual(Array.from({ length: 5 }, () => 'answered'));
+  });
+
+  it('gets every request of a subagent when it is back, even after an hour', async () => {
+    let away = false;
+    const provider = new Provider(() => !away);
+    const working = work(provider, { agents: 20, requests: 10 });
+    await pass(30 * SECOND);
+    away = true;
+    await pass(60 * MINUTE);
+    expect(provider.open).toBe(0);
+    away = false;
+    await timeOf(working);
+    expect(provider.sent - provider.refused).toBe(20 * 10);
   });
 
   it('is asked at once for what a person waits for, and again after the usual pauses', async () => {

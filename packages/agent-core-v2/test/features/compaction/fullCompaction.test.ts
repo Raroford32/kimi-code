@@ -19,7 +19,7 @@ import { createUserMessage, type Message } from '@moonshot-ai/core/llm/message';
 
 import { type TokenUsage } from '@moonshot-ai/core/llm/usage';
 import { userCancellationReason } from '#/_base/utils/abort';
-import { afterEach, describe, expect, it, test as base, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, test as base, vi } from 'vitest';
 
 import { compactionRequestUsedTokens } from '#/features/compaction/compactionBudget';
 import { projectCompactionBoundaryMessages } from '#/features/compaction/compactionBoundary';
@@ -137,6 +137,8 @@ const EXACT_COMPACTION_PROFILE: ResolvedAgentProfile = normalizeAgentProfile({
   systemPrompt: (context) => `cwd:${context.cwd ?? ''}`,
   tools: ['Read', 'Write', 'Skill'],
 });
+
+const FIVE_ATTEMPTS = { providers: {}, loopControl: { compactionMaxAttempts: 5 } };
 
 describe('compaction request budget', () => {
   const usage: TokenUsage = { inputOther: 800, inputCacheRead: 100, inputCacheCreation: 0, output: 100 };
@@ -1450,7 +1452,7 @@ describe('FullCompaction', () => {
     const records: TelemetryRecord[] = [];
     const thinkingOnly = finishWith(null, withUsage(null, think('Still only thinking, no summary produced.')));
     model().lane('compaction').script(held('first-response', thinkingOnly), thinkingOnly, thinkingOnly, thinkingOnly, thinkingOnly);
-    const ctx = await openTestAgent({ model: model(), telemetry: recordingTelemetry(records) });
+    const ctx = await openTestAgent({ model: model(), telemetry: recordingTelemetry(records), initialConfig: FIVE_ATTEMPTS });
     ctx.configure({
       provider: CATALOGUED_PROVIDER,
       modelCapabilities: CATALOGUED_MODEL_CAPABILITIES,
@@ -1603,7 +1605,7 @@ describe('FullCompaction', () => {
       networkError(),
       networkError(),
     );
-    const ctx = await openTestAgent({ model: model(), telemetry: recordingTelemetry(records) });
+    const ctx = await openTestAgent({ model: model(), telemetry: recordingTelemetry(records), initialConfig: FIVE_ATTEMPTS });
     ctx.configure({
       provider: CATALOGUED_PROVIDER,
       modelCapabilities: CATALOGUED_MODEL_CAPABILITIES,
@@ -1702,7 +1704,7 @@ describe('FullCompaction', () => {
     const records: TelemetryRecord[] = [];
     const brokenSummary = { ...disconnect(say('partial summary')), headers: { 'x-trace-id': 'trace-mid-stream' } };
     model().lane('compaction').script(held('first-response', brokenSummary), brokenSummary, brokenSummary, brokenSummary, brokenSummary);
-    const ctx = await openTestAgent({ model: model(), telemetry: recordingTelemetry(records) });
+    const ctx = await openTestAgent({ model: model(), telemetry: recordingTelemetry(records), initialConfig: FIVE_ATTEMPTS });
     ctx.configure({
       provider: CATALOGUED_PROVIDER,
       modelCapabilities: CATALOGUED_MODEL_CAPABILITIES,
@@ -1869,7 +1871,7 @@ describe('FullCompaction', () => {
       networkError(),
       networkError(),
     );
-    const ctx = await openTestAgent({ model: model(), telemetry: recordingTelemetry(records) });
+    const ctx = await openTestAgent({ model: model(), telemetry: recordingTelemetry(records), initialConfig: FIVE_ATTEMPTS });
     ctx.configure({
       provider: CATALOGUED_PROVIDER,
       modelCapabilities: CATALOGUED_MODEL_CAPABILITIES,
@@ -1945,6 +1947,22 @@ describe('FullCompaction', () => {
     await failed;
     expect(model().requests('compaction')).toHaveLength(1);
     expect(ctx.context.history()).toEqual(before);
+  });
+
+  it('asks for a summary as often as for any other answer', async () => {
+    model().lane('compaction').script(...Array.from({ length: 9 }, () => networkError()), say('Summary after an outage.'));
+    const ctx = await openTestAgent({ model: model() });
+    ctx.configure({ provider: CATALOGUED_PROVIDER, modelCapabilities: CATALOGUED_MODEL_CAPABILITIES });
+    ctx.appendExchange(1, 'old user one', 'old assistant one', 20);
+    ctx.appendExchange(2, 'recent user two', 'recent assistant two', 80);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    let done = false;
+    void ctx.once('compaction.completed').then(() => { done = true; });
+
+    await ctx.rpc.beginCompaction({});
+    while (!done) await vi.advanceTimersByTimeAsync(1000);
+    expect(model().requests('compaction')).toHaveLength(10);
   });
 
   it('honors loopControl.compactionMaxAttempts for retryable generation failures', async () => {
@@ -5324,7 +5342,7 @@ describe('FullCompaction request window', () => {
   function appendNearWindowHistory(ctx: TestAgentContext): void {
     ctx.appendExchange(1, 'old user one', `old assistant one ${'a'.repeat(200_000)}`, 14_000);
     ctx.appendExchange(2, 'mid user two', `mid assistant two ${'b'.repeat(80_000)}`, 20_000);
-    ctx.appendExchange(3, 'recent user three', `recent assistant three ${'c'.repeat(1_000)}`, 36_000);
+    ctx.appendExchange(3, 'recent user three', `recent assistant three ${'c'.repeat(1_000)}`, 62_000);
   }
 
   it('sends the full history on the first request when it already fits the budget', async () => {
@@ -5803,10 +5821,9 @@ describe('FullCompaction default-threshold invariants', () => {
     const window = 262_144;
     const waterline = Math.min(
       window * DEFAULT_COMPACTION_CONFIG.triggerRatio,
-      window - DEFAULT_COMPACTION_CONFIG.reservedContextSize,
+      window - 50_000,
     );
     expect(DEFAULT_COMPACTION_CONFIG.triggerRatio).toBe(0.85);
-    expect(DEFAULT_COMPACTION_CONFIG.reservedContextSize).toBe(50_000);
     const ctx = await openTestAgent({ model: model(), initialConfig: { providers: {} } });
     ctx.configure({
       provider: CATALOGUED_PROVIDER,
@@ -5840,7 +5857,7 @@ describe('FullCompaction default-threshold invariants', () => {
     const autoTokensAfter = ctx.get(IAgentStateService).get(fullCompactionLastCompactedTokenCountKey);
     expect(autoTokensAfter).not.toBeNull();
     expect(autoTokensAfter!).toBeLessThanOrEqual(waterline);
-    expect(autoTokensAfter!).toBeLessThan(window - DEFAULT_COMPACTION_CONFIG.reservedContextSize + 1);
+    expect(autoTokensAfter!).toBeLessThan(window - 50_000 + 1);
     expect(mainAfterAuto.view.messages[0]?.text).toBe('FIRST-ANCHOR');
     expect(mainAfterAuto.view.messages.at(-1)?.text).toBe('LATEST-AUTO-QUESTION');
 
