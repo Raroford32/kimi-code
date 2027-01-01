@@ -95,7 +95,7 @@ api_key = "sk-xxxxx"
 
 - 默认 `base_url`：跟随 Anthropic SDK 默认值
 - 凭证键名：`ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL`
-- 默认 `max_tokens`：按模型自动推断。如需覆盖，在模型别名上设 `max_output_size`
+- 默认 `max_tokens`：Claude 模型使用已知的输出上限，其他模型使用上下文窗口中剩余的全部空间。如需覆盖，在模型别名上设 [`max_output_size`](./config-files.md#输出上限)
 
 ```toml
 [providers.anthropic]
@@ -106,7 +106,7 @@ api_key = "sk-ant-xxxxx"
 provider = "anthropic"
 model = "claude-opus-4-7"
 max_context_size = 200000
-# max_output_size = 32000  # 可选，省略时使用模型推断的默认值
+# max_output_size = 32000  # 可选，省略时使用默认值
 ```
 
 ## `openai`

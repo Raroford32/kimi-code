@@ -136,7 +136,7 @@ Complete variable list:
 | `KIMI_MODEL_MAX_CONTEXT_SIZE` | No | Maximum context length (tokens) | `262144` (256 K) |
 | `KIMI_MODEL_CAPABILITIES` | No | Comma-separated capability tags, unioned with auto-detected capabilities | `image_in,thinking` |
 | `KIMI_MODEL_DISPLAY_NAME` | No | Name shown in `/model` | Falls back to `KIMI_MODEL_NAME` |
-| `KIMI_MODEL_MAX_OUTPUT_SIZE` | No | Per-request output cap (`anthropic` only); when set, overrides the built-in Claude ceiling | Model default |
+| `KIMI_MODEL_MAX_OUTPUT_SIZE` | No | Per-request output cap, same as [`max_output_size`](./config-files.md#output-limit); overrides the known maximum of a Claude model | No cap of its own |
 | `KIMI_MODEL_REASONING_KEY` | No | Reasoning field name override (`openai` only) | Auto-detected |
 | `KIMI_MODEL_THINKING_EFFORT` | No | Thinking effort level: `low`/`medium`/`high`/`xhigh`/`max` | — |
 | `KIMI_MODEL_ADAPTIVE_THINKING` | No | Force adaptive thinking on or off (`anthropic` only) | Inferred from model name |
@@ -213,7 +213,7 @@ Switches that control the behavior of subsystems such as telemetry, background t
 | `KIMI_WEB_FETCH_API_KEY` | Web fetch (`FetchURL`) service API key; replaces both the configured key and the OAuth credential | Non-blank string; blank values are ignored |
 | `KIMI_CODE_EXPERIMENTAL_FLAG` | Enable all Beta features for this process (persistent equivalent: `beta = true` under `[experimental.cli]` or `[experimental.desktop]` in `config.toml`; individual `KIMI_CODE_EXPERIMENTAL_<NAME>` variables take precedence, `Experimental`-tier features are not enabled, and the desktop app ignores `KIMI_CODE_EXPERIMENTAL_*` from login-shell profiles) | `1`, `true`, `yes`, `on` |
 | `KIMI_SHELL_PATH` | Select Bash on Windows. When unset, the CLI and desktop app look for Git Bash. The desktop app uses bundled Bash if Git Bash is missing, fails its startup check, or Windows uses a custom temporary directory. | Absolute path to `bash.exe` |
-| `KIMI_MODEL_MAX_COMPLETION_TOKENS` | Hard cap on `max_completion_tokens` per LLM step; applies to the `kimi` provider only | Positive integer; `0` or negative disables clamping |
+| `KIMI_MODEL_MAX_COMPLETION_TOKENS` | Hard cap on the output tokens of each LLM request, for every provider | Positive integer; with `0` or a negative number, no cap is sent where the protocol allows that |
 | `KIMI_MODEL_TEMPERATURE` | Sampling temperature for every request; `kimi` provider only (global, independent of `KIMI_MODEL_NAME`) | Number, e.g. `0.3` |
 | `KIMI_MODEL_TOP_P` | Nucleus-sampling `top_p` for every request; `kimi` provider only (global) | Number, e.g. `0.95` |
 | `KIMI_MODEL_THINKING_EFFORT` | Force a thinking effort (`thinking.effort`), bypassing the model's declared `support_efforts`; `kimi` provider only | An effort value, e.g. `max` |

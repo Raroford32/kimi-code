@@ -4038,7 +4038,7 @@ describe('FullCompaction', () => {
     const compactionMaxCompletionTokens = model().requests('compaction').map(maxCompletionTokens);
 
     expect(model().requests().length).toBe(3);
-    expect(compactionMaxCompletionTokens).toEqual([128 * 1024]);
+    expect(compactionMaxCompletionTokens).toEqual([256_000]);
     expect(events).toContainEqual(
       expect.objectContaining({
         event: 'compaction.started',
@@ -4133,7 +4133,7 @@ describe('FullCompaction', () => {
     expect(compactionMaxCompletionTokens).toEqual([64_000]);
   });
 
-  it('uses default 128k hardCap when maxOutputSize is not configured', async () => {
+  it('lets a summary use the whole window when maxOutputSize is not configured', async () => {
     model().script(
       httpError(400, { message: 'Context length exceeded', requestId: 'req-default-cap' }),
       say('Recovered with default cap.'),
@@ -4153,7 +4153,7 @@ describe('FullCompaction', () => {
     const compactionMaxCompletionTokens = model().requests('compaction').map(maxCompletionTokens);
 
     expect(model().requests().length).toBe(3);
-    expect(compactionMaxCompletionTokens).toEqual([128 * 1024]);
+    expect(compactionMaxCompletionTokens).toEqual([256_000]);
   });
 
   it('ignores filtered assistant placeholders when checking the retained overflow suffix', async () => {
@@ -5606,7 +5606,7 @@ describe('FullCompaction request window', () => {
     expect(texts.some((text) => text.includes('recent user three'))).toBe(true);
     expect(texts.some((text) => text.includes('recent assistant three'))).toBe(false);
     expect(ctx.compactHistory().some((entry) => entry.role === 'assistant' && entry.text === 'recent assistant three')).toBe(true);
-    expect(maxCompletionTokens(model().requests()[0])).toBe(131_072);
+    expect(maxCompletionTokens(model().requests()[0])).toBe(1_000_000);
     const events = ctx.newEvents();
     expect(events).toContainEqual(
       expect.objectContaining({

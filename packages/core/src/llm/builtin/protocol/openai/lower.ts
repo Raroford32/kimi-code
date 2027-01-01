@@ -273,18 +273,13 @@ function encodeResponseFormat(format: ResponseFormat): Record<string, unknown> {
   };
 }
 
-const CHAT_COMPLETIONS_MAX_OUTPUT_TOKENS_CEILING = 128 * 1024;
-
 function usesMaxCompletionTokens(model: string): boolean {
   const normalized = model.toLowerCase();
   return /^o\d(?:$|[-.])/.test(normalized) || /^gpt-5(?:$|[-.])/.test(normalized);
 }
 
 function encodeMaxTokens(cap: number, model: LlmModelSpec): Partial<OpenAIParams> {
-  const capped = Math.max(1, Math.min(cap, CHAT_COMPLETIONS_MAX_OUTPUT_TOKENS_CEILING));
-  return usesMaxCompletionTokens(model.name)
-    ? { max_completion_tokens: capped }
-    : { max_tokens: capped };
+  return usesMaxCompletionTokens(model.name) ? { max_completion_tokens: cap } : { max_tokens: cap };
 }
 
 function defaultTool(tool: ToolDescription): Record<string, unknown> {

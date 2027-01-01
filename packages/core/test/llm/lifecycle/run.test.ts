@@ -125,13 +125,14 @@ describe('resolved context budget', () => {
   });
 
   it.each([
-    { maxOutputTokens: undefined, usedTokens: 800, maxTokens: undefined },
-    { maxOutputTokens: 500, usedTokens: 100, maxTokens: 500 },
-    { maxOutputTokens: 500, usedTokens: 800, maxTokens: 224 },
-    { maxOutputTokens: 500, usedTokens: 2048, maxTokens: 1 },
-  ])('clamps plain openai output cap to the remaining window with cap $maxOutputTokens and usage $usedTokens', async ({ maxOutputTokens, usedTokens, maxTokens }) => {
+    { maxOutputTokens: undefined, usedTokens: 8000, maxTokens: undefined },
+    { maxOutputTokens: 5000, usedTokens: 1000, maxTokens: 5000 },
+    { maxOutputTokens: 5000, usedTokens: 5240, maxTokens: 4760 },
+    { maxOutputTokens: 5000, usedTokens: 20_000, maxTokens: 4000 },
+    { maxOutputTokens: 500, usedTokens: 20_000, maxTokens: 500 },
+  ])('clamps plain openai output cap to the remaining window, but not to nothing, with cap $maxOutputTokens and usage $usedTokens', async ({ maxOutputTokens, usedTokens, maxTokens }) => {
     const module = testModule<never>({
-      model: { ...model, maxOutputTokens },
+      model: { ...TEST_MODEL, spec: { ...TEST_MODEL.spec, maxContextSize: 10_000 }, maxOutputTokens },
       profile,
       usedTokens,
     });

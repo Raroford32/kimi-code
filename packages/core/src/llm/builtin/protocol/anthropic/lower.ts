@@ -19,7 +19,6 @@ import {
   anthropicModelLegality,
   anthropicPatterns,
   anthropicThinkingHistoryPatterns,
-  resolveDefaultMaxTokens,
   resolveThinkingProfile,
 } from './legalize';
 import type { AnthropicOptions } from './index';
@@ -363,8 +362,16 @@ function finalizeParams(
     module.params.betaFeatures === undefined
       ? { ...module.params, betaFeatures: [INTERLEAVED_THINKING_BETA] }
       : module.params;
+  const fitting = llm.model.endpointOutputLimit === undefined ? params : withThinkingWithinLimit(params);
   const keep = llm.model.thinking?.keep;
-  return { ...module, params: keep === undefined ? params : applyThinkingKeep(params, keep) };
+  return { ...module, params: keep === undefined ? fitting : applyThinkingKeep(fitting, keep) };
+}
+
+function withThinkingWithinLimit(params: AnthropicParams): AnthropicParams {
+  const { thinking, max_tokens: limit = Infinity } = params;
+  const budget = thinking?.['budget_tokens'];
+  if (typeof budget !== 'number' || budget < limit) return params;
+  return { ...params, thinking: { ...thinking, budget_tokens: Math.floor(limit / 2) } };
 }
 
 function flatten(native: AnthropicNativeModule, module: AnthropicModule): Request {
@@ -375,7 +382,6 @@ function flatten(native: AnthropicNativeModule, module: AnthropicModule): Reques
   const params = withExtras(
     {
       model: module.model.spec.name,
-      max_tokens: resolveDefaultMaxTokens(module.model.spec.name),
       ...rest,
       system: native.system
         ? [{ type: 'text', text: native.system, cache_control: CACHE_CONTROL }]

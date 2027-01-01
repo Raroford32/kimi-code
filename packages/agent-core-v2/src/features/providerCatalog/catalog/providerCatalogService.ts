@@ -51,6 +51,7 @@ import {
   type LlmRequestPart,
 } from '@moonshot-ai/core/llm/requester';
 import { createPatientFetch } from '@moonshot-ai/core/llm/transport/patient-fetch';
+import { createOutputLimitPolicy } from '@moonshot-ai/core/llm/builtin/policy/output-limit';
 import {
   createLlmRequesterExecution,
   runLlmRequest,
@@ -249,6 +250,7 @@ export class ProviderCatalogService extends Disposable implements IProviderCatal
   private dirty = true;
   private readonly cache = new Map<string, Model>();
   private readonly detectedReasoningKeys = new Map<string, string>();
+  private readonly outputLimits = createOutputLimitPolicy();
   private readonly presets: ProviderRequesterPresets = coreProviderRequesters;
   private readonly runtimeProviders = new Map<string, RuntimeProviderRegistration>();
   private readonly knownDynamicProviders = new Set<string>();
@@ -1159,7 +1161,10 @@ export class ProviderCatalogService extends Disposable implements IProviderCatal
         providerType: model.providerType,
         providerName: model.providerName,
       },
-      policy: { admission: this.requestAdmission?.of(model.providerName) },
+      policy: {
+        admission: this.requestAdmission?.of(model.providerName),
+        ...(isKimiApiOrigin(endpoint.baseUrl ?? endpoint.defaultBaseUrl) ? {} : this.outputLimits),
+      },
     });
     const resolved = initialized.with(part ?? {});
     const spec = contentsOf(resolved).model?.spec;

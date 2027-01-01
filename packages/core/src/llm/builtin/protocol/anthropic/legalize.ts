@@ -1,6 +1,7 @@
 import type { ContentPart, Message } from '#/llm/message';
 import { SyntaxRequestFormatError } from '#/llm/protocol/errors';
 import type { ModelLegality } from '#/llm/protocol/rules/model';
+import { safeRestOfWindow } from '#/llm/protocol/rules/output-limit';
 import type { Pattern } from '#/llm/protocol/pattern';
 import type { LlmModelSpec } from '#/llm/request';
 
@@ -175,13 +176,16 @@ function lookupClaudeCeiling(version: AnthropicModelVersion): number | undefined
   return CEILING_BY_FAMILY_VERSION[`${family}-${major}`];
 }
 
-export function resolveDefaultMaxTokens(model: string, override?: number): number {
+function knownClaudeCeiling(model: string): number | undefined {
   const parsed = parseAnthropicModelVersion(model, true);
-  const ceiling = parsed === null ? undefined : lookupClaudeCeiling(parsed);
-  if (ceiling === undefined) {
-    return override ?? FALLBACK_MAX_TOKENS;
-  }
-  return override === undefined ? ceiling : Math.min(override, ceiling);
+  return parsed === null ? undefined : lookupClaudeCeiling(parsed);
+}
+
+function fillMaxTokens(spec: LlmModelSpec, usedTokens: number | undefined): number {
+  const ceiling = knownClaudeCeiling(spec.name);
+  if (ceiling !== undefined) return ceiling;
+  const usual = Math.min(FALLBACK_MAX_TOKENS, spec.maxContextSize ?? Infinity);
+  return Math.max(usual, safeRestOfWindow(spec, usedTokens) ?? 0);
 }
 
 export function matchKnownAnthropicModelProfile(model: string): AnthropicModelProfile | undefined {
@@ -305,8 +309,9 @@ export function anthropicThinkingHistoryPatterns(model: LlmModelSpec): readonly 
 
 export const anthropicModelLegality: ModelLegality = {
   sampling: ['temperature', 'topP', 'topK', 'stop'],
-  clampMaxOutputTokens: (maxOutputTokens, model) =>
-    resolveDefaultMaxTokens(model.name, maxOutputTokens),
+  requiresOutputLimit: true,
+  usualOutputLimit: ({ name }) => knownClaudeCeiling(name) ?? FALLBACK_MAX_TOKENS,
+  fillMaxOutputTokens: fillMaxTokens,
   verify: (model, ctx) => {
     if (model.responseFormat?.type === 'json_object') {
       throw new SyntaxRequestFormatError(

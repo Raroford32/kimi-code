@@ -64,7 +64,7 @@ export default {
           description: 'Answer schema',
         },
       },
-      max_completion_tokens: 131_072,
+      max_completion_tokens: 200_000,
       temperature: 0,
       top_p: 0.5,
       top_k: 10,

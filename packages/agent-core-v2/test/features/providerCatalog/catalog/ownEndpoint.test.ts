@@ -1,0 +1,85 @@
+import type { LlmOutcome } from '@moonshot-ai/core/llm/response';
+import { held, httpError, say, startFakeModel, type FakeModel, type StepFactory } from '@moonshot-ai/testkit/model';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+
+import type { ProviderConfig } from '#/features/providerCatalog/catalog/provider/provider';
+import { ProviderCatalogService } from '#/features/providerCatalog/catalog/providerCatalogService';
+
+const HOUR_MS = 60 * 60_000;
+
+interface Provider {
+  readonly name: string;
+  readonly type: ProviderConfig['type'];
+  readonly model?: string;
+  readonly stream?: boolean;
+}
+
+const PROVIDERS: readonly Provider[] = [
+  { name: 'openai', type: 'openai' },
+  { name: 'openai_responses', type: 'openai_responses' },
+  { name: 'anthropic', type: 'anthropic' },
+  { name: 'anthropic without streaming', type: 'anthropic', stream: false },
+  { name: 'bedrock', type: 'bedrock', model: 'anthropic.house-model' },
+  { name: 'google-genai', type: 'google-genai' },
+  { name: 'kimi', type: 'kimi' },
+];
+
+async function startEndpoint(): Promise<FakeModel> {
+  const endpoint = await startFakeModel();
+  onTestFinished(() => endpoint.close());
+  return endpoint;
+}
+
+function startAgents(baseUrl: string, { type, model = 'house-model', stream = true }: Omit<Provider, 'name'>): () => Promise<LlmOutcome> {
+  const catalog = new ProviderCatalogService();
+  onTestFinished(() => catalog.dispose());
+  catalog.loadProviderConfigs({ own: { type, baseUrl, apiKey: 'sk-own' } }, 'own');
+  catalog.loadModelRecords({ house: { provider: 'own', model, maxContextSize: 262_144 } }, 'house');
+  return () => catalog.createRequester(catalog.get('house')).generate(
+    { protocol: { stream }, content: { messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] } },
+    { signal: new AbortController().signal },
+  );
+}
+
+describe('an endpoint that lets a request wait for hours', () => {
+  it.each(PROVIDERS)('gets it once, and its answer counts ($name)', async ({ type, ...provider }) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const endpoint = await startEndpoint();
+    endpoint.lane('side').script(held('queue', say('late but here')));
+    const asking = startAgents(type === 'google-genai' ? endpoint.origin : endpoint.baseUrl, { type, ...provider })();
+    await endpoint.hold('queue').reached();
+    await vi.advanceTimersByTimeAsync(2 * HOUR_MS);
+    endpoint.hold('queue').release();
+
+    expect(await asking).toMatchObject({ type: 'done', message: { content: [{ type: 'text', text: 'late but here' }] } });
+    expect(endpoint.requests()).toHaveLength(1);
+  });
+});
+
+const strict: StepFactory = ({ body }) => {
+  const { max_completion_tokens: limit } = body as { max_completion_tokens?: number };
+  return limit === undefined ? say('ok') : httpError(400, { message: `'max_tokens' or 'max_completion_tokens' is too large: ${String(limit)}. This model's maximum context length is 262144 tokens.` });
+};
+
+describe('an endpoint that refuses the output limit of a request', () => {
+  it('refuses it for one agent only, as the others know it then', async () => {
+    const endpoint = await startEndpoint();
+    endpoint.lane('side').script(strict, strict, strict);
+    const agent = startAgents(endpoint.baseUrl, { type: 'kimi' });
+
+    expect((await agent()).type).toBe('done');
+    expect((await agent()).type).toBe('done');
+    expect(endpoint.requests().map(({ body }) => (body as { max_completion_tokens?: number }).max_completion_tokens)).toEqual([262_144, undefined, undefined]);
+  });
+
+  it('is asked only once when it is the API of Kimi, which never does so because of the limit', async () => {
+    const endpoint = await startEndpoint();
+    endpoint.lane('side').script(strict);
+    vi.stubGlobal('fetch', endpoint.fetch);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+
+    expect(await startAgents('https://api.moonshot.ai/v1', { type: 'kimi' })()).toMatchObject({ type: 'failed', error: { kind: 'context_overflow' } });
+    expect(endpoint.requests()).toHaveLength(1);
+  });
+});

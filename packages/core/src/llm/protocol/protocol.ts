@@ -16,6 +16,7 @@ import type {
 
 import { runPipeline, type EncodeHooks, type PipelineSpec } from './pipeline';
 import type { MediaSupport } from './rules/media';
+import type { ModelLegality } from './rules/model';
 import type { ToolCallIdPolicy } from './rules/tool-call-ids';
 
 export type ProtocolName = 'openai' | 'openai_responses' | 'anthropic' | 'google-genai';
@@ -57,6 +58,7 @@ export interface Protocol<
   TClient = any,
 > {
   readonly media: MediaSupport;
+  readonly legality?: ModelLegality;
   readonly toolCallId?: ToolCallIdPolicy;
   readonly capability?: (modelName: string) => ModelCapability | undefined;
   readonly encode: (module: LlmModule<TOptions>, hooks?: EncodeHooks) => TRequest;
@@ -93,7 +95,7 @@ export interface ProtocolDefinition<
   TResponse,
   TChunk,
   TClient,
-> extends Omit<Protocol<TOptions, TRequest, TResponse, TChunk, TClient>, 'encode'>,
+> extends Omit<Protocol<TOptions, TRequest, TResponse, TChunk, TClient>, 'encode' | 'legality'>,
     PipelineSpec<TOptions, TMessage, TTool, TParams, TRequest> {}
 
 export type ProtocolPatch<TDefinition> =
@@ -119,7 +121,7 @@ export interface DefinedProtocol<
       TChunk,
       TClient
     >,
-    Protocol<TOptions, TRequest, TResponse, TChunk, TClient> {
+    Omit<Protocol<TOptions, TRequest, TResponse, TChunk, TClient>, 'legality'> {
   with(
     patch: ProtocolPatch<
       ProtocolDefinition<TOptions, TMessage, TTool, TParams, TRequest, TResponse, TChunk, TClient>

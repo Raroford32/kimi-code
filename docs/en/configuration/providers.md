@@ -95,7 +95,7 @@ For connecting to the Claude API. Standard Claude models automatically enable vi
 
 - Default `base_url`: follows Anthropic SDK default
 - Credential key names: `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`
-- Default `max_tokens`: inferred per model. To override, set `max_output_size` on the model alias
+- Default `max_tokens`: the known maximum of a Claude model, and everything that still fits into the context window for any other model. To override, set [`max_output_size`](./config-files.md#output-limit) on the model alias
 
 ```toml
 [providers.anthropic]
@@ -106,7 +106,7 @@ api_key = "sk-ant-xxxxx"
 provider = "anthropic"
 model = "claude-opus-4-7"
 max_context_size = 200000
-# max_output_size = 32000  # optional; omit to use the model-inferred default
+# max_output_size = 32000  # optional; omit to use the default
 ```
 
 ## `openai`

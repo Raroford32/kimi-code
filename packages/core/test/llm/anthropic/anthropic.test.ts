@@ -129,7 +129,7 @@ describe('Anthropic output token ceilings', () => {
   it.each([
     { model: 'claude-opus-5-5' },
     { model: 'claude-haiku-5-5' },
-  ])('clamps compaction-sized budgets for $model', ({ model }) => {
+  ])('asks for no more than $model can write when it may write all that fits', ({ model }) => {
     const request = anthropicProtocol.encode(testModule({
       model: {
         ...TEST_MODEL,
@@ -139,7 +139,7 @@ describe('Anthropic output token ceilings', () => {
           name: model,
           maxContextSize: 1_000_000,
         },
-        maxOutputTokens: 131_072,
+        maxOutputTokens: 'rest-of-window',
       },
       usedTokens: 869_827,
     }));
