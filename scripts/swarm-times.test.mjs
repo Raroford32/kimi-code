@@ -65,7 +65,7 @@ function swarm(from, to, members, { call = `swarm-${from}`, ended = true, limit 
   const items = members.filter(({ resumed }) => resumed !== true).map(() => PRIVATE);
   const resumed = Object.fromEntries(members.filter((member) => member.resumed === true).map(({ agent }) => [agent, PRIVATE]));
   return [
-    record(from - 2, 'llm.tools_snapshot', { tools: [{ name: PRIVATE }, { name: 'AgentSwarm', parameters: { properties: { items: { maxItems: limit } } } }] }),
+    record(from - 2, 'llm.tools_snapshot', { tools: [{ name: PRIVATE }, { name: 'AgentSwarm', parameters: { properties: { items: limit === null ? { type: 'array' } : { maxItems: limit } } } }] }),
     ...step(from - 1, from, { firstMs: 100 }).slice(0, 2),
     loop(from, { type: 'tool.call', uuid: call, toolCallId: call, name: 'AgentSwarm', args: { prompt_template: PRIVATE, items, resume_agent_ids: resumed } }),
     ...members.flatMap(({ agent, index, start, end, outcome = 'completed', model = PRIVATE }) => [
@@ -136,6 +136,7 @@ void test('compares the swarms from before and after the updates', async () => {
     aaaaaaaa: { ...oneMember(100, 40), main: turn(0, 200, swarm(100, 140, [{ agent: 'agent-0', index: 1, start: 100, end: 140 }], { limit: 128 })) },
     bbbbbbbb: oneMember(300, 20),
     dddddddd: oneMember(1100, 10),
+    eeeeeeee: { ...oneMember(1300, 8), main: turn(1290, 1320, swarm(1300, 1308, [{ agent: 'agent-0', index: 1, start: 1300, end: 1308 }], { limit: null })) },
     cccccccc: { ...oneMember(500, 60), main: [...turn(400, 570, swarm(500, 560, [{ agent: 'agent-0', index: 1, start: 500, end: 560 }])), ...turn(900, 960, swarm(930, 940, [{ agent: 'agent-0', index: 1, start: 930, end: 940 }]))] },
   }, {
     log: [
@@ -151,19 +152,36 @@ void test('compares the swarms from before and after the updates', async () => {
       [1000, server(1000)],
       [1102, 'model requests wait because the provider takes no more at once  provider=example atOnce=30 open=30 waiting=97'],
       [1104, 'commands wait for running ones  running=40 waiting=9 cpus=124 wantedCpus=250 idleCpus=0 cpuWaitPercent=2 availableMb=[8192]'],
+      [1200, server(1200)],
+      [1301, 'commands of agents get what this machine has  cpus=128 cpusForCommands=124 memoryMb=[131072] memoryKeptFreeMb=[6144] waitFor=memory'],
+      [1302, 'model requests wait because the provider takes no more at once  provider=example atOnce=50 open=50 waiting=7'],
+      [1303, 'commands wait for running ones  running=60 waiting=5 cpus=124 idleCpus=80 availableMb=[10240] expectedGrowthMb=20480'],
     ],
   });
-  assert.deepEqual(swarmsIn(output).map(({ swarm: name, version, next }) => [name, version, next]), [['aaaaaaaa/1', 'old', '-'], ['bbbbbbbb/1', 'new1', '-'], ['cccccccc/1', 'new2', '40'], ['cccccccc/2', 'new2', '-'], ['dddddddd/1', 'new3', '-']]);
+  assert.deepEqual(swarmsIn(output).map(({ swarm: name, version, next }) => [name, version, next]), [['aaaaaaaa/1', 'old', '-'], ['bbbbbbbb/1', 'new1', '-'], ['cccccccc/1', 'new2', '40'], ['cccccccc/2', 'new2', '-'], ['dddddddd/1', 'new3', '-'], ['eeeeeeee/1', 'new4', '-']]);
   const { versions, valueOf } = comparisonIn(output);
-  assert.deepEqual(versions, ['old', 'new1', 'new2', 'new3', 'old to new3']);
-  assert.deepEqual(valueOf('TOTAL TIME'), ['40', '20', '60', '10', '-75%']);
-  assert.deepEqual(valueOf('WHILE REQUESTS WAITED'), ['-', '-', '-', '30']);
-  assert.deepEqual(valueOf('others waited'), ['-', '-', '-', '97']);
-  assert.deepEqual(valueOf('WHILE COMMANDS WAITED'), ['-', '7', '30', '40']);
-  assert.deepEqual(valueOf('available memory'), ['-', '5', '2', '8']);
-  assert.deepEqual(valueOf('THE SERVER, PER SWARM'), ['-', '0', '5', '0']);
-  assert.deepEqual(valueOf('froze'), ['-', '-', '1', '0']);
+  assert.deepEqual(versions, ['old', 'new1', 'new2', 'new3', 'new4', 'old to new4']);
+  assert.deepEqual(valueOf('TOTAL TIME'), ['40', '20', '60', '10', '8', '-80%']);
+  assert.deepEqual(valueOf('WHILE REQUESTS WAITED'), ['-', '-', '-', '30', '50']);
+  assert.deepEqual(valueOf('others waited'), ['-', '-', '-', '97', '7']);
+  assert.deepEqual(valueOf('WHILE COMMANDS WAITED'), ['-', '7', '30', '40', '60']);
+  assert.deepEqual(valueOf('CPUs for commands'), ['-', '-', '124', '124', '124']);
+  assert.deepEqual(valueOf('of these idle'), ['-', '-', '-', '0', '80']);
+  assert.deepEqual(valueOf('available memory'), ['-', '5', '2', '8', '10']);
+  assert.deepEqual(valueOf('memory that the running ones'), ['-', '-', '-', '-', '20']);
+  assert.deepEqual(valueOf('THE SERVER, PER SWARM'), ['-', '0', '5', '0', '0']);
+  assert.deepEqual(valueOf('froze'), ['-', '-', '1', '0', '0']);
   assert.match(output, /held back because of: loopDelay \(1 times\)\nFreezes came mostly from: garbage_collection \(1 times\)/);
+});
+
+void test('tells the fourth update from the one before it, in new sessions and in older ones that go on', async () => {
+  const server = (s) => `engine.memory  schema_version=1 started_ms=${NOON + s * 1000} heap_limit_bytes=1`;
+  const withoutLimit = (from) => ({ ...oneMember(from, 10), main: turn(from - 10, from + 20, swarm(from, from + 10, [{ agent: 'agent-0', index: 1, start: from, end: from + 10 }], { limit: null })) });
+  const versionsOf = async (sessions, log) => swarmsIn(await report(sessions, { log })).map(({ version }) => version);
+  const got = 'commands of agents get what this machine has  cpus=128 cpusForCommands=124 memoryMb=[524288] memoryKeptFreeMb=[6144]';
+
+  assert.deepEqual(await versionsOf({ aaaaaaaa: withoutLimit(100) }, []), ['new4']);
+  assert.deepEqual(await versionsOf({ aaaaaaaa: oneMember(100, 10), bbbbbbbb: oneMember(300, 10) }, [[50, server(50)], [101, got], [200, server(200)], [301, `${got} waitFor=nothing`]]), ['new3', 'new4']);
 });
 
 void test('counts what a resumed subagent did only in the swarm in which it did it', async () => {

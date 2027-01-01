@@ -559,6 +559,7 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
     this.log.info('commands wait for running ones', {
       running: this.running.size,
       waiting: this.waiting.size,
+      cpus: this.cpus,
       idleCpus: Math.round(this.idle.cpus),
       availableMb: this.rooms.map(({ availableBytes }) => Math.round(availableBytes / MB)),
       expectedGrowthMb: Math.round(this.totals.growthBytes / MB),

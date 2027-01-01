@@ -714,7 +714,7 @@ it('logs why commands wait, at most every ten seconds', async () => {
   for (const command of ['one', 'two', 'three']) void run({ command, cpuS: 9, mb: 200 });
   await pass(25);
   const waits = info.mock.calls.filter(([message]) => message === 'commands wait for running ones').map(([, fields]) => fields as Record<string, unknown>);
-  expect(waits[0]).toEqual({ running: 1, waiting: 2, idleCpus: 0, availableMb: [896], expectedGrowthMb: 256 });
+  expect(waits[0]).toEqual({ running: 1, waiting: 2, cpus: 4, idleCpus: 0, availableMb: [896], expectedGrowthMb: 256 });
   expect(waits.length).toBeLessThanOrEqual(3);
 });
 
