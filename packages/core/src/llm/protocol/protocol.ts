@@ -60,7 +60,6 @@ export interface Protocol<
   readonly toolCallId?: ToolCallIdPolicy;
   readonly capability?: (modelName: string) => ModelCapability | undefined;
   readonly encode: (module: LlmModule<TOptions>, hooks?: EncodeHooks) => TRequest;
-  readonly usesEndpointFetch?: boolean;
   readonly client: (endpoint: ResolvedEndpoint, options: TOptions | undefined) => TClient;
   readonly send: (
     client: TClient,

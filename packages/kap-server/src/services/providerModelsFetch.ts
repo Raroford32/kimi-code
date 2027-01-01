@@ -1,4 +1,3 @@
-import { getLlmHeadersTimeoutDispatcher } from '@moonshot-ai/core/llm/transport/headers-timeout';
 import { parseKimiCodeCustomHeaders } from '@moonshot-ai/kimi-code-account';
 import {
   buildModelsRequestHeaders,
@@ -15,8 +14,6 @@ import {
   withoutCredentialHeaders,
   type FetchProviderModelsResult,
 } from '@moonshot-ai/kimi-code-product/provider-models';
-
-type LlmDispatcher = ReturnType<typeof getLlmHeadersTimeoutDispatcher>;
 
 type BodyReadResult =
   | { done: true; value?: Uint8Array<ArrayBuffer> }
@@ -94,7 +91,6 @@ async function requestCandidate(
   initialUrl: string,
   baseHeaders: Record<string, string>,
   signal: AbortSignal,
-  dispatcher: LlmDispatcher,
   doFetch: typeof fetch,
   apiKey: string,
   headerSecrets: readonly string[],
@@ -102,14 +98,7 @@ async function requestCandidate(
   let current = parseModelsHttpUrl(initialUrl);
   let headers = baseHeaders;
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
-    const init = {
-      method: 'GET',
-      headers,
-      redirect: 'manual',
-      signal,
-      ...(dispatcher !== undefined ? { dispatcher } : {}),
-    } as unknown as Parameters<typeof fetch>[1];
-    const response = await doFetch(current.toString(), init);
+    const response = await doFetch(current.toString(), { method: 'GET', headers, redirect: 'manual', signal });
     if (REDIRECT_STATUSES.has(response.status)) {
       const location = response.headers.get('location');
       await response.body?.cancel().catch(() => {});
@@ -196,7 +185,6 @@ export async function fetchCustomProviderModels(
     ...buildModelsRequestHeaders(options.type, apiKey),
   };
   const headerSecrets = sensitiveModelsHeaderValues(headers);
-  const dispatcher = getLlmHeadersTimeoutDispatcher(timeoutMs, env);
   const doFetch = options.fetchImpl ?? fetch;
   const signal = AbortSignal.timeout(timeoutMs);
 
@@ -207,7 +195,6 @@ export async function fetchCustomProviderModels(
         candidate,
         headers,
         signal,
-        dispatcher,
         doFetch,
         apiKey,
         headerSecrets,

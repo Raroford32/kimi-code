@@ -1,7 +1,7 @@
 import { createSign, generateKeyPairSync } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
-import { connect, createServer as createNetServer, type AddressInfo, type Socket } from 'node:net';
+import { connect, createServer as createNetServer, Socket, type AddressInfo } from 'node:net';
 
 import { getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { afterEach, assert, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -492,6 +492,24 @@ describe('createPacProxyDispatcher', () => {
 
     await expect(fetch('http://api.example.test:8080/', { dispatcher: dispatcher as never })).rejects.toMatchObject({ cause: { message: expect.stringContaining('ConnectionRefused') } });
     expect(socks.requests.at(-1)).toBe('me:s/cret api.example.test:8080');
+  });
+
+  it.each(['the environment', 'a PAC file'])('asks the system to probe idle connections through a SOCKS proxy from %s, so that a dead one is noticed', async (source) => {
+    const target = await startTarget();
+    const socks = await startSignedInSocksProxy(() => target.port);
+    const proxy = `socks5://me:secret@127.0.0.1:${String(socks.port)}`;
+    const dispatcher = source === 'a PAC file' ? createPacProxyDispatcher([proxy], { noProxy: '' }) : createProxyDispatcher({ ALL_PROXY: proxy });
+    assert.isDefined(dispatcher);
+    closers.push(() => dispatcher.destroy());
+    const probes: unknown[][] = [];
+    const setKeepAlive = vi.spyOn(Socket.prototype, 'setKeepAlive').mockImplementation(function (this: Socket, ...settings) {
+      if (this.remotePort === socks.port) probes.push(settings);
+      return this;
+    });
+    onTestFinished(() => setKeepAlive.mockRestore());
+
+    await expect(fetchText('http://api.example.test/v1', dispatcher)).resolves.toBe('pac-ok');
+    expect(probes).toEqual([[true, 60_000]]);
   });
 
   it('falls back from an unreachable HTTP proxy to a SOCKS5 proxy', async () => {
