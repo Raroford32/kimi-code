@@ -1,6 +1,8 @@
 import { firstDelimitedText, textAttributes } from './textElements';
 
 export interface SwarmResultSubagent {
+  /** Its place in the swarm. Only in a result that does not list all of them. */
+  index?: number;
   outcome: string;
   item?: string;
   agentId?: string;
@@ -61,6 +63,7 @@ type RowFrame = { attrs: string; bodyStart: number };
 function parseSubagent(attrs: string, body: string): SwarmResultSubagent {
   const parsed = parseAttrs(attrs);
   return {
+    ...(parsed['index'] === undefined ? {} : { index: Number(parsed['index']) }),
     outcome: parsed['outcome'] ?? 'completed',
     item: parsed['item'],
     agentId: parsed['agent_id'],

@@ -208,22 +208,26 @@ export class AgentSwarmTool implements IAgentSwarmTool {
       return defaultToolResultLimiter.limit(body, context);
     }
     if (body.length <= DEFAULT_TOOL_RESULT_MAX_CHARS) return { body, truncated: false };
-    const maxChars = Math.max(DEFAULT_TOOL_RESULT_MAX_CHARS, this.charsForContextShare(result));
+    const { maxChars, maxRowChars } = this.charsForContextShare(result);
     if (body.length <= maxChars) return { body, truncated: false };
     const appended = body.slice(result.text.length);
     const outputPath = await context.preserve(result.text);
     return {
-      body: clipSwarmResult(result.members, maxChars - appended.length, outputPath) + appended,
+      body: clipSwarmResult(result.members, maxChars - appended.length, outputPath, maxRowChars) + appended,
       truncated: true,
     };
   }
 
-  private charsForContextShare({ members, text }: SwarmResult): number {
+  /** The rows of several thousand subagents alone can be more than the context holds. */
+  private charsForContextShare({ members, text }: SwarmResult): { readonly maxChars: number; readonly maxRowChars: number } {
     const rowsOnly = clipSwarmResult(members, 0, '');
-    const tokensForReports =
-      this.freeContextTokens() * MAX_FREE_CONTEXT_SHARE - this.tokenCounting.estimateText(rowsOnly);
+    const rowTokens = this.tokenCounting.estimateText(rowsOnly);
+    const tokens = this.freeContextTokens() * MAX_FREE_CONTEXT_SHARE;
+    const maxRowChars = Math.max(DEFAULT_TOOL_RESULT_MAX_CHARS, Math.floor((rowsOnly.length * tokens) / rowTokens));
+    if (rowsOnly.length > maxRowChars) return { maxChars: maxRowChars, maxRowChars };
     const charsPerToken = text.length / this.tokenCounting.estimateText(text);
-    return rowsOnly.length + Math.floor(Math.max(0, tokensForReports) * charsPerToken);
+    const reportChars = Math.floor(Math.max(0, tokens - rowTokens) * charsPerToken);
+    return { maxChars: Math.max(DEFAULT_TOOL_RESULT_MAX_CHARS, rowsOnly.length + reportChars), maxRowChars };
   }
 
   private freeContextTokens(): number {
