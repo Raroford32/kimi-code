@@ -1,7 +1,7 @@
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { Socket, type AddressInfo } from 'node:net';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
 
-import { deferred } from '@moonshot-ai/testkit/fixtures';
+import { deferred, startHttpFixture } from '@moonshot-ai/testkit/fixtures';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createPatientFetch, LLM_HEADERS_TIMEOUT_ENV, resolveLlmHeadersTimeoutMs } from '#/llm/transport/patient-fetch';
@@ -9,13 +9,9 @@ import { createPatientFetch, LLM_HEADERS_TIMEOUT_ENV, resolveLlmHeadersTimeoutMs
 const HOUR_MS = 60 * 60_000;
 
 async function listen(answer: (request: IncomingMessage, response: ServerResponse) => void): Promise<string> {
-  const server = createServer(answer);
-  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
-  onTestFinished(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  return `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  const endpoint = await startHttpFixture(answer);
+  onTestFinished(() => endpoint.close());
+  return endpoint.origin;
 }
 
 function held(): { readonly url: Promise<string>; readonly response: Promise<ServerResponse> } {
