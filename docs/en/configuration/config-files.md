@@ -485,7 +485,7 @@ In print mode (`kimi -p "<prompt>"`), Kimi Code stays alive after the main agent
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `timeout_ms` | `integer` | `7200000` (2 hours) | Maximum wall-clock time (milliseconds) a single `AgentSwarm` subagent may run, not counting the time its requests wait in line for the model provider; on timeout it is aborted and the aggregated report marks `Subagent timed out.`; `0` means no timeout |
+| `timeout_ms` | `integer` | `0` | Maximum wall-clock time (milliseconds) a single `AgentSwarm` subagent may run, not counting the time its requests wait in line for the model provider; on timeout it is aborted and the aggregated report marks `Subagent timed out.`; `0` means no timeout |
 | `max_subagents` | `integer` | — | Maximum number of subagents in one `AgentSwarm` call, new and resumed ones together. If unset, there is no limit. A changed value applies to sessions that you start or resume afterwards |
 | `launch_interval_ms` | `integer` | — | Fixed time (milliseconds) between two starts. If unset, subagents start as fast as Kimi Code can create them. After a provider rate limit has paused a subagent, new ones start at least 3 seconds apart until they get answers again. `0` is the same as unset |
 | `retry_max_delay_ms` | `integer` | `60000` (1 minute) | Longest wait (milliseconds) before a rate-limited subagent is tried again, unless the provider asks for a longer one; `0` means no upper limit |

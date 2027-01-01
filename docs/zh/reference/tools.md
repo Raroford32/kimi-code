@@ -136,7 +136,7 @@ Agent 任务默认不限制时间，可通过 `config.toml` 的 `[subagent] time
 
 本工具会等待全部 subagent 完成，并返回聚合报告，列出每个 subagent 的结果。如果所有报告加起来超出模型上下文能容纳的长度，较长的报告会被截断，较短的保持完整。此时完整报告会保存到文件，聚合报告会告诉模型每份被截断的报告在文件中的行号范围。subagent 达到数千个时，仅结果列表就可能过长，此时优先列出未完成的 subagent，并说明还有多少个没有列出。
 
-每个 subagent 默认 2 小时超时，可通过 `config.toml` 的 [`[swarm] timeout_ms`](../configuration/config-files.md#swarm) 或 `KIMI_CODE_SWARM_TIMEOUT_MS` 环境变量配置。设为 `0` 表示不限制时间。使用 `kimi -p` 启动的 print 模式默认不限制时间。超时的 subagent 会被中止，并在聚合报告中标记为失败。
+subagent 默认不限制时间，可通过 `config.toml` 的 [`[swarm] timeout_ms`](../configuration/config-files.md#swarm) 或 `KIMI_CODE_SWARM_TIMEOUT_MS` 环境变量设置上限。超时的 subagent 会被中止，并在聚合报告中标记为失败。
 
 在 TUI 中，前台 swarm 会在输入框上方显示实时 `Agent swarm` 进度面板。若一次模型响应调用 `AgentSwarm`，该调用必须是响应中的唯一工具调用。如需运行多个 swarm，应先调用一个并等待结果，再调用下一个；若单个模板可以覆盖这些工作，也可以合并为一个 swarm。
 
