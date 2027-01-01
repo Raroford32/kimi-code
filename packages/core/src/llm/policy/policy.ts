@@ -169,19 +169,25 @@ const toolSignature = ({ name, description, parameters }: ToolDescription) => ({
   parameters,
 });
 
+const KEPT_HASHES = 32;
+const keptHashes = new Map<string, string>();
+
+// An agent sends the same system prompt and tools with every request, and so do all subagents of a swarm.
+function hashOf(text: string): string {
+  const kept = keptHashes.get(text);
+  if (kept !== undefined) return kept;
+  const hash = sha256Hex(new TextEncoder().encode(text));
+  const [oldest] = keptHashes.keys();
+  if (keptHashes.size === KEPT_HASHES && oldest !== undefined) keptHashes.delete(oldest);
+  keptHashes.set(text, hash);
+  return hash;
+}
+
 export function llmStartedEvent(request: LlmRequest): LlmRunStarted {
   const { model, profile, content } = request;
-  const encoder = new TextEncoder();
-  const systemPromptHash =
-    profile?.systemPrompt === undefined ? undefined : sha256Hex(encoder.encode(profile.systemPrompt));
+  const systemPromptHash = profile?.systemPrompt === undefined ? undefined : hashOf(profile.systemPrompt);
   const toolsHash =
-    profile?.tools === undefined
-      ? undefined
-      : sha256Hex(
-          encoder.encode(
-            JSON.stringify(profile.tools.map(toolSignature)),
-          ),
-        );
+    profile?.tools === undefined ? undefined : hashOf(JSON.stringify(profile.tools.map(toolSignature)));
   return {
     type: 'llm.started',
     provider: model.spec.provider,
@@ -199,12 +205,11 @@ export function llmStartedEvent(request: LlmRequest): LlmRunStarted {
 
 export function llmRequestedEvent(request: LlmRequest, attempt: number): LlmRunRequested {
   const summary = llmStartedEvent(request);
-  const encoder = new TextEncoder();
   return {
     ...summary,
     type: 'llm.requested',
-    systemPromptHash: summary.systemPromptHash ?? sha256Hex(encoder.encode('')),
-    toolsHash: summary.toolsHash ?? sha256Hex(encoder.encode('[]')),
+    systemPromptHash: summary.systemPromptHash ?? hashOf(''),
+    toolsHash: summary.toolsHash ?? hashOf('[]'),
     attempt,
   };
 }
