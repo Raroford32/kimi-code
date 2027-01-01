@@ -1,6 +1,6 @@
 import type { LlmOutcome } from '@moonshot-ai/core/llm/response';
 import { held, httpError, say, startFakeModel, type FakeModel, type StepFactory } from '@moonshot-ai/testkit/model';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { ProviderConfig } from '#/features/providerCatalog/catalog/provider/provider';
 import { ProviderCatalogService } from '#/features/providerCatalog/catalog/providerCatalogService';
@@ -41,10 +41,17 @@ function startAgents(baseUrl: string, { type, model = 'house-model', stream = tr
   );
 }
 
+// For the whole file, because undici keeps one timer for all its time limits. It would stand still in all tests but the first.
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+});
+
+afterAll(() => {
+  vi.useRealTimers();
+});
+
 describe('an endpoint that lets a request wait for hours', () => {
   it.each(PROVIDERS)('gets it once, and its answer counts ($name)', async ({ type, ...provider }) => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    onTestFinished(() => { vi.useRealTimers(); });
     const endpoint = await startEndpoint();
     endpoint.lane('side').script(held('queue', say('late but here')));
     const asking = startAgents(type === 'google-genai' ? endpoint.origin : endpoint.baseUrl, { type, ...provider })();
@@ -92,11 +99,7 @@ describe('an endpoint that cannot be reached', () => {
       if (!connection.away) return endpoint.fetch(...request);
       return Promise.reject(new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8000'), { code: 'ECONNREFUSED' }) }));
     });
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    onTestFinished(() => {
-      vi.unstubAllGlobals();
-      vi.useRealTimers();
-    });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     return connection;
   }
 

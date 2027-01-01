@@ -597,6 +597,7 @@ const UNPARSED_BODIES = [
   { status: 502, body: '', message: '', kind: 'status', retryable: true },
   { status: 502, body: 'upstream connect error\r\nreset reason: overflow\n', message: 'upstream connect error reset reason: overflow', kind: 'status', retryable: true },
   { status: 500, body: 'x'.repeat(5000), message: `${'x'.repeat(299)}…`, kind: 'status', retryable: true },
+  { status: 522, body: htmlPage('models.example | 522: Connection timed out'), message: 'models.example | 522: Connection timed out', kind: 'status', retryable: true },
   { status: 429, body: htmlPage('429 Too Many Requests'), message: '429 Too Many Requests', kind: 'rate_limit', retryable: true },
   { status: 403, body: 'rate limit: this key cannot use the model', message: 'rate limit: this key cannot use the model', kind: 'auth', retryable: false },
   { status: 404, body: htmlPage('Page not found'), message: 'Page not found', kind: 'status', retryable: false },
