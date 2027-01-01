@@ -104,6 +104,18 @@ async function pass(ms: number, starting = 0): Promise<void> {
   await until(() => requests().length >= launched);
 }
 
+/** With a millisecond between two starts, the requests go out in order, and a refusal is known before the next one. */
+const EVERY_MS = { launchIntervalMs: 1 };
+async function startInOrder(count: number): Promise<void> {
+  await pass(0, 2);
+  for (let name = 3; name <= count; name += 1) {
+    await pass(0);
+    await pass(1, 1);
+  }
+  await pass(0);
+}
+const SIX_IN_ORDER = [[0, 1], [0, 2], [1, 3], [2, 4], [3, 5], [4, 6]];
+
 interface Told {
   readonly subagentId?: string;
   readonly description?: string;
@@ -812,13 +824,14 @@ it('the others start while the provider makes one of them wait and ask again', a
 });
 
 it('when the provider takes only three at once the others wait in line, and each place that becomes free is filled at once', async () => {
-  await open({ initialConfig: { loopControl: { maxAttemptsPerStep: 2 }, swarm: { launchIntervalMs: 0 } } });
+  await open({ initialConfig: { loopControl: { maxAttemptsPerStep: 2 }, swarm: EVERY_MS } });
   heldParts(1, 2, 3, 7, 8);
   for (const name of [4, 5, 6]) part(name, slowDown, heldPart(name));
   const ended = session.untilTurnEnd();
   await start(check(1, 8), say('Done.'));
-  await pass(0, 6);
-  await pass(900);
+  await startInOrder(6);
+  for (const _name of [7, 8]) await pass(1);
+  await pass(894);
   expect(told('tool.updated').at(-1)).toMatchObject({ fields: { 'swarm.progress': { running: 8, waiting_for_model: 5 } } });
   await finish(1);
   await pass(0, 1);
@@ -829,28 +842,29 @@ it('when the provider takes only three at once the others wait in line, and each
   await finish(7, 8);
   await ended;
 
-  expect(timeline()).toEqual([...[1, 2, 3, 4, 5, 6].map((name) => [0, name]), ...[4, 5, 6, 7, 8].map((name) => [900, name])]);
+  expect(timeline()).toEqual([...SIX_IN_ORDER, ...[4, 5, 6, 7, 8].map((name) => [900, name])]);
   expect(told('subagent.suspended')).toEqual([]);
   expect(report()).toEqual(['<summary>completed: 8</summary>', ...[1, 2, 3, 4, 5, 6, 7, 8].map(fine)]);
 });
 
 it.each([
-  { value: 'off', effect: 'nobody waits for the others', sentAt: 0 },
-  { value: 'perhaps', effect: 'the others wait in line, as without it', sentAt: 1000 },
-])('with KIMI_CODE_MODEL_REQUEST_QUEUE=$value, when the provider refuses three in a row, $effect', async ({ value, sentAt }) => {
+  { value: 'off', effect: 'nobody waits for the others', sentWithEach: 1, later: 0, sentAt: [5, 6] },
+  { value: 'perhaps', effect: 'the others wait in line, as without it', sentWithEach: 0, later: 2, sentAt: [1004, 1004] },
+])('with KIMI_CODE_MODEL_REQUEST_QUEUE=$value, when the provider refuses three in a row, $effect', async ({ value, sentWithEach, later, sentAt }) => {
   vi.stubEnv('KIMI_CODE_MODEL_REQUEST_QUEUE', value);
-  await open({ initialConfig: { loopControl: { maxAttemptsPerStep: 2 }, swarm: { launchIntervalMs: 0 } } });
+  await open({ initialConfig: { loopControl: { maxAttemptsPerStep: 2 }, swarm: EVERY_MS } });
   heldParts(1, 2, 3, 7, 8);
   for (const name of [4, 5, 6]) part(name, httpError(429, { message: 'Slow down.', retryAfterSeconds: 5 }), heldPart(name));
   const ended = session.untilTurnEnd();
   await start(check(1, 8), say('Done.'));
-  await pass(0, sentAt === 0 ? 8 : 6);
-  await pass(1000, sentAt === 0 ? 0 : 2);
+  await startInOrder(6);
+  for (const _name of [7, 8]) await pass(1, sentWithEach);
+  await pass(998, later);
   await pass(4000, 3);
   await finish(1, 2, 3, 4, 5, 6, 7, 8);
   await ended;
 
-  expect(timeline()).toEqual([...[1, 2, 3, 4, 5, 6].map((name) => [0, name]), [sentAt, 7], [sentAt, 8], ...[4, 5, 6].map((name) => [5000, name])]);
+  expect(timeline()).toEqual([...SIX_IN_ORDER, [sentAt[0], 7], [sentAt[1], 8], [5002, 4], [5003, 5], [5004, 6]]);
   expect(report()).toEqual(['<summary>completed: 8</summary>', ...[1, 2, 3, 4, 5, 6, 7, 8].map(fine)]);
 });
 
