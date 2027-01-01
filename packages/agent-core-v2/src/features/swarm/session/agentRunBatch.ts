@@ -14,6 +14,7 @@ import { DEFAULT_SWARM_RETRY_MAX_DELAY_MS, DEFAULT_SWARM_STOP_GRACE_MS } from '#
 import { LaunchPacer } from './launchPacer';
 import type { SessionSwarmRunResult, SessionSwarmTask } from './sessionSwarm';
 import type { SwarmProgress, SwarmWaitReason } from './swarmProgress';
+import { TimeLimit } from './timeLimit';
 
 export interface AgentRunAttemptOptions {
   readonly parentToolCallId: string;
@@ -25,7 +26,8 @@ export interface AgentRunAttemptOptions {
   readonly signal: AbortSignal;
   readonly onReady?: () => void;
   readonly onModelAnswered?: () => void;
-  readonly onModelRefused?: (retryAfterMs: number | undefined) => void;
+  readonly onModelRefused?: () => void;
+  readonly onModelWait?: (waiting: boolean) => void;
   readonly suppressRateLimitFailureEvent?: boolean;
 }
 
@@ -56,6 +58,7 @@ const MEMBER_STOPPED_MESSAGE = 'The user stopped this subagent.';
 // The tool executor drops the result of a stopped AgentSwarm call after DEFAULT_TASK_STOP_GRACE_MS, and the parent would lose every member's report.
 const USER_STOP_GRACE_MS = DEFAULT_TASK_STOP_GRACE_MS / 2;
 
+const LONGEST_LAUNCH_PAUSE_MS = 60_000;
 const AGENT_SWARM_MAX_CONCURRENCY_ENV = 'KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY';
 const WARMUP_SIGNAL_TIMEOUT_MS = 10_000;
 
@@ -122,6 +125,8 @@ type ActiveAttempt<T> = {
   answered: boolean;
   refusing: boolean;
   outvoted: boolean;
+  waiting: boolean;
+  timeLimit: TimeLimit | undefined;
   timedOut: boolean;
 };
 
@@ -136,6 +141,8 @@ export type AgentRunBatchOptions<T = unknown> = {
   readonly retryMaxDelayMs?: number;
   readonly retryBudgetMs?: number;
   readonly stopGraceMs?: number;
+  /** Whether the provider still has what all prompts begin with in its cache. Otherwise the first member runs alone until it is there. */
+  readonly promptIsCached?: boolean;
   readonly hostPressure?: Pick<IHostPressureService, 'watch'>;
   readonly signal?: AbortSignal;
   readonly onStarted?: (task: QueuedAgentRunTask<T>, handle: AgentRunAttemptHandle) => void;
@@ -148,7 +155,6 @@ export class AgentRunBatch<T> {
   private readonly queued: Set<TaskState<T>>;
   private readonly suspended = new Set<TaskState<T>>();
   private readonly active = new Set<ActiveAttempt<T>>();
-  private readonly refused = new Set<ActiveAttempt<T>>();
   private readonly results: Array<AgentRunResult<T> | undefined>;
   private readonly settled = { completed: 0, failed: 0, aborted: 0 };
   private readonly controller = new AbortController();
@@ -157,7 +163,6 @@ export class AgentRunBatch<T> {
   private readonly pendingStopUnlinks: Array<() => void> = [];
   private readonly maxConcurrency: number | undefined;
   private readonly retryMaxDelayMs: number;
-  private readonly refusalHoldMs: number;
   private readonly retryBudgetMs: number | undefined;
   private readonly stopGraceMs: number;
   private readonly pacer: LaunchPacer;
@@ -165,7 +170,6 @@ export class AgentRunBatch<T> {
   private launched = false;
   private retriedLast = false;
   private warmupEndsAt = Number.NEGATIVE_INFINITY;
-  private refusalHoldSince = Number.NEGATIVE_INFINITY;
   private answeredAt = Number.NEGATIVE_INFINITY;
   private newestAnsweredLaunch = Number.NEGATIVE_INFINITY;
   private hostPressureWatch: IDisposable | undefined;
@@ -189,7 +193,6 @@ export class AgentRunBatch<T> {
   ) {
     this.maxConcurrency = options.maxConcurrency;
     this.retryMaxDelayMs = unlimitedWhenZero(options.retryMaxDelayMs ?? DEFAULT_SWARM_RETRY_MAX_DELAY_MS);
-    this.refusalHoldMs = Math.min(this.retryMaxDelayMs, DEFAULT_SWARM_RETRY_MAX_DELAY_MS);
     this.retryBudgetMs = options.retryBudgetMs === undefined ? undefined : unlimitedWhenZero(options.retryBudgetMs);
     this.stopGraceMs = options.stopGraceMs ?? DEFAULT_SWARM_STOP_GRACE_MS;
     this.pacer = new LaunchPacer(options.launchIntervalMs);
@@ -284,19 +287,18 @@ export class AgentRunBatch<T> {
     }
     if (this.active.size >= this.activeUnderPressure) return { reason: 'host_pressure' };
     const pacedAt = this.warmupEndsAt > now ? this.warmupEndsAt : this.pacer.nextLaunchAt(this.startingUp > 0);
-    // While the provider refuses a running member, more members would only be refused too. One is still launched now and then to find out.
-    const heldUntil = this.refused.size > 0 ? this.refusalHoldSince + this.refusalHoldMs : now;
     const retryAt = this.queued.size > 0 ? now : this.earliestRetryAt();
-    const at = Math.max(pacedAt, heldUntil, retryAt);
+    const at = Math.max(pacedAt, retryAt);
     if (at <= now) return undefined;
-    const limited = this.pacer.slowedDown || heldUntil > now || retryAt > now;
+    const limited = this.pacer.slowedDown || retryAt > now;
     return { at, reason: limited ? 'rate_limit' : 'launch_pacing' };
   }
 
   // Members that end free memory only when V8 collects it, so a member may take the place of one that ended. Each reading that still finds too little memory takes away one more place, but never the last.
   private hostPressureChanged(pressure: HostPressure): void {
+    const began = pressure !== 'none' && !Number.isFinite(this.activeUnderPressure);
     this.activeUnderPressure = this.placesUnder(pressure);
-    if (pressure !== 'none') this.pacer.startOver();
+    if (began) this.pacer.startOver(performance.now());
     this.rescheduleSoon();
   }
 
@@ -369,6 +371,7 @@ export class AgentRunBatch<T> {
       total: this.states.length,
       queued: this.queued.size,
       running: this.active.size,
+      waitingForModel: [...this.active].filter(({ waiting }) => waiting).length,
       suspended: this.suspended.size,
       ...this.settled,
       nextAttemptAt: this.wait?.at === undefined ? undefined : this.epochOf(this.wait.at),
@@ -384,10 +387,9 @@ export class AgentRunBatch<T> {
   private startAttempt(state: TaskState<T>, now: number): void {
     state.attempts += 1;
     this.startingUp += 1;
-    this.refusalHoldSince = now;
     if (!this.launched) {
       this.launched = true;
-      this.warmupEndsAt = now + WARMUP_SIGNAL_TIMEOUT_MS;
+      if (this.options.promptIsCached !== true) this.warmupEndsAt = now + WARMUP_SIGNAL_TIMEOUT_MS;
     }
 
     const attempt: ActiveAttempt<T> = {
@@ -401,6 +403,8 @@ export class AgentRunBatch<T> {
       answered: false,
       refusing: false,
       outvoted: state.refusals > 0 && this.newestAnsweredLaunch >= state.refusedAt,
+      waiting: false,
+      timeLimit: undefined,
       timedOut: false,
     };
     attempt.controller.signal.addEventListener('abort', () => this.expectStop(attempt), { once: true });
@@ -461,8 +465,11 @@ export class AgentRunBatch<T> {
       onModelAnswered: () => {
         this.markAttemptAnswered(attempt);
       },
-      onModelRefused: (retryAfterMs) => {
-        this.markAttemptRefused(attempt, retryAfterMs);
+      onModelRefused: () => {
+        attempt.refusing = true;
+      },
+      onModelWait: (waiting) => {
+        this.markAttemptWaiting(attempt, waiting);
       },
       suppressRateLimitFailureEvent: true,
     };
@@ -536,6 +543,7 @@ export class AgentRunBatch<T> {
     attempt.ready = true;
     attempt.state.started = true;
     this.startingUp -= 1;
+    this.pacer.startedUp(performance.now(), attempt.pace);
     this.schedule();
   }
 
@@ -545,37 +553,32 @@ export class AgentRunBatch<T> {
     this.newestAnsweredLaunch = Math.max(this.newestAnsweredLaunch, attempt.launchedAt);
     attempt.refusing = false;
     attempt.outvoted = false;
-    const recovered = this.refused.delete(attempt);
-    if (attempt.answered && !recovered) return;
-    if (!attempt.answered) {
-      attempt.answered = true;
-      if (!this.endWarmup()) this.pacer.answered(attempt.pace);
-      this.outvoteOlderRefusals(attempt);
-    }
+    if (attempt.answered) return;
+    attempt.answered = true;
+    if (!this.endWarmup()) this.pacer.answered(this.answeredAt, attempt.pace);
+    this.outvoteOlderRefusals(attempt);
     this.schedule();
   }
 
-  // The provider still takes new members, so one that it keeps refusing must not hold back the others.
+  // The provider still takes new members, so one that it keeps refusing must not slow down the start of the others.
   private outvoteOlderRefusals(answered: ActiveAttempt<T>): void {
-    for (const attempt of this.refused) {
-      if (attempt.launchedAt >= answered.launchedAt) continue;
-      attempt.outvoted = true;
-      this.refused.delete(attempt);
+    for (const attempt of this.active) {
+      if (attempt.refusing && attempt.launchedAt < answered.launchedAt) attempt.outvoted = true;
     }
   }
 
-  private markAttemptRefused(attempt: ActiveAttempt<T>, retryAfterMs: number | undefined): void {
-    attempt.refusing = true;
-    if (this.finished || attempt.outvoted || !this.active.has(attempt)) return;
-    if (this.refused.size === 0) this.refusalHoldSince = performance.now();
-    this.refused.add(attempt);
-    this.slowDown(retryAfterMs);
-    this.schedule();
+  // How long a request waits for its turn depends on the other members, so that time does not count for the time limit.
+  private markAttemptWaiting(attempt: ActiveAttempt<T>, waiting: boolean): void {
+    if (this.finished || attempt.waiting === waiting || !this.active.has(attempt)) return;
+    attempt.waiting = waiting;
+    if (waiting) attempt.timeLimit?.pause();
+    else attempt.timeLimit?.resume();
+    this.reportProgress();
   }
 
   private slowDown(retryAfterMs: number | undefined): void {
     this.endWarmup();
-    this.pacer.refused(performance.now(), retryAfterMs === undefined ? undefined : Math.min(retryAfterMs, this.refusalHoldMs));
+    this.pacer.refused(performance.now(), retryAfterMs === undefined ? undefined : Math.min(retryAfterMs, this.retryMaxDelayMs, LONGEST_LAUNCH_PAUSE_MS));
   }
 
   private handleAttemptOutcome(attempt: ActiveAttempt<T>, outcome: AttemptOutcome<T>): void {
@@ -644,7 +647,6 @@ export class AgentRunBatch<T> {
   private releaseAttempt(attempt: ActiveAttempt<T>): boolean {
     if (!this.active.delete(attempt)) return false;
     attempt.cleanup();
-    this.refused.delete(attempt);
     if (!attempt.ready) this.startingUp -= 1;
     this.endWarmup();
     return true;
@@ -790,13 +792,12 @@ export class AgentRunBatch<T> {
       attempt.controller.abort(task.signal?.reason);
       if (!isStoppedByUser(task.signal?.reason)) this.fail(task.signal?.reason ?? new Error('Aborted'));
     };
-    const timeout =
-      task.timeout === undefined || task.timeout <= 0
-        ? undefined
-        : setClampedTimeout(() => {
-            attempt.timedOut = true;
-            attempt.controller.abort(new Error('Subagent timed out.'));
-          }, task.timeout);
+    if (task.timeout !== undefined && task.timeout > 0) {
+      attempt.timeLimit = new TimeLimit(task.timeout, () => {
+        attempt.timedOut = true;
+        attempt.controller.abort(new Error('Subagent timed out.'));
+      });
+    }
 
     if (this.controller.signal.aborted) {
       abortFromBatch();
@@ -808,7 +809,7 @@ export class AgentRunBatch<T> {
     }
 
     return () => {
-      if (timeout !== undefined) clearTimeout(timeout);
+      attempt.timeLimit?.dispose();
       this.controller.signal.removeEventListener('abort', abortFromBatch);
       task.signal?.removeEventListener('abort', abortFromTask);
     };

@@ -5,6 +5,7 @@ import { Feature } from '#/features/feature';
 import { IHostRequestHeaders } from './catalog/model/host-request-headers';
 import { IModelOAuthTokens } from './catalog/model/model-oauth';
 import { IProviderCatalogService, ProviderCatalogService } from './catalog/providerCatalogService';
+import { IRequestAdmissionService, RequestAdmissionService } from './catalog/requestAdmissionService';
 import { IProviderDiscoveryService } from './config/discovery';
 import { ProviderDiscoveryService } from './config/discoveryService';
 import { HostRequestHeadersAdapter } from './config/hostRequestHeadersAdapter';
@@ -20,6 +21,7 @@ export class ProviderCatalogFeature extends Feature {
   constructor() {
     super();
     this.contributeService(LifecycleScope.App, IProviderCatalogService, ProviderCatalogService);
+    this.contributeService(LifecycleScope.App, IRequestAdmissionService, RequestAdmissionService);
     this.contributeService(LifecycleScope.App, IKosongConfigService, KosongConfigService);
     this.contributeService(LifecycleScope.App, IProviderDiscoveryService, ProviderDiscoveryService);
     this.contributeService(LifecycleScope.App, IModelsDevImportService, ModelsDevImportService);

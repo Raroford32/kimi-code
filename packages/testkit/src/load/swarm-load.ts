@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, writeFile } from 'node:fs/promises';
 import { cpus, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -32,6 +32,7 @@ export interface SwarmLoad {
   readonly memoryMiB?: number;
   readonly member?: Partial<SwarmMemberProfile>;
   readonly interruption?: SwarmInterruption;
+  readonly maxStreams?: number;
   readonly limitMs?: number;
 }
 
@@ -45,6 +46,7 @@ export interface SwarmLoadOptions {
   readonly cpuProfile?: boolean;
   readonly cpuProfileSlices?: { readonly everyMs: number; readonly save: (slice: CpuProfileSlice) => Promise<void> };
   readonly heapSnapshots?: { readonly dir: string; readonly atLaunches: number };
+  readonly keepDataIn?: string;
   readonly onProgress?: (line: string) => void;
   readonly signal?: AbortSignal;
 }
@@ -174,6 +176,7 @@ export async function runSwarmLoad(options: SwarmLoadOptions): Promise<SwarmLoad
   const model = await LoadModel.start({ member: profile });
   const cgroup = options.load.memoryMiB === undefined ? undefined : memoryCgroup(`testkit-swarm-${process.pid}`, options.load.memoryMiB);
   try {
+    if (options.load.maxStreams !== undefined) await model.rateLimit({ maxStreams: options.load.maxStreams });
     await writeWorkspace(home);
     await writeKimiConfig(home.dataDir, mergeKimiConfig(fakeModelConfig(model), { defaultPermissionMode: 'yolo' }));
     const inspected: NodeCommand = { ...command, imports: [...(command.imports ?? []), INSPECTOR_PRELOAD.href] };
@@ -186,6 +189,7 @@ export async function runSwarmLoad(options: SwarmLoadOptions): Promise<SwarmLoad
   } finally {
     killProcesses(processesWithEnvironment(`KIMI_CODE_HOME=${home.dataDir}`));
     await model.close();
+    if (options.keepDataIn !== undefined) await cp(home.dataDir, options.keepDataIn, { recursive: true });
     await home.remove();
     cgroup?.remove();
   }

@@ -1,5 +1,4 @@
-const SMALLEST_SHARE = 8;
-const COMMANDS_FOR_EACH_CPU = 2;
+export const SMALLEST_SHARE = 8;
 
 /** Some neighbours in the list of all CPUs for commands. */
 export interface CpuShare {
@@ -15,33 +14,49 @@ export interface CpuUser {
 }
 
 /**
- * How many CPUs a command may use beside the others that work or wait. Most build and test tools start one worker for
- * each CPU that they see. With 128 CPUs, a hundred of them would start more than 12,000 workers, which take far more
- * memory and get done later.
+ * How many CPUs a command gets that could use all of them, beside others that can use this many. Each gets the same, and
+ * what one cannot use goes to the others.
+ *
+ * Most build and test tools start one worker for each CPU that they see when they start. With 128 CPUs, a hundred of
+ * them would start more than 12,000 workers, which take far more memory and get done later. With too few CPUs, a tool
+ * keeps too few workers, even when all others have ended.
  */
-export function shareBeside(others: number, cpus: number): number {
-  return Math.min(cpus, wholeShares(COMMANDS_FOR_EACH_CPU * cpus / (others + 1)));
+export function fairShare(needs: readonly number[], cpus: number): number {
+  let left = cpus;
+  for (const [index, need] of needs.toSorted((a, b) => a - b).entries()) {
+    const each = left / (needs.length - index + 1);
+    if (need >= each) return each;
+    left -= need;
+  }
+  return left;
 }
 
-/** The least busy neighbours among this many CPUs for a share of this size. Undefined for all of them. */
-export function placeShare(cpus: number, size: number, running: Iterable<CpuUser>): CpuShare | undefined {
-  const whole = wholeShares(size);
-  if (whole >= cpus) return undefined;
+export function wholeShare(cpus: number, most: number): number {
+  return Math.min(most, Math.max(SMALLEST_SHARE, Math.ceil(cpus / SMALLEST_SHARE) * SMALLEST_SHARE));
+}
+
+/** How busy the running commands keep each of this many CPUs. */
+export function loadOn(cpus: number, running: Iterable<CpuUser>): Float64Array {
   const load = new Float64Array(cpus);
-  for (const { share, wantedCpus } of running) {
-    if (share === undefined) continue;
-    const perCpu = (wantedCpus ?? share.size) / share.size;
-    for (let cpu = share.start; cpu < share.start + share.size; cpu += 1) load[cpu]! += perCpu;
-  }
+  for (const user of running) addLoad(load, user, 1);
+  return load;
+}
+
+export function addLoad(load: Float64Array, { share, wantedCpus }: CpuUser, times: 1 | -1): void {
+  if (share === undefined) return;
+  const perCpu = ((wantedCpus ?? share.size) / share.size) * times;
+  for (let cpu = share.start; cpu < share.start + share.size; cpu += 1) load[cpu]! += perCpu;
+}
+
+/** The least busy neighbours for a share of this size. Undefined for all CPUs. */
+export function placeShare(load: Float64Array, size: number): CpuShare | undefined {
+  const whole = wholeShare(size, load.length);
+  if (whole >= load.length) return undefined;
   let best: { readonly start: number; readonly load: number } | undefined;
-  for (let next = 0; next < cpus; next += whole) {
-    const start = Math.min(next, cpus - whole);
+  for (let next = 0; next < load.length; next += whole) {
+    const start = Math.min(next, load.length - whole);
     const loadHere = load.subarray(start, start + whole).reduce((sum, perCpu) => sum + perCpu, 0);
     if (best === undefined || loadHere < best.load) best = { start, load: loadHere };
   }
   return best === undefined ? undefined : { start: best.start, size: whole };
-}
-
-function wholeShares(cpus: number): number {
-  return Math.ceil(cpus / SMALLEST_SHARE) * SMALLEST_SHARE;
 }

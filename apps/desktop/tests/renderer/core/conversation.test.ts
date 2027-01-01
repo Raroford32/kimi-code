@@ -520,7 +520,7 @@ describe('conversationToTurns', () => {
     const swarm = tool('swarm-1', { ...running, name: 'AgentSwarm', output: undefined });
     const swarmOf = (view: ConversationView) => toolsOf(conversationToTurns([...view.turns], { sessionId: 'session-1' }))[0]?.swarm;
     const progress = {
-      total: 5, queued: 3, running: 1, suspended: 1, completed: 0, failed: 0, aborted: 0,
+      total: 5, queued: 3, running: 1, suspended: 1, completed: 0, failed: 0, aborted: 0, waiting_for_model: 1,
       next_attempt_at: '2026-01-01T00:00:30.000Z', wait_reason: 'rate_limit', last_error: '429 Too Many Requests',
     };
     let view: ConversationView = { turns: [turn(0, [opener('p0', 'delegate'), swarm], running)], hasMore: false };
@@ -532,7 +532,7 @@ describe('conversationToTurns', () => {
       started: agent_refs,
       latestTaskId: 'agent-1',
       progress: {
-        total: 5, queued: 3, running: 1, suspended: 1, completed: 0, failed: 0, aborted: 0,
+        total: 5, queued: 3, running: 1, suspended: 1, completed: 0, failed: 0, aborted: 0, waitingForModel: 1,
         nextAttemptAt: '2026-01-01T00:00:30.000Z', waitReason: 'rate_limit', lastError: '429 Too Many Requests',
       },
     });

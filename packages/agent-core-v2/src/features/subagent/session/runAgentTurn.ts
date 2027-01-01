@@ -42,7 +42,7 @@ type CompletedTurnResult = Extract<TurnResult, { readonly type: 'completed' }>;
 
 export type RunAgentTurnOptions = RunAgentOptions;
 
-type ModelResponseListener = Pick<RunAgentOptions, 'onModelAnswered' | 'onModelRefused'>;
+type ModelResponseListener = Pick<RunAgentOptions, 'onModelAnswered' | 'onModelRefused' | 'onModelWait'>;
 
 export async function runAgentTurn(
   target: IAgentScopeHandle,
@@ -393,47 +393,54 @@ interface LoopOutputCollector extends IDisposable {
   text(): string;
 }
 
-class ModelResponseWatch {
+class ModelResponseWatch implements IDisposable {
   private awaiting = true;
+  private readonly subscriptions: readonly IDisposable[];
 
-  constructor(private readonly listener: ModelResponseListener) {}
-
-  requested(): void {
-    this.awaiting = true;
+  constructor(bus: IEventBus, private readonly listener: ModelResponseListener) {
+    this.subscriptions = [
+      onCoreLoopEvent(bus, 'step.started', () => {
+        this.awaiting = true;
+      }),
+      onCoreLoopEvent(bus, 'llm.queued', () => this.listener.onModelWait?.(true)),
+      onCoreLoopEvent(bus, 'llm.requested', () => this.listener.onModelWait?.(false)),
+      onCoreLoopEvent(bus, 'llm.delta.part', () => this.answered()),
+      onCoreLoopEvent(bus, 'llm.retry', (event) => this.retrying(event)),
+    ];
   }
 
-  answered(): void {
+  dispose(): void {
+    for (const subscription of this.subscriptions) subscription.dispose();
+  }
+
+  private answered(): void {
     if (!this.awaiting) return;
     this.awaiting = false;
     this.listener.onModelAnswered?.();
   }
 
-  retrying(event: LlmRetry): void {
+  private retrying({ error }: LlmRetry): void {
     this.awaiting = true;
-    if (event.error.kind !== 'overloaded' && !isProviderRateLimitError(event.error)) return;
-    this.listener.onModelRefused?.(readRetryAfterMs(event.error));
+    if (error.kind === 'overloaded' || isProviderRateLimitError(error)) this.listener.onModelRefused?.();
   }
 }
 
 function collectLoopOutput(bus: IEventBus, listener: ModelResponseListener, onReady?: () => void): LoopOutputCollector {
   const text = new RunText();
-  const responses = new ModelResponseWatch(listener);
   let ready = false;
   const subscriptions = [
+    new ModelResponseWatch(bus, listener),
     onCoreLoopEvent(bus, 'step.started', () => {
       text.startStep();
-      responses.requested();
       if (ready) return;
       ready = true;
       onReady?.();
     }),
     onCoreLoopEvent(bus, 'llm.delta.part', (event) => {
-      responses.answered();
       if (event.part.type !== 'text') return;
       text.append(event.part.text);
     }),
     onCoreLoopEvent(bus, 'llm.retry', (event) => {
-      responses.retrying(event);
       if (event.reason === 'recovery') return;
       text.discardStep();
     }),
@@ -448,7 +455,6 @@ function collectLoopOutput(bus: IEventBus, listener: ModelResponseListener, onRe
 
 function collectRunOutput(bus: IEventBus, listener: ModelResponseListener): RunOutputCollector {
   const turns = new Map<number, RunText>();
-  const responses = new ModelResponseWatch(listener);
   let bound = false;
   let boundTurnId: number | undefined;
   const textOf = (turnId: number): RunText | undefined => {
@@ -461,17 +467,15 @@ function collectRunOutput(bus: IEventBus, listener: ModelResponseListener): RunO
     return text;
   };
   const subscriptions = [
+    new ModelResponseWatch(bus, listener),
     onCoreLoopEvent(bus, 'step.started', (event) => {
-      responses.requested();
       textOf(event.turnId)?.startStep();
     }),
     onCoreLoopEvent(bus, 'llm.delta.part', (event) => {
-      responses.answered();
       if (event.part.type !== 'text') return;
       textOf(event.turnId)?.append(event.part.text);
     }),
     onCoreLoopEvent(bus, 'llm.retry', (event) => {
-      responses.retrying(event);
       if (event.reason === 'recovery') return;
       textOf(event.turnId)?.discardStep();
     }),

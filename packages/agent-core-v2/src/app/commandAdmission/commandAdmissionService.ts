@@ -2,6 +2,8 @@ import { availableParallelism } from 'node:os';
 
 import { Disposable, toDisposable } from '#/_base/di/lifecycle';
 import { ILogService } from '#/_base/log/log';
+import { readIdleMs } from '#/_base/utils/cpuIdle';
+import { cpuList } from '#/_base/utils/cpuLayout';
 import { readCpuWaitMs } from '#/_base/utils/cpuWait';
 import { readMemory, readOutOfMemoryKills, type MemoryRoom } from '#/_base/utils/processMemory';
 import { IBashParserService } from '#/app/bashParser/bashParser';
@@ -11,9 +13,9 @@ import { IHostProcessService } from '#/os/interface/hostProcess';
 
 import type { AdmittedCommand, CommandRequest, ICommandAdmissionService, OutOfMemoryKill } from './commandAdmission';
 import { type CommandKinds, commandKinds } from './commandKinds';
-import { CommandUses } from './commandUses';
-import { type CpuUser, placeShare, shareBeside } from './cpuShares';
-import { SessionMeter, type SessionUses } from './sessionUse';
+import { CommandUses, scaledTo } from './commandUses';
+import { addLoad, type CpuShare, type CpuUser, fairShare, loadOn, placeShare, SMALLEST_SHARE, wholeShare } from './cpuShares';
+import { SessionMeter, type SessionUse, type SessionUses } from './sessionUse';
 
 const MB = 1024 ** 2;
 
@@ -28,8 +30,10 @@ const NOTABLE = 64 * MB;
 // Many subagents often start the same new command at once, before anybody knows what it takes. Then it is taken for a large build with a worker on each CPU of its share.
 const FIRST_OF_NEW_KIND_PER_CPU = 32 * MB;
 const MORE_OF_NEW_KIND_PER_CPU = 256 * MB;
-const FEWEST_WORKERS = 8;
 const OUTGROWN = 1.25;
+// More CPUs mean more workers. Together, these may take this much of the memory that is left, so that others can start too.
+const LARGEST_PART_OF_MEMORY = 1 / 8;
+const ROOMS_INTERVAL_MS = 10;
 
 // The longer the running ones stay small, the less likely they are large builds. Otherwise a few long, idle commands would hold back all others.
 // With less than 40 s, too many builds start while the first ones still download what they need, and the system kills some of them.
@@ -48,13 +52,18 @@ const LARGEST_SHARE_OF_TIME_WAITING_FOR_CPU = 0.1;
 const LEAST_CPUS_COUNTED = 0.5;
 const CPU_WAIT_HALF_LIFE_MS = 3_000;
 
+// A command that uses this much of its CPUs could use more of them.
+const COULD_USE_MORE_FROM = 0.5;
+// Moving a command takes about a millisecond of CPU time for each of its processes.
+const WORTH_MOVING = 1.5;
+const STAYS_MS = 2_000;
+
 // Commands that ended before anybody looked count as small. Next time, the same build can have something to do, so each start needs this many quick runs.
 const QUICK_MS = 1_000;
 const QUICK_RUNS_FOR_EACH = 3;
 
 const RECOVERED_BY_EACH_END = 0.5;
 const BUSY_CPUS = 0.5;
-const IDLE_BELOW_CPUS = 0.1;
 const LONGEST_WAIT_MS = 5 * 60_000;
 const TELL_AFTER_MS = 200;
 const LOG_INTERVAL_MS = 10_000;
@@ -72,6 +81,8 @@ export interface CommandHost {
   readonly parallelism: number;
   /** For how long the main thread of this process was ready to run but had to wait for a CPU. */
   readCpuWaitMs(): number | undefined;
+  /** For how long these CPUs had nothing to run, all together. */
+  readIdleMs(cpus: readonly number[]): number | undefined;
 }
 
 function thisMachine(): CommandHost {
@@ -82,6 +93,7 @@ function thisMachine(): CommandHost {
     measureSessions: (leaders) => meter.measure(leaders),
     parallelism: availableParallelism(),
     readCpuWaitMs,
+    readIdleMs,
   };
 }
 
@@ -107,11 +119,19 @@ interface RunningCommand extends Command, CpuUser {
   readonly wantedCpusAtStart: number;
   /** It started before a larger one that had waited for longer. */
   readonly overtook: boolean;
+  /** How many CPUs its first tool sees. */
+  readonly seenCpus: number;
+  share: CpuShare | undefined;
+  /** The CPUs that it had before, as the system lists them. */
+  readonly formerCpus: Set<string>;
+  readonly movedProcesses: Set<number>;
+  movedAt: number;
   pid: number | undefined;
   usedBytes: number;
   peakBytes: number;
   cpuMs: number;
   wantedCpus: number | undefined;
+  mostCpus: number;
   wantedCpuMs: number;
   seenMs: number;
   /** For how long it had the chance to take more memory and did not. */
@@ -122,10 +142,10 @@ interface RunningCommand extends Command, CpuUser {
 interface Totals {
   readonly foreground: CpuNeed;
   readonly all: CpuNeed;
-  /** How many use the CPU, as far as anybody knows. */
-  readonly working: number;
   /** How many nobody has looked at. */
   readonly unseen: number;
+  /** How many CPUs another command would get. */
+  readonly fairShare: number;
   /** What they are still likely to take on top of what they have. */
   readonly growthBytes: number;
   readonly overtakingBytes: number;
@@ -152,6 +172,9 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
   private readonly runningByKind = new Map<string, Set<RunningCommand>>();
   private readonly waiting = new Set<WaitingCommand>();
   private knownTotals: Totals | undefined;
+  private knownRooms: { readonly readAt: number; readonly rooms: readonly MemoryRoom[] } | undefined;
+  /** How long the CPUs for commands had been idle when this was last read, and how many were idle until then. */
+  private idle = { readAt: 0, totalMs: undefined as number | undefined, cpus: 0 };
   private startedLastAt = 0;
   private mostAtOnce = Number.POSITIVE_INFINITY;
   private busy = false;
@@ -160,6 +183,7 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
   private looking = false;
   private lookedAt = 0;
   private nextLookAt = 0;
+  private loggedLimits = false;
   private loggedAt = Number.NEGATIVE_INFINITY;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -215,43 +239,51 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
   }
 
   private start(command: Command, overtook = false): AdmittedCommand {
+    this.logLimits();
     const now = performance.now();
     if (this.running.size === 0) this.lookedAt = now;
     const quick = this.isQuick(command);
     const commandCpus = this.processes.agentCommandCpus;
+    const seenCpus = this.shareFor(command);
+    const share = commandCpus === undefined ? undefined : placeShare(loadOn(commandCpus.length, this.running), seenCpus);
+    const cpus = commandCpus === undefined || share === undefined ? undefined : cpusIn(commandCpus, share);
     const running: RunningCommand = {
       ...command,
       startedAt: now,
       killsBefore: this.host.readOutOfMemoryKills(),
       quick,
-      expectedAtStart: this.expectedBytes(command),
+      expectedAtStart: this.expectedBytes(command, seenCpus),
       wantedCpusAtStart: this.expectedCpus(command),
-      share: commandCpus === undefined ? undefined : placeShare(commandCpus.length, this.shareFor(command), this.running),
+      seenCpus,
+      share,
+      formerCpus: new Set(),
+      movedProcesses: new Set(),
+      movedAt: now,
       overtook,
       pid: undefined,
       usedBytes: 0,
       peakBytes: 0,
       cpuMs: 0,
       wantedCpus: quick ? 0 : undefined,
+      mostCpus: 0,
       wantedCpuMs: 0,
       seenMs: 0,
       calmMs: 0,
     };
     this.running.add(running);
     for (const kind of running.kinds) this.runningByKind.set(kind, (this.runningByKind.get(kind) ?? new Set()).add(running));
-    this.knownTotals = undefined;
+    this.forgetTotals();
     this.startedLastAt = now;
     if (!quick) this.busy = true;
     this.watch();
-    const { share } = running;
     return {
-      cpus: share === undefined ? undefined : commandCpus?.slice(share.start, share.start + share.size),
+      cpus,
       started: (pid) => {
         running.pid = pid;
       },
       movedToBackground: () => {
         running.background = true;
-        this.knownTotals = undefined;
+        this.forgetTotals();
         this.startWaiting();
       },
       ended: (exitCode) => this.ended(running, exitCode),
@@ -265,13 +297,15 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
       others?.delete(command);
       if (others?.size === 0) this.runningByKind.delete(kind);
     }
-    this.knownTotals = undefined;
+    this.forgetTotals();
     const quick = performance.now() - command.startedAt < QUICK_MS;
     // A large command that fails at once tells nothing about one that works.
     if (command.peakBytes > 0 || exitCode === 0 || (exitCode !== null && isLight(command))) {
       this.uses.learn(command.kinds, {
         peakBytes: command.peakBytes > 0 ? command.peakBytes : undefined,
         cpus: command.seenMs > 0 ? command.wantedCpuMs / command.seenMs : undefined,
+        mostCpus: command.mostCpus,
+        seenCpus: command.seenCpus,
         quick,
       });
     }
@@ -310,9 +344,8 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
 
   private canStart(command: Command): boolean {
     if (this.running.size === 0 || this.configuredReserveMb === 0) return true;
-    const rooms = this.host.readMemory();
-    if (rooms.length === 0) return true;
-    return (this.isQuick(command) || this.cpuHasRoomFor(command)) && (command.readOnly || this.memoryHasRoomFor(command, rooms));
+    if (this.rooms.length === 0) return true;
+    return (this.isQuick(command) || this.cpuHasRoomFor(command)) && (command.readOnly || this.memoryHasRoomFor(command));
   }
 
   /** Small commands do not queue behind a large one. They take a part of the reserve, on which the large one does not count. */
@@ -322,18 +355,18 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
     const expectedBytes = this.expectedBytes(command);
     if (expectedBytes > NOTABLE) return false;
     const takenBytes = expectedBytes + this.totals.overtakingBytes;
-    return this.host.readMemory().every((room) => {
+    return this.rooms.every((room) => {
       const shareBytes = this.reserveOf(room) * SHARE_OF_RESERVE_FOR_SMALL;
       return takenBytes <= shareBytes && room.availableBytes - expectedBytes >= this.reserveOf(room) - shareBytes;
     });
   }
 
-  private memoryHasRoomFor(command: Command, rooms: readonly MemoryRoom[]): boolean {
+  private memoryHasRoomFor(command: Command): boolean {
     const { endsMakeRoom, takingMemory, growthBytes, overtakingBytes } = this.totals;
     if (!endsMakeRoom && (!command.background || !this.busy)) return true;
     if (takingMemory >= Math.floor(this.mostAtOnce)) return false;
     const neededBytes = growthBytes + this.expectedBytes(command);
-    return rooms.every((room) => {
+    return this.rooms.every((room) => {
       const reserveBytes = this.reserveOf(room);
       return room.availableBytes + Math.min(overtakingBytes, reserveBytes * SHARE_OF_RESERVE_FOR_SMALL) - neededBytes >= reserveBytes;
     });
@@ -369,11 +402,23 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
     return this.knownTotals ??= this.addUp();
   }
 
+  /** Read once for all decisions of a moment, because hundreds of commands can wait. */
+  private get rooms(): readonly MemoryRoom[] {
+    const now = performance.now();
+    if (this.knownRooms === undefined || now - this.knownRooms.readAt >= ROOMS_INTERVAL_MS) this.knownRooms = { readAt: now, rooms: this.host.readMemory() };
+    return this.knownRooms.rooms;
+  }
+
+  private forgetTotals(): void {
+    this.knownTotals = undefined;
+    this.knownRooms = undefined;
+  }
+
   private addUp(): Totals {
     const foreground = { commands: 0, wanted: 0, taken: 0, expected: 0 };
     const all = { commands: 0, wanted: 0, taken: 0, expected: 0 };
-    let working = 0;
     let unseen = 0;
+    const needs: number[] = [];
     let growthBytes = 0;
     let overtakingBytes = 0;
     let takingMemory = 0;
@@ -390,7 +435,7 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
         need.taken += command.quick ? taken : Math.max(LEAST_CPUS_COUNTED, taken);
         need.expected += isUnseen ? taken : 0;
       }
-      if (isUnseen || taken >= IDLE_BELOW_CPUS) working += 1;
+      needs.push(command.wantedCpus ?? Number.POSITIVE_INFINITY);
       const growth = this.growthOf(command);
       growthBytes += growth;
       if (command.overtook) overtakingBytes += command.usedBytes + growth;
@@ -398,14 +443,24 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
       takingMemory += 1;
       endsMakeRoom ||= !command.background;
     }
-    return { foreground, all, working, unseen, growthBytes, overtakingBytes, takingMemory, endsMakeRoom };
+    return { foreground, all, unseen, fairShare: fairShare(needs, this.cpus), growthBytes, overtakingBytes, takingMemory, endsMakeRoom };
   }
 
-  /** How many CPUs the command could use if it started now. */
+  /** How many CPUs the command would get if it started now. */
   private shareFor(command: Command): number {
     if (this.processes.agentCommandCpus === undefined) return this.cpus;
-    const waiting = this.waiting.size - (this.waiting.has(command as WaitingCommand) ? 1 : 0);
-    return shareBeside(this.totals.working + waiting, this.cpus);
+    const cpus = wholeShare(this.totals.fairShare, this.cpus);
+    return isLight(command) ? cpus : this.withinMemory(cpus, SMALLEST_SHARE, (size) => this.expectedBytes(command, size));
+  }
+
+  /** The most of these CPUs whose workers leave memory to other commands. */
+  private withinMemory(cpus: number, fewest: number, bytesWith: (cpus: number) => number): number {
+    if (this.rooms.length === 0) return cpus;
+    const leftBytes = Math.min(...this.rooms.map((room) => room.availableBytes - this.reserveOf(room))) - this.totals.growthBytes;
+    const mostBytes = this.running.size === 0 ? leftBytes : leftBytes * LARGEST_PART_OF_MEMORY;
+    let size = cpus;
+    while (size > fewest && bytesWith(size) > mostBytes) size = wholeShare(size / 2, this.cpus);
+    return Math.min(cpus, Math.max(size, fewest));
   }
 
   private get cpus(): number {
@@ -428,28 +483,31 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
   }
 
   private expectedCpus(command: Command): number {
-    return Math.min(this.shareFor(command), Math.max(...command.kinds.map((kind) => this.uses.cpusOf(kind) ?? CPUS_OF_NEW_KIND)));
+    const wanted = Math.max(...command.kinds.map((kind) => this.uses.cpusOf(kind) ?? CPUS_OF_NEW_KIND));
+    return wanted <= Math.min(SMALLEST_SHARE, this.cpus) ? wanted : Math.min(this.shareFor(command), wanted);
   }
 
-  private expectedBytes(command: Command): number {
-    return Math.max(...command.kinds.map((kind) => this.expectedOfKind(kind, command)));
+  private expectedBytes(command: Command, cpus = this.shareFor(command)): number {
+    return Math.max(...command.kinds.map((kind) => this.expectedOfKind(kind, command, cpus)));
   }
 
-  private expectedOfKind(kind: string, command: Command): number {
+  private expectedOfKind(kind: string, command: Command, cpus: number): number {
     const running = [...this.runningByKind.get(kind) ?? []];
-    const takenBytes = Math.max(0, ...running.map(({ peakBytes }) => peakBytes));
-    const knownBytes = this.uses.peakBytesOf(kind);
+    const takenBytes = Math.max(0, ...running.map(({ peakBytes, mostCpus, seenCpus }) => scaledTo(cpus, { bytes: peakBytes, mostCpus, seenCpus })));
+    const knownBytes = this.uses.peakBytesWith(kind, cpus);
     if (knownBytes !== undefined) return Math.max(knownBytes, takenBytes);
     if (isLight(command) || this.staysQuick(kind)) return Math.max(SMALL, takenBytes);
-    const workers = this.processes.agentCommandCpus === undefined ? FEWEST_WORKERS : Math.max(FEWEST_WORKERS, this.shareFor(command));
+    const workers = this.processes.agentCommandCpus === undefined ? SMALLEST_SHARE : Math.max(SMALLEST_SHARE, cpus);
     if (running.length === 0) return workers * FIRST_OF_NEW_KIND_PER_CPU;
     const calmMs = Math.max(...running.map((other) => other.calmMs));
     return Math.max(workers * MORE_OF_NEW_KIND_PER_CPU * shareAfterCalm(calmMs), takenBytes);
   }
 
   /** What a running command is still likely to take on top of what it has. */
-  private growthOf({ kinds, usedBytes, expectedAtStart, calmMs }: RunningCommand): number {
-    const known = kinds.flatMap((kind) => this.uses.peakBytesOf(kind) ?? []);
+  private growthOf({ kinds, usedBytes, expectedAtStart, calmMs, seenCpus, share }: RunningCommand): number {
+    // A tool that runs keeps the workers it has. Only what starts after it sees the CPUs that the command got in the meantime.
+    const cpus = kinds.length > 1 ? share?.size ?? this.cpus : seenCpus;
+    const known = kinds.flatMap((kind) => this.uses.peakBytesWith(kind, cpus) ?? []);
     const allKnown = known.length === kinds.length;
     const expectedBytes = Math.max(...known, allKnown ? 0 : expectedAtStart);
     if (usedBytes > expectedBytes * OUTGROWN) return usedBytes * shareAfterCalm(calmMs);
@@ -471,7 +529,7 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
     if (this.looking || now < this.nextLookAt || now - this.lookedAt < LOOK_INTERVAL_MS) return;
     const worthIt = this.waiting.size > 0 || [...this.running].some(({ startedAt }) => now - startedAt >= LOOK_INTERVAL_MS);
     const leaders = new Set([...this.running].flatMap(({ pid }) => pid ?? []));
-    if (!worthIt || leaders.size === 0 || this.host.readMemory().length === 0) return;
+    if (!worthIt || leaders.size === 0 || this.rooms.length === 0) return;
     this.looking = true;
     void this.host.measureSessions(leaders).then((measured) => {
       this.looking = false;
@@ -489,7 +547,7 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
     const elapsedMs = now - this.lookedAt;
     this.lookedAt = now;
     this.nextLookAt = now + tookMs / LARGEST_SHARE_OF_TIME_LOOKING;
-    this.knownTotals = undefined;
+    this.forgetTotals();
     let used = 0;
     for (const running of this.running) {
       const use = running.pid === undefined ? undefined : uses.get(running.pid);
@@ -498,6 +556,7 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
       if (use === undefined || sinceMs <= 0) continue;
       const cpuMs = Math.max(0, use.cpuMs - running.cpuMs);
       running.wantedCpus = Math.min(running.share?.size ?? this.cpus, Math.max(use.runnable, cpuMs / sinceMs));
+      running.mostCpus = Math.max(running.mostCpus, running.wantedCpus);
       used += cpuMs / sinceMs;
       running.wantedCpuMs += running.wantedCpus * sinceMs;
       running.seenMs += sinceMs;
@@ -508,6 +567,54 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
       running.peakBytes = Math.max(running.peakBytes, use.bytes);
     }
     this.busy = used > BUSY_CPUS;
+    this.widen(this.readIdleCpus());
+    this.moveProcesses(uses);
+  }
+
+  /** How many CPUs were idle since the last look. Other programs use some too. */
+  private readIdleCpus(): number {
+    const { agentCommandCpus } = this.processes;
+    if (agentCommandCpus === undefined) return 0;
+    const now = performance.now();
+    const before = this.idle;
+    const totalMs = this.host.readIdleMs(agentCommandCpus);
+    const cpus = totalMs === undefined || before.totalMs === undefined || now <= before.readAt ? 0 : Math.max(0, totalMs - before.totalMs) / (now - before.readAt);
+    this.idle = { readAt: now, totalMs, cpus };
+    return cpus;
+  }
+
+  /** CPUs that nobody uses go to the commands that could use more than they have. */
+  private widen(idle: number): void {
+    const commandCpus = this.processes.agentCommandCpus;
+    if (commandCpus === undefined || idle < SMALLEST_SHARE) return;
+    const now = performance.now();
+    const load = loadOn(commandCpus.length, this.running);
+    for (const running of this.running) {
+      const { share, wantedCpus = 0 } = running;
+      if (share === undefined || wantedCpus < share.size * COULD_USE_MORE_FROM || now - running.movedAt < STAYS_MS) continue;
+      const size = this.withinMemory(wholeShare(wantedCpus + idle, commandCpus.length), share.size, (cpus) => this.expectedBytes(running, cpus) - running.usedBytes);
+      if (size < share.size * WORTH_MOVING) continue;
+      addLoad(load, running, -1);
+      running.formerCpus.add(cpuList(cpusIn(commandCpus, share)));
+      running.movedProcesses.clear();
+      running.movedAt = now;
+      running.share = placeShare(load, size);
+      addLoad(load, running, 1);
+    }
+  }
+
+  /** Processes that chose their own CPUs keep them. Those that start in the meantime are still where the command was. */
+  private moveProcesses(uses: ReadonlyMap<number, SessionUse>): void {
+    const commandCpus = this.processes.agentCommandCpus;
+    for (const { pid, formerCpus, movedProcesses, share } of this.running) {
+      if (commandCpus === undefined || pid === undefined || formerCpus.size === 0) continue;
+      const left = (uses.get(pid)?.processes ?? []).filter((process) => formerCpus.has(process.cpus) && !movedProcesses.has(process.pid)).map((process) => process.pid);
+      if (left.length === 0) continue;
+      for (const process of left) movedProcesses.add(process);
+      this.processes.moveProcesses?.(left, share === undefined ? commandCpus : cpusIn(commandCpus, share)).catch((error: unknown) => {
+        this.log.warn('cannot give a command more CPUs', { error });
+      });
+    }
   }
 
   private watch(): void {
@@ -521,6 +628,17 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
     if (this.waiting.size === 0) this.timer.unref?.();
   }
 
+  private logLimits(): void {
+    if (this.loggedLimits) return;
+    this.loggedLimits = true;
+    this.log.info('commands of agents get what this machine has', {
+      cpus: this.host.parallelism,
+      cpusForCommands: this.cpus,
+      memoryMb: this.rooms.map(({ totalBytes }) => Math.round(totalBytes / MB)),
+      memoryKeptFreeMb: this.rooms.map((room) => Math.round(this.reserveOf(room) / MB)),
+    });
+  }
+
   private logWait(): void {
     const now = performance.now();
     if (now - this.loggedAt < LOG_INTERVAL_MS) return;
@@ -530,10 +648,15 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
       waiting: this.waiting.size,
       cpus: this.cpus,
       wantedCpus: Math.round(this.totals.all.wanted),
+      idleCpus: Math.round(this.idle.cpus),
       cpuWaitPercent: Math.round(this.cpuWait.share * 100),
-      availableMb: this.host.readMemory().map(({ availableBytes }) => Math.round(availableBytes / MB)),
+      availableMb: this.rooms.map(({ availableBytes }) => Math.round(availableBytes / MB)),
     });
   }
+}
+
+function cpusIn(commandCpus: readonly number[], { start, size }: CpuShare): readonly number[] {
+  return commandCpus.slice(start, start + size);
 }
 
 function isLight({ small, readOnly }: Command): boolean {

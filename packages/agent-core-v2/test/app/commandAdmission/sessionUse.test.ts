@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 
 import { until } from '@moonshot-ai/testkit/fixtures';
 import { describe, expect, it } from 'vitest';
@@ -32,6 +33,17 @@ describe.runIf(process.platform === 'linux')('SessionMeter', () => {
       expect(uses.get(sleeping!)).toMatchObject({ runnable: 0, working: false });
       expect(uses.get(spinning!)!.working).toBe(true);
       expect([...(await meter.measure(new Set([sleeping!]))).uses.keys()]).toEqual([sleeping]);
+    });
+  });
+
+  it('names each process with the CPUs that it may use', async () => {
+    await running(['taskset -c 0 sleep 60 & exec sleep 60'], async ([pid]) => {
+      const processes = await until('both processes to run where they belong', async () => {
+        const found = (await new SessionMeter().measure(new Set([pid!]))).uses.get(pid!)?.processes ?? [];
+        return found.length === 2 && found.some(({ cpus }) => cpus === '0') && found;
+      });
+      const everywhere = /^Cpus_allowed_list:\s+(\S+)$/m.exec(readFileSync('/proc/self/status', 'utf8'))![1];
+      expect(processes.find((process) => process.pid === pid)?.cpus).toBe(everywhere);
     });
   });
 

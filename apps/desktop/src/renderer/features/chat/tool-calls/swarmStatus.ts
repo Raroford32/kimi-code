@@ -46,7 +46,10 @@ function countsText(t: Translator, counts: SwarmCardCounts, running: boolean): s
 
 function waitText(t: Translator, locale: string, progress: SwarmProgress | undefined, now: number): string {
   const key = progress?.waitReason === undefined ? undefined : WAIT_KEYS[progress.waitReason];
-  if (key === undefined) return '';
+  if (key === undefined) {
+    const count = progress?.waitingForModel ?? 0;
+    return count === 0 ? '' : t('tools.swarm.waitForModel', { count });
+  }
   const time = progress?.waitReason === 'rate_limit' ? timeUntil(progress.nextAttemptAt, now, locale) : '';
   return time === '' ? t(key) : t('tools.swarm.waitRateLimitUntil', { time });
 }

@@ -135,6 +135,8 @@ When the server did not respond for half a second or longer, it writes the line 
 
 To run fewer subagents at once, set [`KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY`](../configuration/env-vars.md#environment-switches).
 
+The limits for the commands of agents follow from the machine. When the first command starts, the server writes the line `commands of agents get what this machine has` to the same log. It says how many CPUs and how much memory the server found, how many of the CPUs commands get, and how much memory they leave free.
+
 ## Next steps
 
 - [Print mode](../reference/kimi-command.md#print-mode) — one-shot runs, structured JSONL output, and exit codes

@@ -228,6 +228,7 @@ export interface AgentSwarmGridLayout {
 export interface AgentSwarmWait {
   readonly reason: string;
   readonly nextAttemptAtMs?: number;
+  readonly waitingForModel?: number;
 }
 
 type FrameHost = Pick<TUI, 'requestAnimationFrame' | 'cancelAnimationFrame'>;
@@ -2073,7 +2074,10 @@ function memberCountTexts(members: readonly AgentSwarmMember[]): string[] {
 function waitTexts(wait: AgentSwarmWait | undefined, status: TotalStatus, nowMs: number): string[] {
   if (wait === undefined || (status !== 'working' && status !== 'suspended')) return [];
   const reason = WAIT_LABELS[wait.reason];
-  if (reason === undefined) return [];
+  const { waitingForModel = 0 } = wait;
+  if (reason === undefined) {
+    return waitingForModel === 0 ? [] : [t({ en: `${String(waitingForModel)} waiting for the model`, zh: `${String(waitingForModel)} 个在等待模型` })];
+  }
   const texts = status === 'suspended' && wait.reason === 'rate_limit' ? [] : [t(reason)];
   const secondsLeft = Math.ceil(((wait.nextAttemptAtMs ?? nowMs) - nowMs) / 1000);
   if (secondsLeft > 0) {

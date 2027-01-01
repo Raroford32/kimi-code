@@ -642,6 +642,7 @@ export default {
     waitRateLimitUntil: '模型服务限流，{time}后重试',
     waitHostPressure: '服务器负载较高，恢复后继续启动子任务',
     waitConcurrencyLimit: '已达到并发上限，有子任务结束后再启动下一个',
+    waitForModel: '已达到模型服务的并发请求上限，{count} 个子任务正在排队',
     lastError: '最近一次错误：{message}',
     phaseWorking: '进行中',
     phaseQueued: '排队中',

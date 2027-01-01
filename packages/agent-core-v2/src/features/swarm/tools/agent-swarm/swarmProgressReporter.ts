@@ -38,7 +38,7 @@ export class SwarmProgressReporter {
 }
 
 function toWire(progress: SwarmProgress): SwarmProgressWire {
-  const { total, queued, running, suspended, completed, failed, aborted, nextAttemptAt, waitReason, lastError } = progress;
+  const { total, queued, running, waitingForModel, suspended, completed, failed, aborted, nextAttemptAt, waitReason, lastError } = progress;
   return {
     total,
     queued,
@@ -47,6 +47,7 @@ function toWire(progress: SwarmProgress): SwarmProgressWire {
     completed,
     failed,
     aborted,
+    ...(waitingForModel === 0 ? {} : { waiting_for_model: waitingForModel }),
     ...(nextAttemptAt === undefined ? {} : { next_attempt_at: new Date(nextAttemptAt).toISOString() }),
     ...(waitReason === undefined ? {} : { wait_reason: waitReason }),
     ...(lastError === undefined ? {} : { last_error: lastError }),

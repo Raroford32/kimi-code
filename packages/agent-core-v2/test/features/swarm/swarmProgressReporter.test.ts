@@ -6,7 +6,7 @@ import { SWARM_PROGRESS_FIELD, swarmProgressSchema, type SwarmProgressWire } fro
 
 const TOTAL = 1000;
 const progressAt = (completed: number, extra: Partial<SwarmProgress> = {}): SwarmProgress => ({
-  total: TOTAL, queued: 0, running: TOTAL - completed, suspended: 0, completed, failed: 0, aborted: 0, ...extra,
+  total: TOTAL, queued: 0, running: TOTAL - completed, waitingForModel: 0, suspended: 0, completed, failed: 0, aborted: 0, ...extra,
 });
 
 let published: SwarmProgressWire[];
@@ -48,14 +48,16 @@ it('sends a state that is followed by silence, and nothing while nothing changes
 
 it('writes the waiting details as the protocol names them, and leaves out what does not apply', () => {
   reporter.report(progressAt(3, { running: 0, suspended: TOTAL - 3, nextAttemptAt: 1_800_000_000_000, waitReason: 'rate_limit', lastError: 'Slow down.' }));
-  reporter.report(progressAt(4));
+  reporter.report(progressAt(4, { waitingForModel: 90 }));
   reporter.finish();
+  reporter.report(progressAt(5));
   expect(published).toEqual([
     {
       total: TOTAL, queued: 0, running: 0, suspended: TOTAL - 3, completed: 3, failed: 0, aborted: 0,
       next_attempt_at: '2027-01-15T08:00:00.000Z', wait_reason: 'rate_limit', last_error: 'Slow down.',
     },
-    { total: TOTAL, queued: 0, running: TOTAL - 4, suspended: 0, completed: 4, failed: 0, aborted: 0 },
+    { total: TOTAL, queued: 0, running: TOTAL - 4, waiting_for_model: 90, suspended: 0, completed: 4, failed: 0, aborted: 0 },
+    { total: TOTAL, queued: 0, running: TOTAL - 5, suspended: 0, completed: 5, failed: 0, aborted: 0 },
   ]);
   for (const progress of published) expect(swarmProgressSchema.strict().parse(progress)).toEqual(progress);
 });

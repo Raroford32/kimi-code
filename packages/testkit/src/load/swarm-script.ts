@@ -1,4 +1,4 @@
-export type SwarmMemberWork = 'mixed' | 'reading' | 'compiling';
+export type SwarmMemberWork = 'mixed' | 'reading' | 'compiling' | 'project';
 
 export interface SwarmMemberProfile {
   readonly work: SwarmMemberWork;
@@ -11,6 +11,7 @@ export interface SwarmMemberProfile {
   readonly command: { readonly lines: number; readonly lineBytes: number; readonly intervalMs: number };
   readonly log: { readonly every: number; readonly bytes: number; readonly lineBytes: number; readonly intervalMs: number };
   readonly compile: { readonly cpuSeconds: number; readonly memoryMiB: number };
+  readonly suite: { readonly cpuSeconds: number; readonly workerMiB: number };
 }
 
 export const STANDARD_MEMBER: SwarmMemberProfile = {
@@ -24,6 +25,7 @@ export const STANDARD_MEMBER: SwarmMemberProfile = {
   command: { lines: 160, lineBytes: 200, intervalMs: 25 },
   log: { every: 32, bytes: 8 * 1024 * 1024, lineBytes: 256, intervalMs: 0.2 },
   compile: { cpuSeconds: 4, memoryMiB: 300 },
+  suite: { cpuSeconds: 1, workerMiB: 15 },
 };
 
 export interface SwarmPlan {
@@ -93,6 +95,25 @@ const COMPILE_COMMAND = [
   '',
 ].join('\n');
 
+const SUITE_COMMAND = [
+  'use strict;',
+  'use warnings;',
+  'use Time::HiRes qw(clock);',
+  'my ($tag, $seconds, $mib) = @ARGV;',
+  'chomp(my $workers = `nproc`);',
+  'for my $worker (1 .. $workers) {',
+  '  next if fork;',
+  '  my $memory = "x" x ($mib * 1024 * 1024);',
+  '  my $end = clock() + $seconds / $workers;',
+  '  my $sum = 0;',
+  '  while (clock() < $end) { $sum += $_ % 7 for 1 .. 10_000 }',
+  '  exit 0;',
+  '}',
+  '1 while wait() > 0;',
+  'print "[$tag] $workers workers\\n";',
+  '',
+].join('\n');
+
 export const LOAD_COMMAND = 'perl tools/';
 
 export function loadWorkspaceFiles(): ReadonlyMap<string, string> {
@@ -101,6 +122,7 @@ export function loadWorkspaceFiles(): ReadonlyMap<string, string> {
   return new Map([
     ['tools/verbose.pl', VERBOSE_COMMAND],
     ['tools/compile.pl', COMPILE_COMMAND],
+    ['tools/suite.pl', SUITE_COMMAND],
     ...Array.from({ length: LOAD_SOURCE_FILES }, (_, index) => [`src/unit-${index}.ts`, source(`unit${index}`, 180)] as const),
     ...Array.from({ length: LOAD_LARGE_FILES }, (_, index) => [`src/large/module-${index}.ts`, source(`module${index}`, 145)] as const),
   ]);
@@ -218,11 +240,26 @@ function callsAt(tag: MemberTag, step: number, profile: SwarmMemberProfile): rea
         { name: 'Read', args: { path: source } },
         { name: 'Grep', args: { pattern: `unit${tag.index % LOAD_SOURCE_FILES}_1\\d\\b`, path: 'src', output_mode: 'content' } },
       ];
+    case 'project':
+      return projectCalls(tag, step, profile, command, source);
     default: {
       const unknown: never = profile.work;
       throw new Error(`Unknown member work ${String(unknown)}`);
     }
   }
+}
+
+function projectCalls(tag: MemberTag, step: number, profile: SwarmMemberProfile, command: (script: string) => readonly CallSpec[], source: string): readonly CallSpec[] {
+  const name = `${memberItem(tag.round, tag.index)}-s${step}`;
+  const calls: readonly (() => readonly CallSpec[])[] = [
+    () => [{ name: 'Read', args: { path: source } }, { name: 'Grep', args: { pattern: `unit${tag.index % LOAD_SOURCE_FILES}_1\\d\\b`, path: 'src', output_mode: 'content' } }],
+    () => [{ name: 'Bash', args: { command: `git log --oneline -5 -- ${source}`, description: `Look at the history of unit ${tag.index}` } }],
+    () => command(`suite.pl ${name} ${profile.suite.cpuSeconds} ${profile.suite.workerMiB}`),
+    () => [{ name: 'Write', args: { path: `notes/${name}.md`, content: `# ${name}\n\n${filler(600, tag.index)}\n` } }],
+    () => command(`compile.pl ${name} ${profile.compile.cpuSeconds} ${profile.compile.memoryMiB}`),
+    () => command(`verbose.pl ${name} 10 80 1000`),
+  ];
+  return calls[(tag.index + step) % calls.length]!();
 }
 
 function textReply(text: readonly string[], promptTokens = MAIN_PROMPT_TOKENS): readonly string[] {

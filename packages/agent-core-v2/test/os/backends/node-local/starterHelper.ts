@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 
 import { helperFromChildProcess, ProcessStarter, type ProcessStarterOptions } from '#/os/backends/node-local/processStarter';
+import type { StarterReply } from '#/os/backends/node-local/processStarterProtocol';
 
 const HELPER_ENTRY = fileURLToPath(new URL('./fixtures/starterHelper.ts', import.meta.url));
 
@@ -26,8 +27,13 @@ export async function startStarter(options?: ProcessStarterOptions): Promise<Run
     stop: async () => {
       if (helper.exitCode !== null || helper.signalCode !== null) return;
       const ended = once(helper, 'exit');
-      if (helper.connected) helper.disconnect();
-      else helper.kill('SIGKILL');
+      if (helper.connected) {
+        helper.disconnect();
+        // Node waits for the rest of a half-read message before it closes the connection, but then never reports that message.
+        helper.emit('message', { type: 'pong' } satisfies StarterReply);
+      } else {
+        helper.kill('SIGKILL');
+      }
       await ended;
     },
   };

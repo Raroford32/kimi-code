@@ -403,6 +403,14 @@ describe('classifyKimiQuotaError', () => {
     expect(kimiAnthropicProtocol.decodeError(RawAnthropicSDKAPIError.generate(403, { type: 'error', error }, undefined, headers))).toMatchObject({ kind: 'auth', message });
   });
 
+  it('as a Kimi subscriber, I want a request beyond my concurrent request limit tried again, not reported as a login failure', () => {
+    const message = "You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again.";
+    const expected = { kind: 'rate_limit', message, statusCode: 403, retryable: true };
+    const error = { type: 'access_terminated_error', message };
+    expect(kimiOpenAIProtocol.decodeError(RawOpenAISDKAPIError.generate(403, { error }, undefined, new Headers()))).toMatchObject(expected);
+    expect(kimiAnthropicProtocol.decodeError(RawAnthropicSDKAPIError.generate(403, { type: 'error', error }, undefined, new Headers()))).toMatchObject(expected);
+  });
+
   it('as a Kimi subscriber, I want a 403 with the quota code reported as quota whatever its wording', () => {
     const error = { type: 'exceeded_current_quota_error', message: 'No quota left.' };
     expect(kimiOpenAIProtocol.decodeError(RawOpenAISDKAPIError.generate(403, { error }, undefined, new Headers()))).toMatchObject({ kind: 'quota_exhausted', statusCode: 403 });

@@ -18,6 +18,8 @@ const LOADS: Readonly<Record<string, SwarmLoad>> = {
   '256': { members: 256 },
   '512': { members: 512 },
   '1000': { members: 1_000 },
+  project: { members: 127, member: { work: 'project', toolSteps: 12, firstTokenMs: 6_500, compile: { cpuSeconds: 0.5, memoryMiB: 60 } } },
+  capped: { members: 127, maxStreams: 30, member: { work: 'project', toolSteps: 6, firstTokenMs: 6_500, compile: { cpuSeconds: 0.5, memoryMiB: 60 } } },
   rounds: { members: 127, rounds: [127, 127, 127, 127] },
   steps: { members: 127, rounds: Array.from({ length: 30 }, () => 127), member: { toolSteps: 3, firstTokenMs: 300, deltasPerStep: 20 }, limitMs: 60 * MINUTE },
   resume: { members: 48, resumes: 2 },
@@ -44,6 +46,7 @@ const { values, positionals } = parseArgs({
     'cpu-slices': { type: 'boolean', default: false },
     'cpu-profile': { type: 'boolean', default: false },
     'heap-snapshot': { type: 'boolean', default: false },
+    'keep-data': { type: 'boolean', default: false },
     compare: { type: 'boolean', default: false },
   },
 });
@@ -63,12 +66,13 @@ async function measure(names: readonly string[]): Promise<void> {
     const name = members === LOADS[load]!.members ? load : `${load}-${members}`;
     const { result, series, results, cpuProfile } = await runSwarmLoad({
       name,
-      load: { ...LOADS[load]!, members },
+      load: { ...LOADS[load]!, members, rounds: LOADS[load]!.rounds?.map((round) => (values.members === undefined ? round : members)) },
       command,
       env: { KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS: '1000', ...Object.fromEntries(values.env.map((entry) => [entry.slice(0, entry.indexOf('=')), entry.slice(entry.indexOf('=') + 1)])) },
       cpuProfile: values['cpu-profile'],
       cpuProfileSlices: values['cpu-slices'] ? { everyMs: SLICE_MS, save: (slice) => writeFile(join(out, `${name}.cpu-${slice.index}.json.gz`), gzipSync(JSON.stringify(slice))) } : undefined,
       heapSnapshots: values['heap-snapshot'] ? { dir: out, atLaunches: members } : undefined,
+      keepDataIn: values['keep-data'] ? join(out, `${name}.data`) : undefined,
       onProgress: (line) => process.stderr.write(`${line}\n`),
       signal: stop.signal,
     });

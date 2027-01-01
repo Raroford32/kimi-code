@@ -140,7 +140,13 @@ Agent 任务默认 2 小时超时，可通过 `config.toml` 的 `[subagent] time
 
 swarm mode 开启期间，`AgentSwarm` 会自动放行。权限规则只能按工具名 `AgentSwarm` 匹配，不支持 `AgentSwarm(swarm)` 这类参数模式。
 
-`AgentSwarm` 先启动 1 个 subagent，让后续请求可以复用已缓存的提示词前缀。它首次收到模型流式输出时立即启动第 2 个；若提前失败则立即启动后续 subagent；若 10 秒内未收到输出也未结束，则在第 10 秒启动第 2 个。此后两次启动的间隔从 700 毫秒开始，每当新启动的 subagent 收到模型回复，间隔就减半。遇到供应商限流后，间隔恢复到 3 秒，并随着 subagent 陆续收到回复再次缩短。被限流的 subagent 按供应商给出的时间重试；供应商未给出时间时，3 秒后重试，之后每次被拒绝都加倍等待，最长 1 分钟。
+`AgentSwarm` 先启动 1 个 subagent，让后续请求可以复用已缓存的提示词前缀。它首次收到模型流式输出时立即启动其余 subagent；若提前失败也立即启动；若 10 秒内未收到输出也未结束，则在第 10 秒启动。若几分钟内刚运行过使用同类 subagent 的 swarm，前缀仍在缓存中，则无需等待。其余 subagent 依次启动，100 个只需几秒。
+
+许多模型供应商只同时处理一定数量的请求，例如 30 个。供应商连续拒绝多个请求时，Kimi Code 会保持供应商仍在处理的请求数量，其余 subagent 排队等待，一有请求结束就立即发送下一个。已经开始工作的 subagent 优先，这样第一批能较早完成。Kimi Code 还会不时尝试供应商能否接受更多请求。
+
+swarm 的进度会显示有多少个 subagent 在排队，排队时间不计入它们的运行时限。如需改为由每个 subagent 各自重试，将 [`KIMI_CODE_MODEL_REQUEST_QUEUE`](../configuration/env-vars.md#运行时开关) 设为 `off`。
+
+请求一再被供应商拒绝的 subagent 会暂停，并按供应商给出的时间重试；供应商未给出时间时，3 秒后重试，之后每次加倍等待，最长 1 分钟。在 subagent 重新收到回复之前，每 3 秒只启动 1 个新的 subagent。
 
 本机内存即将耗尽或 Kimi Code 响应缓慢时，新的 subagent 会先等待。已在运行的 subagent 继续运行，并且始终至少有 1 个在运行。这些限制、重试前的最长等待时间以及固定的启动间隔都可以在 [`[swarm]`](../configuration/config-files.md#swarm) 中设置。
 

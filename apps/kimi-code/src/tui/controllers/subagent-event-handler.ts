@@ -858,10 +858,13 @@ function isSubagentLifecycleEvent(event: Event): event is SubagentLifecycleEvent
 }
 
 function agentSwarmWait(swarmProgress: Record<string, unknown>): AgentSwarmWait | undefined {
-  const { wait_reason: reason, next_attempt_at: nextAttemptAt } = swarmProgress;
+  const { wait_reason: reason = '', next_attempt_at: nextAttemptAt, waiting_for_model: waitingForModel } = swarmProgress;
   if (typeof reason !== 'string') return undefined;
-  if (typeof nextAttemptAt !== 'string') return { reason };
-  return { reason, nextAttemptAtMs: Date.parse(nextAttemptAt) };
+  return {
+    reason,
+    nextAttemptAtMs: typeof nextAttemptAt === 'string' ? Date.parse(nextAttemptAt) : undefined,
+    waitingForModel: typeof waitingForModel === 'number' ? waitingForModel : undefined,
+  };
 }
 
 function isUserCancelledSubagentError(error: string): boolean {
