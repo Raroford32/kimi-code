@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { CLOCK_FILE_ENV, HostClockService } from '#/os/backends/node-local/hostClockService';
 
@@ -36,6 +36,32 @@ describe('HostClockService', () => {
     expect(clock.now().toISOString()).toBe('2030-01-01T12:00:00.000Z');
     await writeFile(file, '2030-01-02T12:00:00Z');
     expect(clock.now().toISOString()).toBe('2030-01-02T12:00:00.000Z');
+  });
+
+  it('asks the system for the time zone once a minute, or when the environment names another one', () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    let zone = 'Asia/Tokyo';
+    const ask = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function () {
+      return { resolvedOptions: () => ({ timeZone: process.env['TZ'] ?? zone }) } as Intl.DateTimeFormat;
+    });
+    onTestFinished(() => {
+      ask.mockRestore();
+      vi.useRealTimers();
+    });
+    vi.stubEnv('TZ', undefined);
+    const clock = new HostClockService();
+    expect([clock.timeZone(), clock.timeZone(), clock.timeZone()]).toEqual(['Asia/Tokyo', 'Asia/Tokyo', 'Asia/Tokyo']);
+    expect(ask).toHaveBeenCalledTimes(1);
+
+    vi.stubEnv('TZ', 'Europe/Berlin');
+    expect(clock.timeZone()).toBe('Europe/Berlin');
+    vi.stubEnv('TZ', undefined);
+    zone = 'America/Lima';
+    expect(clock.timeZone()).toBe('America/Lima');
+
+    zone = 'Africa/Cairo';
+    vi.advanceTimersByTime(60_000);
+    expect(clock.timeZone()).toBe('Africa/Cairo');
   });
 
   it('refuses a clock file that does not hold a time instead of falling back to the real time', async () => {

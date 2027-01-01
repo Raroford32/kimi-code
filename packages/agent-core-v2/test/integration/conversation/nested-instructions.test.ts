@@ -1,10 +1,10 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
 import { deferred, removeDirectory, TIMEOUTS } from '@moonshot-ai/testkit/fixtures';
 import { agent as subagent, bash, batch, edit, glob, grep, read, say, write, type ModelRequest, type ScriptedStep } from '@moonshot-ai/testkit/model';
-import { dirname, join, relative } from 'pathe';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { basename, dirname, join, relative } from 'pathe';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { HostFileSystem, IAgentEnvironmentService, IAgentLoopService, ISessionInstructionsProvider } from '#/index';
 import { Emitter } from '#/_base/event';
@@ -329,6 +329,54 @@ it('instructions that appear or go while the model works count from the next tim
   expect(await play(batch(read(inside('web')), bash('rm packages/web/AGENTS.md')))).toEqual([[]]);
   await put('.kimi-code/AGENTS.md');
   expect(await play(read(at('index.ts')))).toEqual([['.kimi-code/AGENTS.md']]);
+});
+
+/** Folders that nobody has changed for a while, as in a project that somebody opens. */
+async function age(): Promise<void> {
+  const before = new Date(Date.now() - 60 * 60_000);
+  const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  for (const folder of [root, ...entries.filter((entry) => entry.isDirectory()).map((entry) => join(entry.parentPath, entry.name))]) await utimes(folder, before, before);
+}
+
+it('a folder that the model touches again is not searched for instructions again', async () => {
+  await packages('app');
+  await put('packages/plain/src/index.ts');
+  await open();
+  await age();
+  const touches = [read(inside('plain')), read(inside('plain', 'src/other.ts')), read(inside('app')), read(at('index.ts'))];
+  expect(await play(...touches)).toEqual([[], [], [of('app')], []]);
+
+  const looks = (['stat', 'lstat', 'readText'] as const).map((method) => vi.spyOn(HostFileSystem.prototype, method));
+  onTestFinished(() => { for (const look of looks) look.mockRestore(); });
+  expect(await play(...touches)).toEqual([[], [], [], []]);
+  const searched = looks.flatMap((look) => look.mock.calls.map(([path]) => relative(work, path)))
+    .filter((path) => path.startsWith('packages') && ['.git', '.kimi-code', 'AGENTS.md', 'agents.md'].includes(basename(path)));
+  expect(searched.filter((path) => path.startsWith('packages/plain') || dirname(path) === 'packages')).toEqual([]);
+});
+
+it.each([
+  ['in the folder itself', 'packages/app/src/AGENTS.md'],
+  ['in a folder above', 'packages/app/AGENTS.md'],
+  ['with small letters', 'packages/app/agents.md'],
+  ['in a settings folder that was there before', 'packages/app/.kimi-code/AGENTS.md'],
+  ['in a new settings folder', 'packages/app/src/.kimi-code/AGENTS.md'],
+])('instructions that appear %s, after the model looked there, still reach it', async (_, path) => {
+  await put('packages/app/src/index.ts', 'packages/app/.kimi-code/config.toml');
+  await open();
+  await age();
+  expect(await play(read(inside('app')), read(inside('app')))).toEqual([[], []]);
+  await put(path);
+  expect(await play(read(inside('app')), read(inside('app')))).toEqual([[path], []]);
+});
+
+it('a folder that becomes a project of its own no longer follows the instructions above it', async () => {
+  await packages('app', 'web');
+  await put('packages/app/lib/index.ts');
+  await open();
+  await age();
+  expect(await play(read(inside('web')), read(inside('web')))).toEqual([[of('web')], []]);
+  await mkdir(at('packages/app/lib/.git'));
+  expect(await play(read(inside('app', 'lib/index.ts')), read(inside('app')))).toEqual([[], [of('app')]]);
 });
 
 it('a call that never ran points to nothing', async () => {

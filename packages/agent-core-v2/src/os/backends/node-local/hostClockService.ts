@@ -4,8 +4,12 @@ import { IHostClock } from '#/os/interface/hostClock';
 
 export const CLOCK_FILE_ENV = 'KIMI_CODE_CLOCK_FILE';
 
+const TIME_ZONE_HOLDS_MS = 60_000;
+
 export class HostClockService implements IHostClock {
   declare readonly _serviceBrand: undefined;
+
+  private known: { readonly env: string | undefined; readonly timeZone: string; readonly readAt: number } | undefined;
 
   now(): Date {
     const file = process.env[CLOCK_FILE_ENV];
@@ -16,7 +20,13 @@ export class HostClockService implements IHostClock {
     return new Date(time);
   }
 
+  // Every step of every agent asks for it, and the answer takes about a tenth of a millisecond.
   timeZone(): string {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const env = process.env['TZ'];
+    const now = performance.now();
+    if (this.known === undefined || this.known.env !== env || now - this.known.readAt >= TIME_ZONE_HOLDS_MS) {
+      this.known = { env, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', readAt: now };
+    }
+    return this.known.timeZone;
   }
 }
