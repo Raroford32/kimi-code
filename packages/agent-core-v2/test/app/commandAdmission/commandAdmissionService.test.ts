@@ -1,6 +1,7 @@
 import { deferred } from '@moonshot-ai/testkit/fixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { ILogService } from '#/_base/log/log';
 import { userCancellationReason } from '#/_base/utils/abort';
 import { BashParserService } from '#/app/bashParser/bashParserService';
 import type { AdmittedCommand, CommandRequest, OutOfMemoryKill } from '#/app/commandAdmission/commandAdmission';
@@ -22,13 +23,20 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function open(machine: Machine, { task = {}, measurable = true, commandCpus }: { task?: { commandMinAvailableMemoryMb?: number }; measurable?: boolean; commandCpus?: readonly number[] } = {}) {
+interface Options {
+  readonly task?: { commandMinAvailableMemoryMb?: number };
+  readonly measurable?: boolean;
+  readonly commandCpus?: readonly number[];
+  readonly log?: ILogService;
+}
+
+function open(machine: Machine, { task = {}, measurable = true, commandCpus, log = stubLog() }: Options = {}) {
   const config = { get: (section: string) => (section === 'task' ? task : undefined) } as unknown as IConfigService;
   const processes = {
     agentCommandCpus: commandCpus,
     moveProcesses: (pids: readonly number[], cpus: readonly number[]) => machine.moveProcesses(pids, cpus),
   } as unknown as IHostProcessService;
-  const service = new CommandAdmissionService(config, parser, stubLog(), processes, {
+  const service = new CommandAdmissionService(config, parser, log, processes, {
     readMemory: () => (measurable ? [{ availableBytes: machine.totalMb * MB - machine.usedBytes, totalBytes: machine.totalMb * MB }] : []),
     readOutOfMemoryKills: () => machine.kills,
     measureSessions: async (leaders) => machine.look(leaders),
@@ -373,6 +381,14 @@ describe('commands that start one worker for each CPU that they see', () => {
     const { swarm, machine } = openLarge();
     const seconds = await swarm(127, work);
     expect(seconds).toBeLessThan((await idealSeconds(128, 127, work)) * 1.12);
+    expect(machine.kills).toBe(0);
+  });
+
+  it.each([48, 64, 96, 192])('leave hardly any CPU idle on a machine with %d CPUs either', async (cores) => {
+    const work = (member: number): Work[] => [build(100 + (member * 37) % 200, { afterS: member % 9 }), suite(60 + (member * 53) % 120, { afterS: 5 + member % 9 })];
+    const machine = new Machine(cores, cores * 4096, 4000);
+    const seconds = await open(machine, { commandCpus: range(cores - 2) }).swarm(127, work);
+    expect(seconds).toBeLessThan((await idealSeconds(cores, 127, work)) * 1.12);
     expect(machine.kills).toBe(0);
   });
 
@@ -754,6 +770,16 @@ describe('no command waits', () => {
     await pass(1);
     expect(started).toEqual(['one', 'two']);
   });
+});
+
+it('logs once how much of the machine commands get', async () => {
+  const info = vi.fn();
+  const { run, pass } = open(new Machine(128, 512_000, 4000), { commandCpus: range(124), log: { ...stubLog(), info } });
+  expect(info).not.toHaveBeenCalled();
+  void run(small());
+  void run(small());
+  await pass(1);
+  expect(info.mock.calls).toEqual([['commands of agents get what this machine has', { cpus: 128, cpusForCommands: 124, memoryMb: [512_000], memoryKeptFreeMb: [6144] }]]);
 });
 
 it('goes on when it cannot look at the running commands, and when they all end while it looks', async () => {

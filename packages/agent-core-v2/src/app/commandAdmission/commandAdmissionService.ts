@@ -183,6 +183,7 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
   private looking = false;
   private lookedAt = 0;
   private nextLookAt = 0;
+  private loggedLimits = false;
   private loggedAt = Number.NEGATIVE_INFINITY;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -238,6 +239,7 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
   }
 
   private start(command: Command, overtook = false): AdmittedCommand {
+    this.logLimits();
     const now = performance.now();
     if (this.running.size === 0) this.lookedAt = now;
     const quick = this.isQuick(command);
@@ -624,6 +626,17 @@ export class CommandAdmissionService extends Disposable implements ICommandAdmis
       this.startWaiting();
     }, Math.max(this.waiting.size > 0 ? LOOK_INTERVAL_MS : calmIntervalMs, this.nextLookAt - now));
     if (this.waiting.size === 0) this.timer.unref?.();
+  }
+
+  private logLimits(): void {
+    if (this.loggedLimits) return;
+    this.loggedLimits = true;
+    this.log.info('commands of agents get what this machine has', {
+      cpus: this.host.parallelism,
+      cpusForCommands: this.cpus,
+      memoryMb: this.rooms.map(({ totalBytes }) => Math.round(totalBytes / MB)),
+      memoryKeptFreeMb: this.rooms.map((room) => Math.round(this.reserveOf(room) / MB)),
+    });
   }
 
   private logWait(): void {

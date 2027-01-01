@@ -62,7 +62,7 @@ function mainThreadCpu(read: ReadFile): number {
 function freeCpusOf(parallelism: number, usable: number): number {
   // Under a quota, this process waits together with its commands, on whatever CPU it is.
   if (parallelism < usable || usable < 32) return 0;
-  return usable < 64 ? 2 : 4;
+  return usable < 128 ? 2 : 4;
 }
 
 function groupsOf(cpus: ReadonlySet<number>, listOf: (cpu: number) => string): (readonly number[])[] {

@@ -26,17 +26,30 @@ const files = ({ cpus, core, cache, allowed, online, ownCpu = 0 }: Machine) => (
   return undefined;
 };
 
-/** Cores with two threads, whose numbers are half of all CPUs apart, and eight cores to each L3 cache. */
-const epyc = (cores: number): Machine => ({
+/** Cores with two threads, whose numbers are half of all CPUs apart, and some cores to each L3 cache. */
+const epyc = (cores: number, coresPerCache = 8): Machine => ({
   cpus: cores * 2,
   core: (cpu) => `${String(cpu % cores)},${String((cpu % cores) + cores)}`,
   cache: (cpu) => {
-    const first = Math.floor((cpu % cores) / 8) * 8;
-    return `${String(first)}-${String(first + 7)},${String(first + cores)}-${String(first + cores + 7)}`;
+    const first = Math.floor((cpu % cores) / coresPerCache) * coresPerCache;
+    const last = first + coresPerCache - 1;
+    return `${String(first)}-${String(last)},${String(first + cores)}-${String(last + cores)}`;
   },
 });
 
 const range = (first: number, last: number): number[] => Array.from({ length: last - first + 1 }, (_, index) => first + index);
+
+it.each([
+  { what: '32 cores with two threads', machine: epyc(32), free: [0, 32] },
+  { what: '48 cores with two threads, six to a cache', machine: epyc(48, 6), free: [0, 48] },
+  { what: '48 virtual CPUs', machine: { cpus: 48, core: String }, free: [0, 1] },
+  { what: '64 virtual CPUs', machine: { cpus: 64, core: String }, free: [0, 1] },
+  { what: '64 cores with two threads', machine: epyc(64), free: [0, 1, 64, 65] },
+])('on $what, commands get all CPUs but one or two whole cores', ({ machine, free }) => {
+  const { commandCpus, keptFree } = readCpuLayout(machine.cpus, files(machine))!;
+  expect(keptFree).toEqual(free);
+  expect([...commandCpus, ...keptFree].toSorted((a, b) => a - b)).toEqual(range(0, machine.cpus - 1));
+});
 
 describe('on an EPYC 9575F with 64 cores and 128 threads', () => {
   it('two whole cores beside the main thread stay free, and eight neighbours are eight cores that share a cache', () => {
@@ -67,9 +80,9 @@ describe('on an EPYC 9575F with 64 cores and 128 threads', () => {
 });
 
 it.each([
-  { what: 'a virtual machine that tells nothing about caches', machine: { cpus: 64, core: String }, parallelism: 64, free: [0, 1, 2, 3], first: [4, 5, 6, 7] },
+  { what: 'a virtual machine that tells nothing about caches', machine: { cpus: 64, core: String }, parallelism: 64, free: [0, 1], first: [2, 3, 4, 5] },
   { what: 'threads of a core with neighbouring numbers', machine: { cpus: 32, core: (cpu: number) => (cpu % 2 === 0 ? `${String(cpu)}-${String(cpu + 1)}` : `${String(cpu - 1)}-${String(cpu)}`) }, parallelism: 32, free: [0, 1], first: [2, 4, 6, 8] },
-  { what: 'every CPU with a cache of its own', machine: { cpus: 64, core: String, cache: String, ownCpu: 9 }, parallelism: 64, free: [0, 1, 2, 9], first: [3, 4, 5, 6] },
+  { what: 'every CPU with a cache of its own', machine: { cpus: 64, core: String, cache: String, ownCpu: 9 }, parallelism: 64, free: [0, 9], first: [1, 2, 3, 4] },
   { what: 'fewer than 32 CPUs', machine: epyc(8), parallelism: 16, free: [], first: [0, 1, 2, 3] },
   { what: 'CPUs that are switched off', machine: { ...epyc(64), online: '0-15' }, parallelism: 16, free: [], first: [0, 1, 2, 3] },
 ])('works with $what', ({ machine, parallelism, free, first }) => {
