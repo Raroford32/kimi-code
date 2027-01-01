@@ -96,6 +96,7 @@ const HOOK_CONTEXT = 'The shapes are in the shapes folder.';
 const HOOK_OUTPUT = 'The hook replaced the parts with this summary.';
 
 const CONTEXT_TOO_LONG = 'The request exceeds the maximum context length of the model.';
+const SUMMARY = say('Summary of the conversation so far.');
 
 const SEQUENCE_START = '2026-07-29T04:00:00.000Z';
 const DAY_MS = 86_400_000;
@@ -605,7 +606,7 @@ export class Conversation {
 
   static async start(config: SequenceConfig, options: ConversationOptions = {}): Promise<Conversation> {
     const model = createFakeModel({ checkMessages: false, roleOf: compactionRoleOf });
-    model.lane('compaction').unscripted({ reply: say('Summary of the conversation so far.') });
+    model.lane('compaction').unscripted({ reply: SUMMARY });
     model.route('task notice without a prompt', isNoticeTurnWithoutPrompt).unscripted({ reply: say('The task notice needs nothing more.') });
     const skills = new InMemorySkillCatalog();
     skills.register(stubSkill(SKILL, { description: 'Check the shapes again.', content: '# Shapes\nCall the Shape tool with the shapes the user names.' }));
@@ -820,13 +821,14 @@ export class Conversation {
       prefix.length > 1 &&
       shrinkCompactionHistoryAfterOverflow(prefix, 1, estimate).length > 0;
     const cannotComplete = prefix.length === 0 || (rejected && !dropsOldest);
-    if (rejected && prefix.length > 0) this.model.lane('compaction').script(httpError(400, { message: CONTEXT_TOO_LONG }));
+    if (rejected && prefix.length > 0) this.rejectWholeHistory();
     if (!cannotComplete) this.declarePendingBreaks({ prefix, dropsOldest });
     const finished = this.agent.onceAny(['compaction.completed', 'compaction.cancelled', 'compaction.blocked', 'error']);
     this.ledger.act();
     const historyLength = this.loop().history().length;
     await this.agent.rpc.beginCompaction({});
     const outcome = await finished;
+    this.model.lane('compaction').unscripted({ reply: SUMMARY });
     if (cannotComplete) {
       if (outcome !== 'compaction.cancelled') throw new Error(`manual compaction without a shrinkable prefix ended with ${outcome}`);
       if (this.loop().history().length !== historyLength) throw new Error('cancelled compaction changed the history');
@@ -836,6 +838,18 @@ export class Conversation {
     if (outcome !== 'compaction.completed') throw new Error(`manual compaction ended with ${outcome}`);
     await this.settle();
     return true;
+  }
+
+  /** As a provider does, however often it is asked. It can be asked with a smaller output limit before the oldest messages are left out. */
+  private rejectWholeHistory(): void {
+    let whole: string | undefined;
+    this.model.lane('compaction').unscripted({
+      reply: ({ view }) => {
+        const history = JSON.stringify(view.messages);
+        whole ??= history;
+        return history === whole ? httpError(400, { message: CONTEXT_TOO_LONG }) : SUMMARY;
+      },
+    });
   }
 
   async settle(): Promise<void> {
@@ -908,7 +922,7 @@ export class Conversation {
     const turn = at === undefined || turns.length === 0 ? undefined : turns[at % turns.length]!;
     const step = turn === undefined ? 'fork the session' : `fork at turn ${String(turn.id)} of the wire`;
     const model = createFakeModel({ checkMessages: false, roleOf: compactionRoleOf });
-    model.lane('compaction').unscripted({ reply: say('Summary of the conversation so far.') });
+    model.lane('compaction').unscripted({ reply: SUMMARY });
     let opened: TestAgentContext | undefined;
     const ledger = new TurnLedger({ hooks: this.hooks, running: () => 0 }, () => opened?.snapshots.entries ?? []);
     try {
