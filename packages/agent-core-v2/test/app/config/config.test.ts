@@ -105,7 +105,6 @@ import {
   wrapSubagentModelError,
 } from '#/features/subagent/session/configSection';
 import {
-  DEFAULT_SWARM_MAX_SUBAGENTS,
   DEFAULT_SWARM_TIMEOUT_MS,
   resolveSwarmHostLimits,
   resolveSwarmMaxSubagents,
@@ -2601,10 +2600,10 @@ describe('swarm config section', () => {
     disposables.dispose();
   });
 
-  it('reports max_subagents = 0 in config.toml and uses the default', async () => {
+  it('has no max_subagents by default, and reports max_subagents = 0 in config.toml', async () => {
     const { config, disposables } = await createConfig({ [SWARM_MAX_SUBAGENTS_ENV]: '' }, '[swarm]\nmax_subagents = 0\n');
 
-    expect(resolveSwarmMaxSubagents(config)).toBe(DEFAULT_SWARM_MAX_SUBAGENTS);
+    expect(resolveSwarmMaxSubagents(config)).toBeUndefined();
     expect(config.diagnostics()).toEqual([
       expect.objectContaining({ domain: SWARM_SECTION, message: expect.stringContaining('max_subagents') }),
     ]);
@@ -2683,7 +2682,6 @@ describe('swarm config section', () => {
     delete env[SWARM_TIMEOUT_ENV];
     expect(config.get<SwarmConfig>(SWARM_SECTION)).toEqual({
       timeoutMs: DEFAULT_SWARM_TIMEOUT_MS,
-      maxSubagents: DEFAULT_SWARM_MAX_SUBAGENTS,
       stopGraceMs: 15_000,
       retryMaxDelayMs: 60_000,
       maxHeapPercent: 70,

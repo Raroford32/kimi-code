@@ -47,7 +47,7 @@ const MAX_FREE_CONTEXT_SHARE = 0.5;
 const SWARM_MODE_OFF_MESSAGE =
   'Swarm mode is off, so AgentSwarm did not run and no subagents were started. Only the user can turn swarm mode on; do not call AgentSwarm again until they do. If the user asked for a swarm, tell them swarm mode is off and that they can turn it on with /swarm, or run /swarm <task> to start the task as a swarm. Otherwise, continue without AgentSwarm and do not mention swarm mode.';
 
-const parametersByMaxSubagents = new Map<number, Record<string, unknown>>();
+const parametersByMaxSubagents = new Map<number | undefined, Record<string, unknown>>();
 
 interface AgentSwarmSpawnSpec {
   readonly kind: 'spawn';
@@ -82,7 +82,7 @@ export class AgentSwarmTool implements IAgentSwarmTool {
   readonly description: string;
 
   private readonly callerAgentId: string;
-  private readonly maxSubagents: number;
+  private readonly maxSubagents: number | undefined;
   private readonly results = new WeakMap<object, SwarmResult>();
 
   constructor(
@@ -98,7 +98,9 @@ export class AgentSwarmTool implements IAgentSwarmTool {
     // Read once: a change of the schema during a session would break the provider's prompt cache.
     this.maxSubagents = resolveSwarmMaxSubagents(config);
     this.parameters = agentSwarmParameters(this.maxSubagents);
-    this.description = renderPrompt(AGENT_SWARM_DESCRIPTION, { MAX_SUBAGENTS: this.maxSubagents });
+    this.description = renderPrompt(AGENT_SWARM_DESCRIPTION, {
+      SUPPORTED_COUNT: this.maxSubagents === undefined ? 'any number of' : `up to ${String(this.maxSubagents)}`,
+    });
   }
 
   prepare({ args }: ToolPrepareContext<AgentSwarmToolInput>): ToolPreparation<AgentToolPrepared> {
@@ -237,7 +239,7 @@ export class AgentSwarmTool implements IAgentSwarmTool {
   }
 }
 
-function agentSwarmParameters(maxSubagents: number): Record<string, unknown> {
+function agentSwarmParameters(maxSubagents: number | undefined): Record<string, unknown> {
   let parameters = parametersByMaxSubagents.get(maxSubagents);
   if (parameters === undefined) {
     parameters = toInputJsonSchema(agentSwarmToolInputSchema(maxSubagents));
@@ -248,7 +250,7 @@ function agentSwarmParameters(maxSubagents: number): Record<string, unknown> {
 
 async function createAgentSwarmSpecs(
   args: AgentSwarmToolInput,
-  maxSubagents: number,
+  maxSubagents: number | undefined,
   getResumeItem: (agentId: string) => Promise<string | undefined>,
 ): Promise<AgentSwarmSpec[]> {
   const resumeEntries = Object.entries(args.resume_agent_ids ?? {}).map(([agentId, prompt]) => ({
@@ -265,7 +267,7 @@ async function createAgentSwarmSpecs(
       'AgentSwarm requires at least 2 items unless resume_agent_ids is provided.',
     );
   }
-  if (totalCount > maxSubagents) {
+  if (maxSubagents !== undefined && totalCount > maxSubagents) {
     throw new Error2(
       ErrorCodes.VALIDATION_FAILED,
       `AgentSwarm supports at most ${String(maxSubagents)} subagents.`,

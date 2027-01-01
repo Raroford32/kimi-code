@@ -5,7 +5,9 @@ import { type NativeAgentTool } from '#/agent/toolExecutor/toolExecutor';
 
 export const PROMPT_TEMPLATE_PLACEHOLDER = '{{item}}';
 
-export const agentSwarmToolInputSchema = (maxSubagents: number) => z
+const itemsSchema = z.array(z.string().trim().min(1));
+
+export const agentSwarmToolInputSchema = (maxSubagents: number | undefined) => z
   .object({
     description: z
       .string()
@@ -28,9 +30,7 @@ export const agentSwarmToolInputSchema = (maxSubagents: number) => z
       .describe(
         `Prompt template for each subagent. The ${PROMPT_TEMPLATE_PLACEHOLDER} placeholder is replaced with each item value.`,
       ),
-    items: z
-      .array(z.string().trim().min(1))
-      .max(maxSubagents)
+    items: (maxSubagents === undefined ? itemsSchema : itemsSchema.max(maxSubagents))
       .optional()
       .describe(
         `Values used to fill ${PROMPT_TEMPLATE_PLACEHOLDER}. Each item launches one new subagent.`,
