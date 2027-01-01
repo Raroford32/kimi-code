@@ -92,7 +92,6 @@ import {
 } from '#/features/task/agent/configSection';
 import { applyPrintModeConfigDefaults } from '#/features/task/agent/printDefaults';
 import {
-  DEFAULT_SUBAGENT_TIMEOUT_MS,
   resolveSubagentBinding,
   resolveSubagentModelPool,
   resolveSubagentTimeoutMs,
@@ -2365,13 +2364,11 @@ describe('applyPrintModeConfigDefaults', () => {
 
     expect(resolveAgentTaskConfig(config)?.bashTaskTimeoutS).toBe(0);
     expect(config.get<LoopControl>(LOOP_CONTROL_SECTION)?.maxStepsPerTurn).toBe(0);
-    expect(resolveSubagentTimeoutMs(config)).toBe(0);
     expect(resolveSwarmTimeoutMs(config)).toBe(0);
     expect(config.inspect('task').memoryValue).toMatchObject({ bashTaskTimeoutS: 0 });
     expect(config.inspect(LOOP_CONTROL_SECTION).memoryValue).toMatchObject({
       maxStepsPerTurn: 0,
     });
-    expect(config.inspect('subagent').memoryValue).toMatchObject({ timeoutMs: 0 });
     expect(config.inspect('swarm').memoryValue).toMatchObject({ timeoutMs: 0 });
 
     disposables.dispose();
@@ -2382,7 +2379,6 @@ describe('applyPrintModeConfigDefaults', () => {
       {},
       '[task]\nbash_task_timeout_s = 30\n\n' +
         '[loop_control]\nmax_steps_per_turn = 7\n\n' +
-        '[subagent]\ntimeout_ms = 5000\n\n' +
         '[swarm]\ntimeout_ms = 6000\n',
     );
 
@@ -2390,11 +2386,9 @@ describe('applyPrintModeConfigDefaults', () => {
 
     expect(resolveAgentTaskConfig(config)?.bashTaskTimeoutS).toBe(30);
     expect(config.get<LoopControl>(LOOP_CONTROL_SECTION)?.maxStepsPerTurn).toBe(7);
-    expect(resolveSubagentTimeoutMs(config)).toBe(5000);
     expect(resolveSwarmTimeoutMs(config)).toBe(6000);
     expect(config.inspect('task').memoryValue).toBeUndefined();
     expect(config.inspect(LOOP_CONTROL_SECTION).memoryValue).toBeUndefined();
-    expect(config.inspect('subagent').memoryValue).toBeUndefined();
     expect(config.inspect('swarm').memoryValue).toBeUndefined();
 
     disposables.dispose();
@@ -2444,31 +2438,6 @@ describe('applyPrintModeConfigDefaults', () => {
     disposables.dispose();
   });
 
-  it('does not override the subagent timeout env override', async () => {
-    const env: Record<string, string> = { [SUBAGENT_TIMEOUT_ENV]: '3000' };
-    const { config, disposables } = await createConfig(env);
-
-    await applyPrintModeConfigDefaults(config);
-
-    expect(resolveSubagentTimeoutMs(config)).toBe(3000);
-
-    disposables.dispose();
-  });
-
-  it('does not override a subagent env override equal to the default', async () => {
-    const env: Record<string, string> = {
-      [SUBAGENT_TIMEOUT_ENV]: String(DEFAULT_SUBAGENT_TIMEOUT_MS),
-    };
-    const { config, disposables } = await createConfig(env);
-
-    await applyPrintModeConfigDefaults(config);
-
-    expect(resolveSubagentTimeoutMs(config)).toBe(DEFAULT_SUBAGENT_TIMEOUT_MS);
-    expect(config.inspect('subagent').memoryValue).toBeUndefined();
-
-    disposables.dispose();
-  });
-
   it('does not override the swarm timeout env override', async () => {
     const env: Record<string, string> = { [SWARM_TIMEOUT_ENV]: '3000' };
     const { config, disposables } = await createConfig(env);
@@ -2495,15 +2464,12 @@ describe('applyPrintModeConfigDefaults', () => {
   it('does not override a config value equal to the default', async () => {
     const { config, disposables } = await createConfig(
       {},
-      `[subagent]\ntimeout_ms = ${DEFAULT_SUBAGENT_TIMEOUT_MS}\n\n` +
-        `[swarm]\ntimeout_ms = ${DEFAULT_SWARM_TIMEOUT_MS}\n`,
+      `[swarm]\ntimeout_ms = ${DEFAULT_SWARM_TIMEOUT_MS}\n`,
     );
 
     await applyPrintModeConfigDefaults(config);
 
-    expect(resolveSubagentTimeoutMs(config)).toBe(DEFAULT_SUBAGENT_TIMEOUT_MS);
     expect(resolveSwarmTimeoutMs(config)).toBe(DEFAULT_SWARM_TIMEOUT_MS);
-    expect(config.inspect('subagent').memoryValue).toBeUndefined();
     expect(config.inspect('swarm').memoryValue).toBeUndefined();
 
     disposables.dispose();
@@ -2728,14 +2694,14 @@ describe('subagent config section', () => {
 
   const EMPTY_CATALOG = catalogOf();
 
-  it('defaults to two hours and honours the env override', async () => {
+  it('sets no limit by default and honours the env override', async () => {
     const env: Record<string, string> = {};
     const { config, disposables } = await createConfig(env);
 
-    expect(resolveSubagentTimeoutMs(config)).toBe(DEFAULT_SUBAGENT_TIMEOUT_MS);
+    expect(resolveSubagentTimeoutMs(config)).toBe(0);
 
     env[SUBAGENT_TIMEOUT_ENV] = 'abc';
-    expect(resolveSubagentTimeoutMs(config)).toBe(DEFAULT_SUBAGENT_TIMEOUT_MS);
+    expect(resolveSubagentTimeoutMs(config)).toBe(0);
 
     env[SUBAGENT_TIMEOUT_ENV] = '3000';
     expect(resolveSubagentTimeoutMs(config)).toBe(3000);
@@ -2779,7 +2745,7 @@ describe('subagent config section', () => {
 
     delete env[SUBAGENT_TIMEOUT_ENV];
     expect(config.get<SubagentConfig>(SUBAGENT_SECTION)).toEqual({
-      timeoutMs: DEFAULT_SUBAGENT_TIMEOUT_MS,
+      timeoutMs: 0,
     });
 
     disposables.dispose();
