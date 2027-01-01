@@ -137,7 +137,7 @@ Web 支持的斜杠命令见上文 [常用斜杠命令](#常用斜杠命令)，�
 
 减少同时运行的 subagent 时，设置 [`KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY`](../configuration/env-vars.md#运行时开关)。
 
-Agent 命令的各项限制根据机器配置自动确定。第一条命令启动时，服务会在同一个日志里写入一行 `commands of agents get what this machine has`，说明它检测到多少 CPU 和内存、命令可以使用其中多少 CPU，以及命令会留出多少空闲内存。
+Agent 的命令可以使用整台机器，除非你[让它们留出空闲内存](../reference/tools.md#shell)。第一条命令启动时，服务会在同一个日志里写入一行 `commands of agents get what this machine has`，说明它检测到多少 CPU 和内存、命令可以使用其中多少 CPU，以及命令会留出多少空闲内存。
 
 ## 下一步
 
