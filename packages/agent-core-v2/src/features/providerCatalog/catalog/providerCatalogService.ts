@@ -50,7 +50,7 @@ import {
   type LlmRequester,
   type LlmRequestPart,
 } from '@moonshot-ai/core/llm/requester';
-import { createLlmHeadersTimeoutFetch } from '@moonshot-ai/core/llm/transport/headers-timeout';
+import { createPatientFetch } from '@moonshot-ai/core/llm/transport/patient-fetch';
 import {
   createLlmRequesterExecution,
   runLlmRequest,
@@ -1105,9 +1105,7 @@ export class ProviderCatalogService extends Disposable implements IProviderCatal
   ): InitializedLlmRequester {
     const route = routeFor(model, this.presets);
     const base = contentsOf(route.requester);
-    const protocol = base.protocol;
-    if (protocol?.base === undefined) throw new TypeError('requester protocol is not initialized');
-    const protocolBase = protocol.base;
+    if (base.protocol?.base === undefined) throw new TypeError('requester protocol is not initialized');
     let options = route.options;
     if (model.protocol === 'openai') {
       const resolved = options as { readonly reasoningKey?: string } | undefined;
@@ -1126,17 +1124,14 @@ export class ProviderCatalogService extends Disposable implements IProviderCatal
     }
     const runtimeHttpProvider =
       model.ownerPluginId !== undefined ? this.runtimeProviders.get(model.providerName) : undefined;
-    const lazyTimeoutFetch: EndpointFetchFn = (input, init) =>
-      createLlmHeadersTimeoutFetch()(input, init);
+    const patientFetch: EndpointFetchFn = (input, init) => createPatientFetch()(input, init);
     const endpointFetch: LlmEndpoint['fetch'] =
-      protocolBase.usesEndpointFetch === false
-        ? undefined
-        : runtimeHttpProvider?.transport.kind === 'http'
-          ? createGuardedPluginHttpFetch(lazyTimeoutFetch, () => {
-              const latest = this.runtimeProviders.get(model.providerName);
-              return latest?.transport.kind === 'http' ? (latest.transport.allowedOrigins ?? []) : [];
-            })
-          : lazyTimeoutFetch;
+      runtimeHttpProvider?.transport.kind === 'http'
+        ? createGuardedPluginHttpFetch(patientFetch, () => {
+            const latest = this.runtimeProviders.get(model.providerName);
+            return latest?.transport.kind === 'http' ? (latest.transport.allowedOrigins ?? []) : [];
+          })
+        : patientFetch;
     const endpoint: LlmEndpoint = {
       ...base.endpoint,
       ...model.endpoint,

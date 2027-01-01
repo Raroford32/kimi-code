@@ -3,6 +3,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import type { ResolvedEndpoint } from '#/llm/endpoint';
 import { headersToRecord, requestIdFromHeader } from '#/llm/protocol/kit/http';
 import { defineProtocol } from '#/llm/protocol/protocol';
+import { LONGEST_SDK_TIMEOUT_MS } from '#/llm/transport/patient-fetch';
 
 import { getAnthropicModelCapability } from './capability';
 import { createDecoder, decodeError, replay, type RawChunk, type RawResponse } from './decode';
@@ -71,6 +72,7 @@ function createClient(endpoint: ResolvedEndpoint): Anthropic {
     baseURL: endpoint.baseUrl ?? null,
     defaultHeaders: buildDefaultHeaders(endpoint.headers),
     maxRetries: 0,
+    timeout: LONGEST_SDK_TIMEOUT_MS,
     fetch: endpoint.fetch,
   });
 }

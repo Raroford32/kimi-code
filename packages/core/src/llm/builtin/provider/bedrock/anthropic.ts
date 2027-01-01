@@ -6,6 +6,7 @@ import {
   buildDefaultHeaders,
 } from '#/llm/builtin/protocol/anthropic/index';
 import { createRequester } from '#/llm/requester';
+import { LONGEST_SDK_TIMEOUT_MS } from '#/llm/transport/patient-fetch';
 
 function createClient(endpoint: ResolvedEndpoint): Anthropic {
   const defaultHeaders = buildDefaultHeaders(endpoint.headers);
@@ -16,6 +17,7 @@ function createClient(endpoint: ResolvedEndpoint): Anthropic {
     baseURL: endpoint.baseUrl ?? null,
     defaultHeaders,
     maxRetries: 0,
+    timeout: LONGEST_SDK_TIMEOUT_MS,
     fetch: endpoint.fetch,
   });
 }

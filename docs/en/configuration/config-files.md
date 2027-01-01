@@ -368,10 +368,6 @@ stream = false
 
 Each field has a higher-priority environment-variable counterpart: `stream` maps to `KIMI_CODE_MODEL_STREAM`, and the rest map to `KIMI_MODEL_TEMPERATURE`, `KIMI_MODEL_TOP_P`, `KIMI_MODEL_THINKING_KEEP`, and `KIMI_MODEL_MAX_COMPLETION_TOKENS` — see [Environment variables](./env-vars.md#environment-switches).
 
-::: warning Note
-The official Anthropic SDK rejects non-streaming requests expected to run longer than 10 minutes (for example when `max_tokens` exceeds roughly `21333` or the model's non-streaming limit). When enabling `stream = false` for the Anthropic protocol, keep the output budget within the allowed range via the model's `max_output_size` or `max_completion_tokens`; for long thinking requests, also see `KIMI_CODE_LLM_HEADERS_TIMEOUT_MS`.
-:::
-
 ## `thinking`
 
 `thinking` sets the global default behavior for Thinking mode.

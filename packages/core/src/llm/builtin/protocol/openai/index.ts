@@ -3,6 +3,7 @@ import OpenAI from 'openai';
 import type { ResolvedEndpoint } from '#/llm/endpoint';
 import { headersToRecord, requestIdFromHeader } from '#/llm/protocol/kit/http';
 import { defineProtocol, type ToolMessageConversion } from '#/llm/protocol/protocol';
+import { LONGEST_SDK_TIMEOUT_MS } from '#/llm/transport/patient-fetch';
 
 import { getOpenAILegacyModelCapability } from './capability';
 import { createDecoder, decodeError, replay, type RawChunk, type RawResponse } from './decode';
@@ -48,6 +49,7 @@ function createClient(endpoint: ResolvedEndpoint): OpenAI {
     baseURL: endpoint.baseUrl,
     defaultHeaders: endpoint.headers,
     maxRetries: 0,
+    timeout: LONGEST_SDK_TIMEOUT_MS,
     fetch: endpoint.fetch,
   });
 }

@@ -182,6 +182,10 @@ function bypassOrigin(
   return bypass(url.hostname, port);
 }
 
+// undici sets this for the connections that it opens itself. Model requests have no time limit, so without the probes a
+// connection that is dead would keep them waiting for ever.
+const KEEP_ALIVE_PROBES_AFTER_MS = 60_000;
+
 const defaultMakeHttpAgent: ProxyAgentFactories['makeHttpAgent'] = ({ httpProxy, httpsProxy, noProxy }) => {
   const agent = new EnvHttpProxyAgent({ httpProxy, httpsProxy, noProxy });
   const bypass = makeNoProxyMatcher(noProxy);
@@ -213,6 +217,7 @@ const defaultMakeSocksAgent: ProxyAgentFactories['makeSocksAgent'] = ({ proxy, n
           destination: { host: options.hostname, port },
         });
         markProxyUsed(agent);
+        socket.setKeepAlive(true, KEEP_ALIVE_PROBES_AFTER_MS);
         if (isTls) {
           directConnect({ ...options, httpSocket: socket } as Parameters<typeof directConnect>[0], callback);
         } else {
@@ -440,6 +445,7 @@ function openProxyTransport(proxy: string, timeout: number): ProxyTransportOpene
         destination: { host: options.hostname, port: targetPort },
         timeout,
       });
+      socket.setKeepAlive(true, KEEP_ALIVE_PROBES_AFTER_MS);
       return socket;
     };
   }
