@@ -62,4 +62,5 @@ export function openAIThinkingHistoryPatterns(
 
 export const openAIModelLegality: ModelLegality = {
   sampling: ['temperature', 'topP', 'topK', 'stop', 'seed', 'presencePenalty', 'frequencyPenalty'],
+  usualOutputLimit: () => 128 * 1024,
 };

@@ -4,11 +4,13 @@ import { shake } from 'radashi';
 import { extractText, type ContentPart, type Message, type ToolDescription } from '#/llm/message';
 import type { LlmModelSpec, LlmSampling, ResponseFormat, ThinkingRequestOptions } from '#/llm/request';
 import { resolveThinkingEffort } from '#/llm/thinking';
+import { convertedOnce } from '#/llm/protocol/kit/converted-once';
 import { mediaFileIdOf, mediaUrlOf } from '#/llm/protocol/kit/media';
 import { withExtras } from '#/llm/protocol/kit/params';
 import type { NativeModule, PipelineSpec } from '#/llm/protocol/pipeline';
 import type { LlmModule, ToolMessageConversion } from '#/llm/protocol/protocol';
 import type { MediaSupport } from '#/llm/protocol/rules/media';
+import { memoizeByIdentity, memoizeRecent } from '#/utils/memo';
 
 import { sanitizeToolCallId } from '../tool-call-id';
 import type { OpenAIContentPart, OpenAIWireMessage, OpenAIWireToolCall } from './contract';
@@ -273,18 +275,13 @@ function encodeResponseFormat(format: ResponseFormat): Record<string, unknown> {
   };
 }
 
-const CHAT_COMPLETIONS_MAX_OUTPUT_TOKENS_CEILING = 128 * 1024;
-
 function usesMaxCompletionTokens(model: string): boolean {
   const normalized = model.toLowerCase();
   return /^o\d(?:$|[-.])/.test(normalized) || /^gpt-5(?:$|[-.])/.test(normalized);
 }
 
 function encodeMaxTokens(cap: number, model: LlmModelSpec): Partial<OpenAIParams> {
-  const capped = Math.max(1, Math.min(cap, CHAT_COMPLETIONS_MAX_OUTPUT_TOKENS_CEILING));
-  return usesMaxCompletionTokens(model.name)
-    ? { max_completion_tokens: capped }
-    : { max_tokens: capped };
+  return usesMaxCompletionTokens(model.name) ? { max_completion_tokens: cap } : { max_tokens: cap };
 }
 
 function defaultTool(tool: ToolDescription): Record<string, unknown> {
@@ -310,6 +307,10 @@ function encodeSampling(sampling: LlmSampling): Partial<OpenAIParams> {
   });
 }
 
+const KEPT_SYSTEM_MESSAGES = 32;
+
+const systemMessageOf = memoizeRecent(KEPT_SYSTEM_MESSAGES, (content): NativeMessage => ({ role: 'system', content }));
+
 function flatten(
   native: NativeModule<NativeMessage, NativeTool, OpenAIParams>,
   module: OpenAIModule,
@@ -317,9 +318,7 @@ function flatten(
   const params = withExtras(
     {
       model: module.model.spec.name,
-      messages: native.system
-        ? [{ role: 'system', content: native.system }, ...native.messages]
-        : native.messages,
+      messages: native.system ? [systemMessageOf(native.system), ...native.messages] : native.messages,
       tools: native.tools.length === 0 ? undefined : native.tools,
       ...native.params,
     },
@@ -359,9 +358,9 @@ export const openAIPipeline: PipelineSpec<
   responseFormat: (params, format) => ({ ...params, response_format: encodeResponseFormat(format) }),
   maxOutputTokens: encodeMaxTokens,
   sampling: encodeSampling,
-  tool: defaultTool,
-  message: (message, module) => {
-    const converted = lowerMessage(message, {
+  tool: memoizeByIdentity(defaultTool),
+  message: convertedOnce(
+    (module): OpenAILowerContext => ({
       reasoningKey: resolveOpenAIReasoningKey(
         module.content.messages,
         module.options?.reasoningKey,
@@ -370,21 +369,24 @@ export const openAIPipeline: PipelineSpec<
       preserveThinking: false,
       toolMessageConversion: module.options?.toolMessageConversion,
       passthroughKey: module.passthroughKey,
-    });
-    const [native] = converted;
-    if (
-      message.role === 'system' &&
-      message.content.length === 0 &&
-      message.tools !== undefined &&
-      message.tools.length > 0 &&
-      converted.length === 1 &&
-      native?.role === 'system' &&
-      native.content === '' &&
-      !('tools' in native)
-    ) {
-      return [];
-    }
-    return converted;
-  },
+    }),
+    (message, context) => {
+      const converted = lowerMessage(message, context);
+      const [native] = converted;
+      if (
+        message.role === 'system' &&
+        message.content.length === 0 &&
+        message.tools !== undefined &&
+        message.tools.length > 0 &&
+        converted.length === 1 &&
+        native?.role === 'system' &&
+        native.content === '' &&
+        !('tools' in native)
+      ) {
+        return [];
+      }
+      return converted;
+    },
+  ),
   flatten,
 };

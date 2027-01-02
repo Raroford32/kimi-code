@@ -114,7 +114,7 @@ Collaboration tools handle inter-Agent coordination, user interaction, and Skill
 
 Without `model`, the subagent binds the pool's only candidate; when the pool has two or more candidates, `model` is required. Without a configured pool, subagents always inherit the caller's model.
 
-Agent tasks time out after 2 hours by default. Configure the limit with `[subagent] timeout_ms` in `config.toml` or the `KIMI_SUBAGENT_TIMEOUT_MS` environment variable. A value of `0` means no timeout. Print mode started with `kimi -p` defaults to no timeout.
+Agent tasks have no time limit by default. Set one with `[subagent] timeout_ms` in `config.toml` or the `KIMI_SUBAGENT_TIMEOUT_MS` environment variable.
 
 In foreground mode, the parent Agent waits for the sub-Agent to complete before continuing. In background mode, a task ID is returned immediately and the result is automatically delivered back to the main Agent via a synthetic User message when done. If a subagent is stopped, times out, or fails before it finishes, the parent Agent still receives the text the subagent wrote during that run, marked as incomplete.
 
@@ -136,7 +136,7 @@ Without `resume_agent_ids`, the tool requires at least 2 items. With `resume_age
 
 The tool waits for all subagents to finish and returns an aggregated report with the outcome of each one. When the reports together are too long for the model's context, long ones are cut and short ones stay whole. The complete reports are then saved to a file, and the aggregated report tells the model which lines of it belong to each cut one. With several thousand subagents, even the list of outcomes can be too long. Then those that did not finish come first, and the aggregated report says how many are missing.
 
-Each subagent times out after 2 hours by default. Configure the limit with [`[swarm] timeout_ms`](../configuration/config-files.md#swarm) in `config.toml` or the `KIMI_CODE_SWARM_TIMEOUT_MS` environment variable. A value of `0` means no timeout. Print mode started with `kimi -p` defaults to no timeout. A timed-out subagent is aborted and marked as failed in the aggregated report.
+Subagents have no time limit by default. Set one with [`[swarm] timeout_ms`](../configuration/config-files.md#swarm) in `config.toml` or the `KIMI_CODE_SWARM_TIMEOUT_MS` environment variable. A timed-out subagent is aborted and marked as failed in the aggregated report.
 
 In the TUI, foreground swarms show a live `Agent swarm` progress panel above the input box. If a model response calls `AgentSwarm`, that call must be the only tool call in the response. To run multiple swarms, call one, wait for its result, then call the next, or combine the work into one swarm when a single template can cover it.
 
@@ -146,7 +146,7 @@ While swarm mode is on, `AgentSwarm` is auto-approved. Permission rules match it
 
 `AgentSwarm` starts its subagents as fast as Kimi Code can create them, which takes a few seconds for 100 subagents. When the provider caches prompts, one subagent starts first, so that the requests of the others can reuse the cached prompt prefix. The others start as soon as the first receives streaming model output, immediately if the first fails early, or after 10 seconds if the first has not finished. Nobody waits for the first one when no answer in the session has reported cached tokens, or when the prefix is still cached because another swarm with the same kind of subagents ran within the last few minutes.
 
-Many model providers answer only a certain number of requests at once, for example 30. When a provider refuses several requests in a row, Kimi Code keeps as many open as the provider still answers. The other subagents wait in line, and the next request is sent as soon as an open one ends. Subagents that have begun go first, so that the first ones finish early. From time to time Kimi Code tries whether the provider takes more.
+Many model providers answer only a certain number of requests at once, for example 30. When a provider refuses several requests in a row, Kimi Code keeps as many open as the provider still answers. The other subagents wait in line, and the next request is sent as soon as an open one ends. Subagents that have begun go first, so that the first ones finish early. From time to time Kimi Code tries whether the provider takes more. If the provider takes nothing for a while, for example because it restarts, all of them wait until it is back. [`[swarm] retry_budget_ms`](../configuration/config-files.md#swarm) limits how long.
 
 The progress of the swarm shows how many subagents wait in line, and the wait does not count toward their time limit. To let every subagent ask again by itself instead, set [`KIMI_CODE_MODEL_REQUEST_QUEUE`](../configuration/env-vars.md#environment-switches) to `off`.
 

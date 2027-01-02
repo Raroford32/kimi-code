@@ -1,6 +1,6 @@
 import { renderPrompt } from '#/_base/utils/render-prompt';
 import type { IAgentEnvironmentService } from '#/agent/environmentBinding/agentEnvironment';
-import { loadAgentsMdDetailed } from '#/agent/profile/context';
+import { loadAgentsMdDetailed, personalAgentsMdDirs } from '#/agent/profile/context';
 import { acquireEnvironmentLease } from '#/agent/permissionPolicy/policies/environment-lease';
 import { LOCAL_ENVIRONMENT_ID } from '#/environment/environment';
 import type { IHostEnvironment } from '#/os/interface/hostEnvironment';
@@ -13,6 +13,7 @@ import type { ReminderFold } from '#/features/reminder/types';
 import type { Event } from '#/_base/event';
 import { combinedDisposable, type IDisposable } from '#/_base/di/lifecycle';
 import PROJECT_INFORMATION_SECTION from '../../app/agentProfileCatalog/project-information.md?raw';
+import { mayHoldInstructions } from './instructionFolders';
 
 export const AGENTS_MD_CONTEXT_REMINDER_VARIANT = 'agents_md_context';
 
@@ -147,6 +148,9 @@ async function computeAgentsMdContext(
     const personal = local
       ? { fs, homeDir }
       : { fs: deps.localFs, homeDir: deps.localEnvironment.homeDir };
+    // Without any instructions, every step comes through here.
+    const folders = personalAgentsMdDirs(personal.homeDir, deps.bootstrap.homeDir);
+    if (state.fullHash === undefined && !(await mayHoldInstructions(fs, cwd, { fs: personal.fs, folders }))) return undefined;
     const loaded = await loadAgentsMdDetailed(
       { fs, homeDir: personal.homeDir },
       cwd,

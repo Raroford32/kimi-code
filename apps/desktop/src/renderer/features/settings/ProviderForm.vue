@@ -356,7 +356,7 @@ async function runFetchModels(): Promise<void> {
     form.models = [
       ...kept,
       ...adding.map((m) => {
-        const row = { ...emptyModelRow(), model: m.id };
+        const row = { ...emptyModelRow(), model: m.id, maxContextSize: m.contextLength === undefined ? '' : String(m.contextLength) };
         const match = findCatalogModel(catalogModels.value, m.id);
         const filled = match === undefined ? row : applyCatalogDefaults(row, match, { capabilities: true });
         return filled.maxContextSize === ''

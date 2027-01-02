@@ -1,10 +1,11 @@
-import OpenAI from 'openai';
+import type OpenAI from 'openai';
 
-import type { ResolvedEndpoint } from '#/llm/endpoint';
 import { headersToRecord, requestIdFromHeader } from '#/llm/protocol/kit/http';
+import { withJsonBody } from '#/llm/protocol/kit/json-body';
 import { defineProtocol, type ToolMessageConversion } from '#/llm/protocol/protocol';
 
 import { getOpenAILegacyModelCapability } from './capability';
+import { createOpenAIClient } from './client';
 import { createDecoder, decodeError, replay, type RawChunk, type RawResponse } from './decode';
 import type { OpenAIExtraParams } from './extra-params';
 import {
@@ -14,6 +15,7 @@ import {
   type OpenAIParams,
   type Request,
 } from './lower';
+import { readOpenAIStream } from './stream';
 
 export { KNOWN_REASONING_KEYS as OPENAI_REASONING_KEYS } from './decode';
 export type {
@@ -42,16 +44,6 @@ export interface OpenAIOptions {
   readonly toolMessageConversion?: ToolMessageConversion;
 }
 
-function createClient(endpoint: ResolvedEndpoint): OpenAI {
-  return new OpenAI({
-    apiKey: endpoint.apiKey ?? 'unused',
-    baseURL: endpoint.baseUrl,
-    defaultHeaders: endpoint.headers,
-    maxRetries: 0,
-    fetch: endpoint.fetch,
-  });
-}
-
 export const openAIProtocol = defineProtocol<
   OpenAIOptions,
   NativeMessage,
@@ -64,21 +56,18 @@ export const openAIProtocol = defineProtocol<
 >({
   ...openAIPipeline,
   capability: getOpenAILegacyModelCapability,
-  client: createClient,
+  client: createOpenAIClient,
   send: async (client: OpenAI, request, signal) => {
+    const params = { ...request.params, stream: false as const };
     const { data, response } = await client.chat.completions
-      .create({ ...request.params, stream: false }, { signal })
+      .create(params, withJsonBody(params, { signal }))
       .withResponse();
     return { body: data as unknown as RawResponse, headers: headersToRecord(response.headers) ?? {} };
   },
   sendStream: async (client: OpenAI, request, signal) => {
-    const { data, response } = await client.chat.completions
-      .create(
-        { ...request.params, stream: true, stream_options: { include_usage: true } },
-        { signal },
-      )
-      .withResponse();
-    return { body: data as unknown as AsyncIterable<RawChunk>, headers: headersToRecord(response.headers) ?? {} };
+    const params = { ...request.params, stream: true as const, stream_options: { include_usage: true } };
+    const response = await client.chat.completions.create(params, withJsonBody(params, { signal })).asResponse();
+    return { body: readOpenAIStream<RawChunk>(response), headers: headersToRecord(response.headers) ?? {} };
   },
   decoder: (module, sink) =>
     createDecoder(sink, module.passthroughKey, module.options?.reasoningKey, module.options?.onReasoningKey),

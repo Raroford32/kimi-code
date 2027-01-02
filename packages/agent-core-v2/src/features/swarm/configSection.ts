@@ -25,7 +25,8 @@ export const SwarmConfigSchema = z.object({
 
 export type SwarmConfig = z.infer<typeof SwarmConfigSchema>;
 
-export const DEFAULT_SWARM_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+// 0 means no limit: how long a subagent needs depends on its task and on how fast the model answers.
+export const DEFAULT_SWARM_TIMEOUT_MS = 0;
 
 export const SWARM_TIMEOUT_ENV = 'KIMI_CODE_SWARM_TIMEOUT_MS';
 

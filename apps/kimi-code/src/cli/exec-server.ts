@@ -23,6 +23,8 @@ export async function runExecServerCommand(listen: string): Promise<number> {
     return 2;
   }
   try {
+    const { startFileThreads } = await import('@moonshot-ai/agent-core-v2/host-process');
+    startFileThreads();
     const { runExecServer } = await import('@moonshot-ai/kimi-code-sdk/exec-server');
     return await runExecServer({ version: getVersion() });
   } catch (error) {

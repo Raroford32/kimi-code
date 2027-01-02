@@ -280,6 +280,7 @@ export async function runGenerate<TOptions, TRequest, TResponse, TChunk, TClient
     recoveries?: NonNullable<LlmRequest['policy']>['recoveries'];
     resolvers?: NonNullable<LlmRequest['policy']>['resolvers'];
     policy?: LlmPolicy;
+    attributes?: LlmRequest['attributes'];
     onEvent?: (event: LlmRunEvent) => void;
   },
 ): Promise<{ outcome: LlmOutcome; events: LlmRunEvent[] }> {
@@ -300,6 +301,7 @@ export async function runGenerate<TOptions, TRequest, TResponse, TChunk, TClient
         messages: input.module.content.messages,
         usedTokens: input.module.content.usedTokens,
       },
+      attributes: input.attributes,
       policy: input.policy ?? {
         retry: {
           maxAttemptsPerStep: input.maxAttemptsPerStep ?? 1,

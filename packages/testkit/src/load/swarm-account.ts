@@ -25,7 +25,7 @@ export interface RowAccount {
 
 export interface SwarmAccount {
   readonly members: number;
-  readonly model: { readonly seen: number; readonly reported: number; readonly reportedTwice: number; readonly repeatedSteps: number; readonly aborted: number; readonly rateLimited: number };
+  readonly model: { readonly seen: number; readonly reported: number; readonly reportedTwice: number; readonly repeatedSteps: number; readonly sentAgain: number; readonly aborted: number; readonly rateLimited: number };
   readonly result?: RowAccount;
   readonly savedResult?: RowAccount;
   readonly frames: {
@@ -98,6 +98,7 @@ export function swarmAccount({ plan, reportChars, members, result, call, tasks, 
       reported: ran.filter((member) => member.reports > 0).length,
       reportedTwice: ran.filter((member) => member.reports > 1).length,
       repeatedSteps: sum(ran, (member) => member.repeated),
+      sentAgain: sum(ran, (member) => member.sentAgain),
       aborted: sum(ran, (member) => member.aborted),
       rateLimited: sum(ran, (member) => member.rateLimited),
     },

@@ -188,7 +188,7 @@ Each entry in the `models` table defines a model alias (the name used in `defaul
 | `model` | `string` | Yes | Model identifier sent to the server when calling the API |
 | `max_context_size` | `integer` | Yes | Maximum context length in tokens; must be at least 1 |
 | `max_input_size` | `integer` | No | Declared per-request input limit; compaction, context-overflow checks, and usage ratios prefer it, completion budgeting keeps the total window |
-| `max_output_size` | `integer` | No | Per-request output token cap (maps to `max_tokens`); currently only the `anthropic` provider reads it |
+| `max_output_size` | `integer` | No | Per-request output token cap, sent as given; see [Output limit](#output-limit) |
 | `capabilities` | `array<string>` | No | Capability tags added explicitly: `thinking`, `always_thinking`, `image_in`, `video_in`, `audio_in`, `tool_use`, `dynamically_loaded_tools`; only ever added, never removed |
 | `support_efforts` | `array<string>` | No | Thinking effort levels the model accepts; unsupported values fall back to `default_effort`, out-of-list values fail; managed refreshes may rewrite it (pin via overrides) |
 | `default_effort` | `string` | No | Default thinking effort for the model; managed and open-platform refreshes may rewrite it. Pin via [model overrides](#model-overrides) |
@@ -208,6 +208,16 @@ provider = "openai"
 model = "gpt-4.1"
 max_context_size = 1047576
 ```
+
+### Output limit
+
+`max_output_size` caps how many tokens a model may write in one request, including its thinking. Without it, Kimi Code sets no cap of its own:
+
+- With `openai`, `openai_responses`, `google-genai`, and `vertexai`, the request carries no cap, so the endpoint decides.
+- The `anthropic` protocol requires a value. Kimi Code asks for everything that still fits into the context window, or for the known maximum of a Claude model.
+- With `kimi`, Kimi Code asks for the whole context window.
+
+Some endpoints answer with an error when the cap is too large for the model, or when the prompt and the cap together do not fit into the context window. Kimi Code then sends the request again with a smaller cap, or without one where the protocol allows that, and remembers it for later requests to this endpoint.
 
 ### Model overrides
 
@@ -368,10 +378,6 @@ stream = false
 
 Each field has a higher-priority environment-variable counterpart: `stream` maps to `KIMI_CODE_MODEL_STREAM`, and the rest map to `KIMI_MODEL_TEMPERATURE`, `KIMI_MODEL_TOP_P`, `KIMI_MODEL_THINKING_KEEP`, and `KIMI_MODEL_MAX_COMPLETION_TOKENS` — see [Environment variables](./env-vars.md#environment-switches).
 
-::: warning Note
-The official Anthropic SDK rejects non-streaming requests expected to run longer than 10 minutes (for example when `max_tokens` exceeds roughly `21333` or the model's non-streaming limit). When enabling `stream = false` for the Anthropic protocol, keep the output budget within the allowed range via the model's `max_output_size` or `max_completion_tokens`; for long thinking requests, also see `KIMI_CODE_LLM_HEADERS_TIMEOUT_MS`.
-:::
-
 ## `thinking`
 
 `thinking` sets the global default behavior for Thinking mode.
@@ -401,13 +407,15 @@ The official Anthropic SDK rejects non-streaming requests expected to run longer
 | --- | --- | --- | --- |
 | `max_steps_per_turn` | `integer` | — | Maximum steps per turn; unset or `0` means unlimited |
 | `max_attempts_per_step` | `integer` | `10` | Maximum total attempts for a failing step, including the initial attempt |
-| `reserved_context_size` | `integer` | — | Number of tokens reserved for model output; automatic compaction is triggered when the remaining context window falls below this value |
+| `reserved_context_size` | `integer` | `50000`, at most a quarter of the context window | Number of tokens reserved for model output; automatic compaction is triggered when the remaining context window falls below this value |
 | `compaction_trigger_ratio` | `number` | `0.85` | Context usage ratio that triggers automatic compaction; accepts values from `0.5` to `0.99` inclusive |
-| `compaction_max_attempts` | `integer` | `5` | Maximum total attempts for a failing compaction request, including the initial attempt |
+| `compaction_max_attempts` | `integer` | `10` | Maximum total attempts for a failing compaction request, including the initial attempt |
 
 `max_steps_per_turn` can be overridden by the `KIMI_LOOP_MAX_STEPS_PER_TURN` environment variable, `max_attempts_per_step` by `KIMI_LOOP_MAX_ATTEMPTS_PER_STEP`, and `compaction_trigger_ratio` by `KIMI_LOOP_COMPACTION_TRIGGER_RATIO`; all take higher priority than the config file. The former `KIMI_LOOP_MAX_RETRIES_PER_STEP` variable is deprecated but still honored (with a startup warning) when the new one is unset.
 
-Retries only apply to transient failures: connection errors, timeouts, HTTP 429 rate limits, and 5xx server errors. A 429 caused by an exhausted quota or insufficient account balance is not retried and fails immediately, since it cannot succeed until the account is recharged.
+Retries only apply to transient failures: connection errors, timeouts, HTTP 429 rate limits, and 5xx server errors. A 429 caused by an exhausted quota or insufficient account balance is not retried and fails immediately, since it cannot succeed until the account is recharged. A connection that is refused fails immediately as well, unless the same endpoint has answered before.
+
+While an endpoint takes no requests, for example because it restarts or its queue is full (HTTP 429, 502, 503, 529, or a refused connection), the requests of subagents [wait in line](../reference/tools.md#collaboration-tools) until it is back. This uses up none of their attempts. Requests of the main agent give up after about two minutes.
 
 ## `auto_review`
 
@@ -467,7 +475,7 @@ In print mode (`kimi -p "<prompt>"`), Kimi Code stays alive after the main agent
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `timeout_ms` | `integer` | `7200000` (2 hours) | Maximum wall-clock time (milliseconds) a single `Agent` subagent may run before it is settled as `timed_out`; `0` means no timeout |
+| `timeout_ms` | `integer` | `0` | Maximum wall-clock time (milliseconds) a single `Agent` subagent may run before it is settled as `timed_out`; `0` means no timeout |
 
 `timeout_ms` can be overridden by the `KIMI_SUBAGENT_TIMEOUT_MS` environment variable, which takes higher priority than `config.toml`.
 
@@ -477,11 +485,11 @@ In print mode (`kimi -p "<prompt>"`), Kimi Code stays alive after the main agent
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `timeout_ms` | `integer` | `7200000` (2 hours) | Maximum wall-clock time (milliseconds) a single `AgentSwarm` subagent may run, not counting the time its requests wait in line for the model provider; on timeout it is aborted and the aggregated report marks `Subagent timed out.`; `0` means no timeout |
+| `timeout_ms` | `integer` | `0` | Maximum wall-clock time (milliseconds) a single `AgentSwarm` subagent may run, not counting the time its requests wait in line for the model provider; on timeout it is aborted and the aggregated report marks `Subagent timed out.`; `0` means no timeout |
 | `max_subagents` | `integer` | — | Maximum number of subagents in one `AgentSwarm` call, new and resumed ones together. If unset, there is no limit. A changed value applies to sessions that you start or resume afterwards |
 | `launch_interval_ms` | `integer` | — | Fixed time (milliseconds) between two starts. If unset, subagents start as fast as Kimi Code can create them. After a provider rate limit has paused a subagent, new ones start at least 3 seconds apart until they get answers again. `0` is the same as unset |
 | `retry_max_delay_ms` | `integer` | `60000` (1 minute) | Longest wait (milliseconds) before a rate-limited subagent is tried again, unless the provider asks for a longer one; `0` means no upper limit |
-| `retry_budget_ms` | `integer` | — | How long (milliseconds) the provider may go on refusing a subagent before it fails. If unset, a subagent is tried again for as long as other subagents run or the provider refuses all of them. One that the provider keeps refusing although it answered others fails once the others have ended. `0` means that a subagent is always tried again until it succeeds |
+| `retry_budget_ms` | `integer` | — | How long (milliseconds) the provider may go on refusing a subagent before it fails. If unset, a subagent is tried again for as long as other subagents run or the provider refuses all of them. One that the provider keeps refusing although it answered others fails once the others have ended. `0` means that a subagent is always tried again until it succeeds. The limit also applies while requests wait in line because the provider takes none at all or cannot be reached, for subagents outside a swarm as well |
 | `stop_grace_ms` | `integer` | `15000` (15 seconds) | How long (milliseconds) the swarm waits for a stopped subagent to end before it goes on without it; `0` means that it waits forever. When you interrupt a swarm, it waits 1 second |
 | `max_heap_percent` | `integer` | `70` | New subagents wait while the data that Kimi Code holds in memory takes up this share (0–100) of the most its process may use. They also wait when the running subagents would take up that much once each of them has a long history, at 5 MB each. With a limit of 8 GB, this allows more than 1,000 at once; `0` turns this check off |
 | `min_available_memory_mb` | `integer` | 10% of the memory, at most `4096` | New subagents wait while less memory (MB) than this is free on the machine or under the limit of its container; `0` turns this check off |

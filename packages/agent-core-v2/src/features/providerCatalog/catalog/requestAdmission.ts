@@ -11,9 +11,12 @@ const SHORTEST_PAUSE_MS = 1_000;
 const LONGEST_PAUSE_MS = 15_000;
 /** About as long as a request asks again by itself. */
 const HOPELESS_AFTER_MS = 120_000;
+/** A gateway such as nginx or Cloudflare answers with these as long as the server behind it is away, for example while it restarts. */
+const SERVER_IS_AWAY_STATUSES = new Set([502, 521, 523, 530]);
 
 interface Attempt {
   readonly number: number;
+  readonly sentAt: number;
   /** Whether its place opens again soon after a refusal, which may have had another reason than too many requests. */
   readonly reopens: boolean;
   /** Whether it was sent to find out if the provider takes more, so that a refusal does not count against the request. */
@@ -54,6 +57,7 @@ export class RequestAdmission implements LlmAdmission {
   private readonly refused = new Set<number>();
   private atOnce = Number.POSITIVE_INFINITY;
   private refusedAllSince: number | undefined;
+  private everAnswered = false;
   private lastRefusal: LlmErrorMessage | undefined;
   private reopened = 0;
   /** The open requests beyond `atOnce`, as long as the provider may still refuse them. */
@@ -66,7 +70,11 @@ export class RequestAdmission implements LlmAdmission {
   private pauseMs = SHORTEST_PAUSE_MS;
   private wakeUp: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly onWait: (line: RequestLine) => void = () => {}) {}
+  constructor(
+    private readonly onWait: (line: RequestLine) => void = () => {},
+    /** How long a subagent waits while the provider takes nothing at all. Undefined when it waits until the provider is back. */
+    private readonly patienceOfSubagents: () => number | undefined = () => undefined,
+  ) {}
 
   admit(request: LlmRequest): LlmAdmissionTicket {
     const ticket = this.tickets++;
@@ -78,7 +86,7 @@ export class RequestAdmission implements LlmAdmission {
     return {
       enter: (signal) => {
         since ??= performance.now();
-        if (this.lastRefusal !== undefined && this.isHopeless(since)) return Promise.resolve({ type: 'pointless', refusal: this.lastRefusal });
+        if (this.lastRefusal !== undefined && this.isHopeless({ background, since })) return Promise.resolve({ type: 'pointless', refusal: this.lastRefusal });
         let endWait = (_wait: LlmAdmissionWait): void => {};
         const waiting: Waiting = {
           background,
@@ -112,6 +120,7 @@ export class RequestAdmission implements LlmAdmission {
       answered: () => {
         if (attempt === undefined || attempt.answered) return;
         attempt.answered = true;
+        this.everAnswered = true;
         this.refusedAllSince = undefined;
         this.take(attempt);
       },
@@ -171,6 +180,7 @@ export class RequestAdmission implements LlmAdmission {
     const again = !tried && this.reopened > 0;
     const attempt: Attempt = {
       number: this.attempts++,
+      sentAt: performance.now(),
       reopens: Number.isFinite(this.atOnce) && !again,
       explores: tried && performance.now() >= this.nextTriesAt,
       answered: false,
@@ -197,7 +207,7 @@ export class RequestAdmission implements LlmAdmission {
   private end(attempt: Attempt, error: LlmErrorMessage | undefined): boolean {
     this.open.delete(attempt);
     const tried = this.endTry(attempt);
-    const refused = error?.kind === 'rate_limit' || error?.kind === 'overloaded';
+    const refused = error !== undefined && this.isRefusal(error);
     if (refused) {
       this.refuse(attempt, tried);
       this.endHopelessWaits(error);
@@ -239,17 +249,38 @@ export class RequestAdmission implements LlmAdmission {
 
   private endHopelessWaits(refusal: LlmErrorMessage): void {
     this.lastRefusal = refusal;
-    if ([...this.open].some(({ answered }) => answered)) return;
+    if (this.worksOnSomething()) {
+      this.refusedAllSince = undefined;
+      return;
+    }
     this.refusedAllSince ??= performance.now();
     for (const waiting of this.line.splice(0)) {
-      if (this.isHopeless(waiting.since)) waiting.endWait({ type: 'pointless', refusal });
+      if (this.isHopeless(waiting)) waiting.endWait({ type: 'pointless', refusal });
       else this.line.push(waiting);
     }
   }
 
-  // While the provider takes nothing at all, a request must not wait for longer than it would ask again by itself.
-  private isHopeless(since: number): boolean {
-    return this.refusedAllSince !== undefined && performance.now() - Math.max(this.refusedAllSince, since) >= HOPELESS_AFTER_MS;
+  /** A full provider can be slow as well. What it has taken, it will answer, and then there is a place for the next one. */
+  private worksOnSomething(): boolean {
+    const takenIfSentUntil = performance.now() - TAKEN_AFTER_MS;
+    return [...this.open].some(({ answered, sentAt }) => answered || sentAt <= takenIfSentUntil);
+  }
+
+  // While the provider takes nothing at all, a person must not wait for longer than a request would ask again by itself.
+  // Subagents wait until the provider is back, for example after a restart, unless the user limits that. Otherwise they all fail.
+  private isHopeless({ background, since }: Pick<Waiting, 'background' | 'since'>): boolean {
+    if (this.refusedAllSince === undefined || this.worksOnSomething()) return false;
+    const usualMs = background && this.everAnswered ? Number.POSITIVE_INFINITY : HOPELESS_AFTER_MS;
+    const patienceMs = (background ? this.patienceOfSubagents() : undefined) ?? usualMs;
+    return performance.now() - Math.max(this.refusedAllSince, since) >= patienceMs;
+  }
+
+  /** Whether the provider has not even begun to work on the request, because it is full or cannot be reached. */
+  private isRefusal(error: LlmErrorMessage): boolean {
+    if (error.kind === 'rate_limit' || error.kind === 'overloaded') return true;
+    // An address where nothing has ever answered is probably wrong, so there is nothing to wait for.
+    if (error.kind === 'connection') return !error.retryable && this.everAnswered;
+    return error.kind === 'status' && error.statusCode !== undefined && SERVER_IS_AWAY_STATUSES.has(error.statusCode);
   }
 
   private reopen(): void {

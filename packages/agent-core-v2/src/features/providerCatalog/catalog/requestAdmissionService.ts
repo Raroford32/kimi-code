@@ -4,6 +4,8 @@ import { createDecorator, type ServiceIdentifier } from '#/_base/di/instantiatio
 import { ILogService } from '#/_base/log/log';
 import { parseBooleanEnv } from '#/_base/utils/env';
 import { IBootstrapService } from '#/app/bootstrap/bootstrap';
+import { IConfigService } from '#/app/config/config';
+import { resolveSwarmScheduling } from '#/features/swarm/configSection';
 
 import { RequestAdmission, type RequestLine } from './requestAdmission';
 
@@ -29,6 +31,7 @@ export class RequestAdmissionService implements IRequestAdmissionService {
   constructor(
     @IBootstrapService bootstrap: IBootstrapService,
     @ILogService private readonly log: ILogService,
+    @IConfigService private readonly config: IConfigService,
   ) {
     this.enabled = parseBooleanEnv(bootstrap.getEnv(MODEL_REQUEST_QUEUE_ENV)) !== false;
   }
@@ -37,7 +40,7 @@ export class RequestAdmissionService implements IRequestAdmissionService {
     if (!this.enabled) return undefined;
     let admission = this.admissions.get(providerName);
     if (admission === undefined) {
-      admission = new RequestAdmission(this.logWaits(providerName));
+      admission = new RequestAdmission(this.logWaits(providerName), () => resolveSwarmScheduling(this.config).retryBudgetMs || undefined);
       this.admissions.set(providerName, admission);
     }
     return admission;

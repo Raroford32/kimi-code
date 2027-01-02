@@ -1,6 +1,6 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'pathe';
+import { dirname, join } from 'pathe';
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -11,7 +11,7 @@ import { IAgentLoopService } from '#/agent/loop/loop';
 import { registerAgentsMdContextReminder } from '#/agent/agentsMdReminder/agentsMdContextReminder';
 import type { StateReminderCompute } from '#/features/reminder/types';
 import { ISessionInstructionsProvider } from '#/session/sessionInstructions/instructionsProvider';
-import { createTestAgent, hostEnvironmentServices, InMemoryWireRecordPersistence, openTestAgent, sessionService, useTestkitModel, type TestAgentContext, type TestAgentServiceOverride } from '../../harness';
+import { createTestAgent, homeDirServices, hostEnvironmentServices, InMemoryWireRecordPersistence, openTestAgent, sessionService, useTestkitModel, type TestAgentContext, type TestAgentServiceOverride } from '../../harness';
 import {
   compactForReminderTest,
   reminderTexts,
@@ -93,6 +93,30 @@ describe('agents_md_context reminder', () => {
     await runReminderTurn(ctx, model());
     await runReminderTurn(ctx, model());
     expect(reminderTexts(ctx, 'agents_md_context')).toHaveLength(0);
+  });
+
+  it.each([
+    ['the project', () => join(workDir, 'AGENTS.md')],
+    ['the folder of Kimi Code', () => join(homeDir, '.kimi-code', 'AGENTS.md')],
+    ['the folder that agents share', () => join(homeDir, '.agents', 'AGENTS.md')],
+  ])('looks for no file while there is no AGENTS.md, and finds one in %s in the step after it was written', async (_, path) => {
+    const own = join(homeDir, '.kimi-code');
+    ctx = await openTestAgent({ enableSpContextReminders: true }, { model: model(), cwd: workDir }, homeDirServices(own), hostEnvironmentServices(homeDir), instructionsOverride());
+    await bindMain();
+    await runReminderTurn(ctx, model());
+    const anHourAgo = new Date(Date.now() - 60 * 60_000);
+    await Promise.all([own, workDir].map((folder) => utimes(folder, anHourAgo, anHourAgo)));
+    await runReminderTurn(ctx, model());
+
+    const looks = (['stat', 'lstat', 'readText'] as const).map((method) => vi.spyOn(HostFileSystem.prototype, method));
+    onTestFinished(() => { for (const look of looks) look.mockRestore(); });
+    await runReminderTurn(ctx, model());
+    expect(looks.flatMap((look) => look.mock.calls).filter(([file]) => /AGENTS\.md$/i.test(file))).toEqual([]);
+
+    await mkdir(dirname(path()), { recursive: true });
+    await writeFile(path(), 'new rules', 'utf-8');
+    await runReminderTurn(ctx, model());
+    expect(reminderTexts(ctx, 'agents_md_context')).toEqual([expect.stringContaining('new rules')]);
   });
 
   it('emits only path updates on subsequent changes and never emits agents_md_change', async () => {

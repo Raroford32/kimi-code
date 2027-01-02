@@ -15,7 +15,6 @@ import { call, reply, say, type ReplyStep } from '@moonshot-ai/testkit/model';
 import { type Model } from '#/features/providerCatalog/catalog/model/catalog';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { applyPrintModeConfigDefaults } from '#/features/task/agent/printDefaults';
 import { IAgentTaskService } from '#/features/task/agent/task';
 import { ISessionTokenCountingService } from '#/features/tokenCounting/session/sessionTokenCounting';
 import { stubLoopWithHooks } from '../agent/loop/stubs';
@@ -31,6 +30,7 @@ import { IAgentLoopService } from '#/agent/loop/loop';
 import { agentContextOf, IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { IAgentUserToolService, type UserToolRegistration } from '#/agent/userTool/userTool';
 import { IAgentSwarmService } from '#/features/swarm/agent/swarm';
+import { DEFAULT_SWARM_TIMEOUT_MS } from '#/features/swarm/configSection';
 import {
   agentSwarmToolInputSchema,
   SWARM_RESUME_ONLY_WITH_MODEL_UNAVAILABLE,
@@ -42,7 +42,7 @@ import {
   type SubagentToolInput,
 } from '#/features/subagent/tools/agent/agent';
 import { IAgentReminderService } from '#/features/reminder/reminderService';
-import { DEFAULT_SUBAGENT_TIMEOUT_MS, SECONDARY_MODEL_SECTION } from '#/features/subagent/session/configSection';
+import { SECONDARY_MODEL_SECTION } from '#/features/subagent/session/configSection';
 import { Error2, ErrorCodes } from '#/errors';
 import { SUBAGENT_SCOPE_EVICT_TIMEOUT_ENV } from '#/features/subagent/session/subagentScopeCache';
 import { WATCH_ENV } from '#/human/utils/watch';
@@ -116,6 +116,7 @@ import { TOWER_WORKER_PROFILE } from '#/features/tower/tower';
 import { IProviderCatalogService } from '#/features/providerCatalog/catalog/providerCatalogService';
 
 const signal = new AbortController().signal;
+const HOUR_MS = 60 * 60_000;
 
 function agentSchemaProperties<T = unknown>(): Record<string, T> {
   return (
@@ -3120,7 +3121,7 @@ describe('Agent tool execution contract', () => {
     expect(context.get(IAgentTaskService).getTask(taskId!)).toMatchObject({
       status: 'running',
       description: 'Find cause',
-      timeoutMs: DEFAULT_SUBAGENT_TIMEOUT_MS,
+      timeoutMs: 0,
     });
     completion.resolve({ summary: 'finished later' });
   });
@@ -3653,7 +3654,9 @@ describe('Agent tool execution contract', () => {
           );
         }),
     });
-    const context = await createAgentToolContext(lifecycle);
+    const context = await createAgentToolContext(lifecycle, {
+      initialConfig: { subagent: { timeoutMs: 2 * HOUR_MS } },
+    });
 
     const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const resultPromise = executeAgentTool(context, {
@@ -3663,7 +3666,7 @@ describe('Agent tool execution contract', () => {
     await vi.waitFor(() => {
       expect(context.get(IAgentTaskService).list(false)).toHaveLength(1);
     });
-    const deadline = timeoutSpy.mock.calls.find(([, delay]) => delay === DEFAULT_SUBAGENT_TIMEOUT_MS)?.[0];
+    const deadline = timeoutSpy.mock.calls.find(([, delay]) => delay === 2 * HOUR_MS)?.[0];
     expect(deadline).toBeDefined();
     (deadline as () => void)();
     const result = await resultPromise;
@@ -3803,7 +3806,7 @@ describe('Agent tool execution contract', () => {
 
     expect(context.get(IAgentTaskService).getTask(handler.taskId)).toMatchObject({
       status: 'completed',
-      timeoutMs: DEFAULT_SUBAGENT_TIMEOUT_MS,
+      timeoutMs: 0,
       stopReason: undefined,
     });
   });
@@ -3848,25 +3851,7 @@ describe('Agent tool execution contract', () => {
     expect(context.get(IAgentTaskService).getTask(handler.taskId)?.status).toBe('completed');
   });
 
-  it('uses the configured default subagent timeout when no override exists', async () => {
-    const lifecycle = createAgentLifecycleStub({ createAgentIds: ['agent-child'] });
-    const context = await createAgentToolContext(lifecycle);
-    const handler = agentHandler(context, {
-      prompt: 'Investigate',
-      description: 'Find cause',
-      run_in_background: true,
-    });
-    await handler;
-
-    expect(context.get(IAgentTaskService).getTask(handler.taskId)).toMatchObject({
-      detached: true,
-      timeoutMs: DEFAULT_SUBAGENT_TIMEOUT_MS,
-    });
-    await expect(handler.wait()).resolves.toBeDefined();
-    expect(context.get(IAgentTaskService).getTask(handler.taskId)?.status).toBe('completed');
-  });
-
-  it('treats timeoutMs=0 as no deadline for background subagents and preserves the metadata', async () => {
+  it('runs background subagents without a deadline unless one is set', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const completion = deferred<{ readonly summary: string }>();
     const lifecycle = createAgentLifecycleStub({
@@ -3883,16 +3868,14 @@ describe('Agent tool execution contract', () => {
           void completion.promise.then(resolve, reject);
         }),
     });
-    const context = await createAgentToolContext(lifecycle, {
-      initialConfig: { subagent: { timeoutMs: 0 } },
-    });
+    const context = await createAgentToolContext(lifecycle);
     const handler = agentHandler(context, {
       prompt: 'Investigate',
       description: 'Find cause',
       run_in_background: true,
     });
     await handler;
-    await vi.advanceTimersByTimeAsync(DEFAULT_SUBAGENT_TIMEOUT_MS + 1_000);
+    await vi.advanceTimersByTimeAsync(100 * HOUR_MS);
 
     expect(context.get(IAgentTaskService).getTask(handler.taskId)).toMatchObject({
       status: 'running',
@@ -3911,7 +3894,7 @@ describe('Agent tool execution contract', () => {
     expect(handler.output().preview).toBe('background child result');
   });
 
-  it('runs foreground subagents without a deadline under print mode defaults', async () => {
+  it('runs foreground subagents without a deadline unless one is set', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const completion = deferred<{ readonly summary: string }>();
     const lifecycle = createAgentLifecycleStub({
@@ -3929,7 +3912,6 @@ describe('Agent tool execution contract', () => {
         }),
     });
     const context = await createAgentToolContext(lifecycle);
-    await applyPrintModeConfigDefaults(context.get(IConfigService));
 
     const handler = agentHandler(context, {
       prompt: 'Investigate',
@@ -3938,7 +3920,7 @@ describe('Agent tool execution contract', () => {
     await vi.waitFor(() => {
       expect(context.get(IAgentTaskService).list(false)).toHaveLength(1);
     });
-    await vi.advanceTimersByTimeAsync(DEFAULT_SUBAGENT_TIMEOUT_MS + 1_000);
+    await vi.advanceTimersByTimeAsync(100 * HOUR_MS);
     expect(context.get(IAgentTaskService).list(false)[0]).toMatchObject({
       status: 'running',
       timeoutMs: 0,
@@ -3954,50 +3936,6 @@ describe('Agent tool execution contract', () => {
     expect(handler.snapshot().fields['task']).toMatchObject({
       timeoutMs: 0,
       timedOut: undefined,
-      stopReason: undefined,
-    });
-  });
-
-  it('runs background subagents without a deadline under print mode defaults', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const completion = deferred<{ readonly summary: string }>();
-    const lifecycle = createAgentLifecycleStub({
-      createAgentIds: ['agent-child'],
-      runCompletion: (_agentId, _request, options) =>
-        new Promise((resolve, reject) => {
-          options.signal.addEventListener(
-            'abort',
-            () => {
-              reject(options.signal.reason);
-            },
-            { once: true },
-          );
-          void completion.promise.then(resolve, reject);
-        }),
-    });
-    const context = await createAgentToolContext(lifecycle);
-    await applyPrintModeConfigDefaults(context.get(IConfigService));
-
-    const handler = agentHandler(context, {
-      prompt: 'Investigate',
-      description: 'Find cause',
-      run_in_background: true,
-    });
-    await handler;
-    await vi.advanceTimersByTimeAsync(DEFAULT_SUBAGENT_TIMEOUT_MS + 1_000);
-
-    expect(context.get(IAgentTaskService).getTask(handler.taskId)).toMatchObject({
-      status: 'running',
-      detached: true,
-      timeoutMs: 0,
-    });
-
-    completion.resolve({ summary: 'print background result' });
-    await handler.wait();
-
-    expect(context.get(IAgentTaskService).getTask(handler.taskId)).toMatchObject({
-      status: 'completed',
-      timeoutMs: 0,
       stopReason: undefined,
     });
   });
@@ -4169,7 +4107,7 @@ describe('AgentSwarm tool execution contract', () => {
           swarmItem: 'src/a.ts',
           runInBackground: false,
           signal: expect.any(AbortSignal),
-          timeout: DEFAULT_SUBAGENT_TIMEOUT_MS,
+          timeout: DEFAULT_SWARM_TIMEOUT_MS,
           plan: { profileName: 'explore', model: 'mock-model', modelSource: 'inherited', thinking: 'off' },
         },
         {
@@ -4183,7 +4121,7 @@ describe('AgentSwarm tool execution contract', () => {
           swarmItem: 'src/b.ts',
           runInBackground: false,
           signal: expect.any(AbortSignal),
-          timeout: DEFAULT_SUBAGENT_TIMEOUT_MS,
+          timeout: DEFAULT_SWARM_TIMEOUT_MS,
           plan: { profileName: 'explore', model: 'mock-model', modelSource: 'inherited', thinking: 'off' },
         },
       ],
@@ -4411,7 +4349,7 @@ describe('AgentSwarm tool execution contract', () => {
           runInBackground: false,
           resumeAgentId: 'agent-old-1',
           signal: expect.any(AbortSignal),
-          timeout: DEFAULT_SUBAGENT_TIMEOUT_MS,
+          timeout: DEFAULT_SWARM_TIMEOUT_MS,
         },
         {
           kind: 'resume',
@@ -4431,7 +4369,7 @@ describe('AgentSwarm tool execution contract', () => {
           runInBackground: false,
           resumeAgentId: 'agent-old-2',
           signal: expect.any(AbortSignal),
-          timeout: DEFAULT_SUBAGENT_TIMEOUT_MS,
+          timeout: DEFAULT_SWARM_TIMEOUT_MS,
         },
         {
           kind: 'spawn',
@@ -4449,7 +4387,7 @@ describe('AgentSwarm tool execution contract', () => {
           swarmItem: 'src/new.ts',
           runInBackground: false,
           signal: expect.any(AbortSignal),
-          timeout: DEFAULT_SUBAGENT_TIMEOUT_MS,
+          timeout: DEFAULT_SWARM_TIMEOUT_MS,
           plan: { profileName: 'explore', model: 'mock-model', modelSource: 'inherited', thinking: 'off' },
         },
       ],

@@ -114,7 +114,7 @@ Plan 模式是一种受约束的工作状态，只能由用户打开（`Shift-Ta
 
 未传入 `model` 时，subagent 自动绑定池中唯一的候选；候选有 2 个及以上时必须传入 `model`。未配置模型池时，subagent 一律继承调用方模型。
 
-Agent 任务默认 2 小时超时，可通过 `config.toml` 的 `[subagent] timeout_ms` 或 `KIMI_SUBAGENT_TIMEOUT_MS` 环境变量配置。设为 `0` 表示不限制时间。使用 `kimi -p` 启动的 print 模式默认不限制时间。
+Agent 任务默认不限制时间，可通过 `config.toml` 的 `[subagent] timeout_ms` 或 `KIMI_SUBAGENT_TIMEOUT_MS` 环境变量设置上限。
 
 前台模式下，父 Agent 等待 subagent 完成再继续。后台模式立即返回任务 ID，完成时通过合成 User 消息自动回到 main agent。subagent 在完成前被停止、超时或失败时，父 Agent 仍会收到它在这次运行中已写出的文字，并标注为未完成。
 
@@ -136,7 +136,7 @@ Agent 任务默认 2 小时超时，可通过 `config.toml` 的 `[subagent] time
 
 本工具会等待全部 subagent 完成，并返回聚合报告，列出每个 subagent 的结果。如果所有报告加起来超出模型上下文能容纳的长度，较长的报告会被截断，较短的保持完整。此时完整报告会保存到文件，聚合报告会告诉模型每份被截断的报告在文件中的行号范围。subagent 达到数千个时，仅结果列表就可能过长，此时优先列出未完成的 subagent，并说明还有多少个没有列出。
 
-每个 subagent 默认 2 小时超时，可通过 `config.toml` 的 [`[swarm] timeout_ms`](../configuration/config-files.md#swarm) 或 `KIMI_CODE_SWARM_TIMEOUT_MS` 环境变量配置。设为 `0` 表示不限制时间。使用 `kimi -p` 启动的 print 模式默认不限制时间。超时的 subagent 会被中止，并在聚合报告中标记为失败。
+subagent 默认不限制时间，可通过 `config.toml` 的 [`[swarm] timeout_ms`](../configuration/config-files.md#swarm) 或 `KIMI_CODE_SWARM_TIMEOUT_MS` 环境变量设置上限。超时的 subagent 会被中止，并在聚合报告中标记为失败。
 
 在 TUI 中，前台 swarm 会在输入框上方显示实时 `Agent swarm` 进度面板。若一次模型响应调用 `AgentSwarm`，该调用必须是响应中的唯一工具调用。如需运行多个 swarm，应先调用一个并等待结果，再调用下一个；若单个模板可以覆盖这些工作，也可以合并为一个 swarm。
 
@@ -146,7 +146,7 @@ swarm mode 开启期间，`AgentSwarm` 会自动放行。权限规则只能按�
 
 `AgentSwarm` 以 Kimi Code 能达到的最快速度启动 subagent，100 个只需几秒。供应商会缓存提示词时，先启动 1 个 subagent，让其余 subagent 的请求可以复用已缓存的提示词前缀。它首次收到模型流式输出时立即启动其余 subagent；若提前失败也立即启动；若 10 秒内未收到输出也未结束，则在第 10 秒启动。如果会话中还没有任何回复报告过缓存 token，或者几分钟内刚运行过使用同类 subagent 的 swarm、前缀仍在缓存中，则无需等待第 1 个。
 
-许多模型供应商只同时处理一定数量的请求，例如 30 个。供应商连续拒绝多个请求时，Kimi Code 会保持供应商仍在处理的请求数量，其余 subagent 排队等待，一有请求结束就立即发送下一个。已经开始工作的 subagent 优先，这样第一批能较早完成。Kimi Code 还会不时尝试供应商能否接受更多请求。
+许多模型供应商只同时处理一定数量的请求，例如 30 个。供应商连续拒绝多个请求时，Kimi Code 会保持供应商仍在处理的请求数量，其余 subagent 排队等待，一有请求结束就立即发送下一个。已经开始工作的 subagent 优先，这样第一批能较早完成。Kimi Code 还会不时尝试供应商能否接受更多请求。如果供应商暂时不接受任何请求，例如正在重启，所有 subagent 会一直等到它恢复，可用 [`[swarm] retry_budget_ms`](../configuration/config-files.md#swarm) 设置等待上限。
 
 swarm 的进度会显示有多少个 subagent 在排队，排队时间不计入它们的运行时限。如需改为由每个 subagent 各自重试，将 [`KIMI_CODE_MODEL_REQUEST_QUEUE`](../configuration/env-vars.md#运行时开关) 设为 `off`。
 

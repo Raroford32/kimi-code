@@ -1,5 +1,4 @@
 /* oxlint-disable typescript-eslint/no-unsafe-declaration-merging -- Event2 class+payload-interface declaration merging is the sanctioned event-declaration idiom. */
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 import { AgentEvent2 } from '#/app/event/event2';
@@ -13,16 +12,8 @@ export interface LlmRequestToolSchema {
   readonly parameters: Record<string, unknown>;
 }
 
-export function llmToolsSnapshotPayload(tools: readonly ToolDescription[]): {
-  readonly hash: string;
-  readonly tools: readonly LlmRequestToolSchema[];
-} {
-  const entries = tools
-    .map(({ name, description, parameters }) => ({ name, description, parameters }));
-  return {
-    hash: createHash('sha256').update(JSON.stringify(entries)).digest('hex'),
-    tools: entries,
-  };
+export function requestToolSchemas(tools: readonly ToolDescription[]): readonly LlmRequestToolSchema[] {
+  return tools.map(({ name, description, parameters }) => ({ name, description, parameters }));
 }
 
 export interface LlmRequestTraceState {

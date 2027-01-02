@@ -257,6 +257,7 @@ describe('toLlmStatusErrorMessage', () => {
     [422, 'Maximum context window exceeded'],
     [400, 'context_length_exceeded'],
     [400, 'Your input exceeds the context window of this model. Please adjust your input and try again.'],
+    [400, 'input length and `max_tokens` exceed context limit: 188240 + 21333 > 200000, decrease input length or `max_tokens` and try again'],
     [422, 'Too many tokens in prompt'],
     [400, 'prompt is too long: 210000 tokens exceeds the maximum'],
     [400, 'input token count 131072 exceeds the maximum number of tokens allowed'],
@@ -290,16 +291,17 @@ describe('toLlmStatusErrorMessage', () => {
     [503, 'The server is currently overloaded with other requests'],
     [500, 'overloaded_error: Overloaded'],
     [503, 'The model is overloaded. Please try again later.'],
+    [503, 'The request queue is full.'],
+    [503, 'Loading model'],
+    [503, '<html><head><title>503 Service Unavailable</title></head></html>'],
   ])('classifies %i "%s" as overloaded', (statusCode, message) => {
     const error = classifyStatus(statusCode, message);
     expect(error).toMatchObject({ kind: 'overloaded', statusCode });
   });
 
   it.each([
-    [503, 'Service Unavailable'],
     [502, 'Bad Gateway'],
     [500, 'Internal Server Error'],
-    [503, '<html><head><title>503 Service Unavailable</title></head></html>'],
   ])('does not classify bare %i "%s" as overloaded', (statusCode, message) => {
     const error = classifyStatus(statusCode, message);
     expect(error).toMatchObject({ statusCode });

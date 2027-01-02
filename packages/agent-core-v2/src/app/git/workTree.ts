@@ -37,6 +37,10 @@ export async function findGitWorkTree(
   }
 }
 
+export async function isGitWorkTreeRoot(fs: IHostFileSystem, dir: string): Promise<boolean> {
+  return (await probeGitControlDir(fs, join(dir, '.git'), dir)) !== null;
+}
+
 export async function findNearestGitMarker(
   fs: IHostFileSystem,
   start: string,

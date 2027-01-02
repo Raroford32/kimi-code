@@ -8,7 +8,7 @@ import { WebSocketServer, type WebSocket as ServerSocket } from 'ws';
 import { until } from '#/fixtures/wait';
 import { latencySummary, percentile, type HealthSample } from '#/load/health-probe';
 import { topFunctions, type CpuProfile } from '#/load/inspector';
-import { LoadModel, type LoadModelMember } from '#/load/model';
+import { LoadModel, type LoadModelMember, type LoadModelSpec } from '#/load/model';
 import { listeningProcess, ProcessSampler } from '#/load/process-sampler';
 import { SlowLink } from '#/load/slow-link';
 import { swarmAccount, swarmRows, type SwarmEvidence } from '#/load/swarm-account';
@@ -27,7 +27,7 @@ const QUICK_MEMBER: SwarmMemberProfile = { ...STANDARD_MEMBER, toolSteps: 1, fir
 const reportFor = (index: number): string => reportOf({ round: 1, index, pass: 1 }, REPORT_CHARS);
 const rowFor = (index: number, body = reportFor(index)): string => `<subagent agent_id="agent-${index}" item="${memberItem(1, index)}" outcome="completed">${body}</subagent>`;
 const resultOf = (...rows: readonly string[]): string => ['<agent_swarm_result>', '<summary>completed: 3</summary>', ...rows, '</agent_swarm_result>'].join('\n');
-const modelMember = (index: number, change: Partial<LoadModelMember> = {}): LoadModelMember => ({ item: memberItem(1, index), pass: 1, firstRequestAt: 0, lastEventAt: 0, requests: 2, reports: 1, aborted: 0, rateLimited: 0, repeated: 0, contextBytes: 0, ...change });
+const modelMember = (index: number, change: Partial<LoadModelMember> = {}): LoadModelMember => ({ item: memberItem(1, index), pass: 1, firstRequestAt: 0, lastEventAt: 0, requests: 2, reports: 1, aborted: 0, rateLimited: 0, repeated: 0, sentAgain: 0, contextBytes: 0, ...change });
 const task = (index: number, change: Partial<TaskFrame> = {}): TaskFrame => ({ at: 0, task_id: `agent-${index}`, status: 'running', phase: 'working', swarm_index: index, ...change });
 const ended = (index: number, outcome = 'completed'): TaskFrame => task(index, { status: 'ended', phase: undefined, outcome });
 const evidence = (change: Partial<SwarmEvidence> = {}): SwarmEvidence => ({
@@ -116,15 +116,14 @@ describe('topFunctions', () => {
 });
 
 describe('LoadModel', () => {
-  const ask = async (model: LoadModel, messages: readonly object[], role?: string): Promise<{ readonly status: number; readonly text: string }> => {
-    const headers: Record<string, string> = role === undefined ? {} : { 'x-msh-client-metadata': JSON.stringify({ agent_role: role }) };
-    const response = await fetch(`${model.baseUrl}/chat/completions`, { method: 'POST', headers, body: JSON.stringify({ messages }) });
+  const ask = async (model: LoadModel, messages: readonly object[]): Promise<{ readonly status: number; readonly text: string }> => {
+    const response = await fetch(`${model.baseUrl}/chat/completions`, { method: 'POST', body: JSON.stringify({ messages }) });
     return { status: response.status, text: await response.text() };
   };
   const contentOf = (stream: string): string =>
     stream.split('\n\n').filter((line) => line.startsWith('data: {')).map((line) => (JSON.parse(line.slice(6)) as { choices: { delta: { content?: string } }[] }).choices[0]!.delta.content ?? '').join('');
-  const start = async (): Promise<LoadModel> => {
-    const model = await LoadModel.start({ member: QUICK_MEMBER });
+  const start = async (spec: Partial<LoadModelSpec> = {}): Promise<LoadModel> => {
+    const model = await LoadModel.start({ member: QUICK_MEMBER, ...spec });
     cleanups.push(() => model.close());
     return model;
   };
@@ -134,25 +133,73 @@ describe('LoadModel', () => {
   it('plays a member from its first tool call to its report, and starts the swarm the main prompt plans', async () => {
     const model = await start();
     expect((await ask(model, [{ role: 'user', content: planPrompt(PLAN) }])).text).toContain('"name":"AgentSwarm"');
-    expect((await ask(model, [task], 'swarm_member')).text).toContain('"name":"Bash"');
-    expect(contentOf((await ask(model, [task, ...step], 'swarm_member')).text)).toBe(reportFor(2));
+    expect((await ask(model, [task])).text).toContain('"name":"Bash"');
+    expect(contentOf((await ask(model, [task, ...step])).text)).toBe(reportFor(2));
     expect((await model.stats()).members).toEqual([expect.objectContaining({ item: 'r1-m2', requests: 2, reports: 1, repeated: 0 })]);
   });
 
   it('counts a request for a step the member already finished', async () => {
     const model = await start();
-    await ask(model, [task], 'swarm_member');
-    await ask(model, [task], 'swarm_member');
-    expect((await model.stats()).members[0]).toMatchObject({ requests: 2, repeated: 1 });
+    await ask(model, [task]);
+    await ask(model, [task]);
+    expect((await model.stats()).members[0]).toMatchObject({ requests: 2, repeated: 1, sentAgain: 1 });
   });
 
-  it('answers 429 only while it is told to', async () => {
+  it.each([
+    { path: '/v1/chat/completions', body: { max_tokens: 7, messages: [task] }, limit: 'max_tokens=7' },
+    { path: '/v1/responses', body: { input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: task.content }] }] }, limit: 'none' },
+    { path: '/v1/messages?beta=true', body: { max_tokens: 7, messages: [task] }, limit: 'max_tokens=7' },
+    { path: '/v1beta/models/m:streamGenerateContent?alt=sse', body: { contents: [{ role: 'user', parts: [{ text: task.content }] }], generationConfig: { maxOutputTokens: 7 } }, limit: 'maxOutputTokens=7' },
+  ])('plays a member at $path and notes the output limit it asks for', async ({ path, body, limit }) => {
+    const model = await start();
+    const response = await fetch(`${model.origin}${path}`, { method: 'POST', body: JSON.stringify(body) });
+    expect(await response.text()).toContain('"Bash"');
+    expect((await model.stats()).outputLimits).toEqual({ [`member ${limit}`]: 1 });
+  });
+
+  it('takes more requests than it works on, and begins with the next one when one is gone', async () => {
+    const model = await start({ member: { ...QUICK_MEMBER, firstTokenMs: 600_000 }, worksOnAtOnce: 1 });
+    const other = { role: 'user', content: 'Work on unit r1-m3 pass 1: inspect it.' };
+    const first = new AbortController();
+    const post = (message: object, signal?: AbortSignal) => fetch(`${model.baseUrl}/chat/completions`, { method: 'POST', body: JSON.stringify({ messages: [message] }), signal });
+    await post(task, first.signal);
+    const waiting = await post(other);
+    expect(waiting.status).toBe(200);
+    expect(await model.stats()).toMatchObject({ activeStreams: 2, working: 1 });
+    first.abort();
+    await until('the first request to be gone', async () => (await model.stats()).activeStreams === 1);
+    expect(await model.stats()).toMatchObject({ working: 1 });
+  });
+
+  it('refuses requests only while it is told to, and as it is told to', async () => {
     const model = await start();
     await model.rateLimit({ forMs: 60_000 });
-    expect((await ask(model, [task], 'swarm_member')).status).toBe(429);
+    expect((await ask(model, [task])).status).toBe(429);
+    await model.rateLimit({ forMs: 60_000, status: 503 });
+    expect((await ask(model, [task])).status).toBe(503);
     await model.rateLimit();
-    expect((await ask(model, [task], 'swarm_member')).status).toBe(200);
-    expect((await model.stats()).members[0]).toMatchObject({ rateLimited: 1 });
+    expect((await ask(model, [task])).status).toBe(200);
+    expect((await model.stats()).members[0]).toMatchObject({ rateLimited: 2, sentAgain: 0 });
+  });
+
+  it('counts the prompt and the output limit together when its window is strict', async () => {
+    const model = await start({ member: QUICK_MEMBER, strictWindow: 1000 });
+    const post = (limit?: number) => fetch(`${model.baseUrl}/chat/completions`, { method: 'POST', body: JSON.stringify({ messages: [task], max_completion_tokens: limit }) });
+    expect(await (await post(1000)).json()).toMatchObject({ error: { message: expect.stringContaining('maximum context length is 1000 tokens') } });
+    expect((await post(900)).status).toBe(200);
+    expect((await post()).status).toBe(200);
+    expect(await model.stats()).toMatchObject({ refusedLimits: 1 });
+  });
+
+  it('cannot be reached while it is away, and drops what it was working on', async () => {
+    const model = await start({ member: { ...QUICK_MEMBER, firstTokenMs: 600_000 } });
+    const dropped = expect(ask(model, [task])).rejects.toThrow();
+    await until('the request to arrive', async () => (await model.stats()).activeStreams === 1);
+    await model.outage(300);
+    await dropped;
+    await expect(ask(model, [task])).rejects.toThrow('fetch failed');
+    await until('the model to be back', () => ask(model, []).then(() => true, () => false));
+    expect((await model.stats()).members[0]).toMatchObject({ aborted: 1 });
   });
 
   it('rejects every question once its process died, so a run can still stop its server', async () => {

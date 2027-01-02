@@ -1,5 +1,5 @@
 import { estimateRequestInputTokens } from '#/llm/context-usage';
-import type { SettledAssistantMessage, ToolDescription } from '#/llm/message';
+import type { SettledAssistantMessage } from '#/llm/message';
 import { isAbortError, toLlmErrorMessage } from '#/llm/protocol/errors';
 import type { LlmRequest } from '#/llm/request';
 import type {
@@ -11,7 +11,6 @@ import type {
   LlmRunStarted,
 } from '#/llm/response';
 import { onAbort } from '#/utils/abort';
-import { sha256Hex } from '#/utils/hash';
 import { log } from '#/utils/log';
 
 import type { LlmAdmission, LlmAdmissionTicket } from './admission';
@@ -23,6 +22,7 @@ import {
   type LlmRecoveryMemory,
   type LlmRecoveryRecord,
 } from './recovery';
+import { hashOfText, hashOfTools } from './request-hash';
 import type { LlmResolver } from './resolver';
 import {
   readRetryAfterMs,
@@ -163,31 +163,10 @@ function abortedOf(
   };
 }
 
-const toolSignature = ({ name, description, parameters }: ToolDescription) => ({
-  name,
-  description,
-  parameters,
-});
-
-const KEPT_HASHES = 32;
-const keptHashes = new Map<string, string>();
-
-// An agent sends the same system prompt and tools with every request, and so do all subagents of a swarm.
-function hashOf(text: string): string {
-  const kept = keptHashes.get(text);
-  if (kept !== undefined) return kept;
-  const hash = sha256Hex(new TextEncoder().encode(text));
-  const [oldest] = keptHashes.keys();
-  if (keptHashes.size === KEPT_HASHES && oldest !== undefined) keptHashes.delete(oldest);
-  keptHashes.set(text, hash);
-  return hash;
-}
-
 export function llmStartedEvent(request: LlmRequest): LlmRunStarted {
   const { model, profile, content } = request;
-  const systemPromptHash = profile?.systemPrompt === undefined ? undefined : hashOf(profile.systemPrompt);
-  const toolsHash =
-    profile?.tools === undefined ? undefined : hashOf(JSON.stringify(profile.tools.map(toolSignature)));
+  const systemPromptHash = profile?.systemPrompt === undefined ? undefined : hashOfText(profile.systemPrompt);
+  const toolsHash = profile?.tools === undefined ? undefined : hashOfTools(profile.tools);
   return {
     type: 'llm.started',
     provider: model.spec.provider,
@@ -208,8 +187,8 @@ export function llmRequestedEvent(request: LlmRequest, attempt: number): LlmRunR
   return {
     ...summary,
     type: 'llm.requested',
-    systemPromptHash: summary.systemPromptHash ?? hashOf(''),
-    toolsHash: summary.toolsHash ?? hashOf('[]'),
+    systemPromptHash: summary.systemPromptHash ?? hashOfText(''),
+    toolsHash: summary.toolsHash ?? hashOfTools([]),
     attempt,
   };
 }

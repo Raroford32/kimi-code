@@ -1100,6 +1100,7 @@ function toFetchModelsWire(result: FetchProviderModelsResult): FetchProviderMode
       models: result.models.map((model) => ({
         id: model.id,
         ...(model.ownedBy !== undefined ? { owned_by: model.ownedBy } : {}),
+        ...(model.contextLength !== undefined ? { context_length: model.contextLength } : {}),
       })),
     };
   }

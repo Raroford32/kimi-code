@@ -2,16 +2,22 @@ import { createMediaDegradeRecovery } from '@moonshot-ai/core/llm/builtin/policy
 import { isMediaPart, type Message, type ToolMessage, type UserMessage } from '@moonshot-ai/core/llm/message';
 import type { PolicyRegistry } from '@moonshot-ai/core/llm/policy/registry';
 import type { LlmErrorMessage } from '@moonshot-ai/core/llm/response';
+import { memoizeByIdentity } from '@moonshot-ai/core/utils/memo';
 import { IAgentMediaResolverService } from '#/agent/media/mediaResolver';
 import { buildMediaPathTag, matchMediaPathTags, type MediaPathTag } from '#/agent/media/mediaRef';
 import { READ_TOOL_NAME } from '#/agent/tools/os/read/read';
 import { READ_MEDIA_FILE_TOOL_NAME } from '#/agent/tools/read-media-file/read-media-file';
 
-function mediaTagOf(message: ToolMessage): MediaPathTag | undefined {
+// Every request goes through all results of earlier steps again.
+const searchForMediaTag = memoizeByIdentity((message: ToolMessage): { readonly tag?: MediaPathTag } => {
   const text = message.content
     .flatMap((part) => (part.type === 'text' ? [part.text] : []))
     .join('\n');
-  return matchMediaPathTags(text).find((entry) => entry.kind === 'image' || entry.kind === 'video');
+  return { tag: matchMediaPathTags(text).find((entry) => entry.kind === 'image' || entry.kind === 'video') };
+});
+
+function mediaTagOf(message: ToolMessage): MediaPathTag | undefined {
+  return searchForMediaTag(message).tag;
 }
 
 function omittedReadMediaResult(toolName: string, tag: MediaPathTag): UserMessage {

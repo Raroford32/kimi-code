@@ -1,6 +1,8 @@
 import { resolveEndpoint } from '#/llm/endpoint';
 import { isAbortError, toLlmErrorMessage, toLlmSyntaxErrorMessage } from '#/llm/protocol/errors';
 import type { DecodeSink, LlmModule, ProtocolReply } from '#/llm/protocol/protocol';
+import type { StreamedMessagePart } from '#/llm/message';
+import { createPartBuffer } from '#/llm/part-buffer';
 import { passthroughKey, type LlmRequest } from '#/llm/request';
 import type {
   LlmDeltaEvent,
@@ -9,6 +11,7 @@ import type {
   LlmRemoteErrorMessage,
   LlmTiming,
 } from '#/llm/response';
+import { requestRefusalOf } from '#/llm/transport/refused-request';
 import { onAbort } from '#/utils/abort';
 import { clock } from '#/utils/clock';
 import { log } from '#/utils/log';
@@ -45,17 +48,20 @@ function remoteErrorOf(
   source?: 'stream',
 ): LlmRemoteErrorMessage {
   if (isAbortError(error)) return toLlmErrorMessage(error);
+  const refusal = requestRefusalOf(error);
+  if (refusal !== undefined) return { kind: 'provider', message: refusal.message, retryable: false };
   return request.protocol.base.decodeError(error, source);
 }
 
 interface EventSink extends DecodeSink {
   readonly failure: () => LlmGenerateFailure | undefined;
+  readonly flush: () => void;
 }
 
 interface AttemptClock {
   sent(): void;
-  partArrived(): number;
-  partConsumed(arrivedAt: number): void;
+  partArrived(): void;
+  partDelivered(startedAt: number): void;
   timing(): LlmTiming | undefined;
 }
 
@@ -91,11 +97,11 @@ function createAttemptClock(): AttemptClock {
       } else {
         serverDecodeMs += arrivedAt - lastResumeAt;
       }
-      return arrivedAt;
+      lastResumeAt = arrivedAt;
     },
-    partConsumed: (arrivedAt) => {
+    partDelivered: (startedAt) => {
       lastResumeAt = clock();
-      clientConsumeMs += lastResumeAt - arrivedAt;
+      clientConsumeMs += lastResumeAt - startedAt;
     },
     timing: () => {
       if (firstPartAt === undefined) return undefined;
@@ -119,31 +125,41 @@ function createAttemptClock(): AttemptClock {
 function createEventSink(
   control: Pick<LlmGenerateControl, 'onEvent' | 'onToolCallEnd'>,
   attemptClock: AttemptClock,
+  mergesParts: boolean,
 ): EventSink {
   const { onEvent, onToolCallEnd } = control;
   let messageId: string | undefined;
   let failure: LlmGenerateFailure | undefined;
+  const deliver = (part: StreamedMessagePart): void => {
+    const startedAt = clock();
+    const event: LlmGenerateEvent = { type: 'llm.delta.part', part };
+    log.debug({ ...event }, 'llm event');
+    onEvent?.(event);
+    attemptClock.partDelivered(startedAt);
+  };
+  const { push, flush } = mergesParts ? createPartBuffer(deliver) : { push: deliver, flush: () => undefined };
   return {
+    flush,
     onDelta: (part) => {
-      const arrivedAt = attemptClock.partArrived();
-      const event: LlmGenerateEvent = { type: 'llm.delta.part', part };
-      log.debug({ ...event }, 'llm event');
-      onEvent?.(event);
-      attemptClock.partConsumed(arrivedAt);
+      attemptClock.partArrived();
+      push(part);
     },
     onFinish: (finish) => {
+      flush();
       const event: LlmGenerateEvent = { type: 'llm.delta.finish', finish };
       log.debug({ ...event }, 'llm event');
       onEvent?.(event);
     },
     onMessageId: (id) => {
       if (id === messageId) return;
+      flush();
       messageId = id;
       const event: LlmGenerateEvent = { type: 'llm.delta.message_id', messageId: id };
       log.debug({ ...event }, 'llm event');
       onEvent?.(event);
     },
     onUsage: (usage) => {
+      flush();
       const event: LlmGenerateEvent = { type: 'llm.delta.usage', usage };
       log.debug({ ...event }, 'llm event');
       onEvent?.(event);
@@ -153,6 +169,7 @@ function createEventSink(
       log.info({ error: message }, 'llm decoder failed');
     },
     onToolCallEnd: (index) => {
+      flush();
       log.info({ index }, 'llm tool call ended');
       onToolCallEnd?.(index);
     },
@@ -209,6 +226,7 @@ export async function generate(
     return failure;
   }
   let streamStarted = false;
+  const sink = createEventSink({ onEvent, onToolCallEnd }, attemptClock, request.attributes?.background === true);
   const attempt = new AbortController();
   const abortListener = onAbort(signal, () => attempt.abort(signal.reason));
   try {
@@ -218,7 +236,6 @@ export async function generate(
       clientFactory === undefined
         ? base.client(endpoint, options)
         : clientFactory(endpoint);
-    const sink = createEventSink({ onEvent, onToolCallEnd }, attemptClock);
     attemptClock.sent();
     const chunks = stream
       ? receive(request, await base.sendStream(client, encodedRequest, attempt.signal), onEvent)
@@ -229,14 +246,17 @@ export async function generate(
       decoder.push(chunk);
       const failure = sink.failure();
       if (failure !== undefined) {
+        sink.flush();
         emitTiming();
         return failure;
       }
     }
     decoder.end();
+    sink.flush();
     emitTiming();
     return sink.failure();
   } catch (error) {
+    sink.flush();
     emitTiming();
     const failure: LlmGenerateFailure = {
       error: remoteErrorOf(request, error, streamStarted ? 'stream' : undefined),

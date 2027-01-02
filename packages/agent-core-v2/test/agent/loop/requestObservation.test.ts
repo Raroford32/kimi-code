@@ -36,11 +36,11 @@ describe('AgentLoopRequestObserver', () => {
     );
   });
 
-  function send(messages: readonly Message[], inputCacheRead: number): void {
+  function send(messages: readonly Message[], inputCacheRead: number, offered = tools): void {
     const request = {
       model: { spec: { provider: 'kimi', name: 'model' } },
       protocol: { name: 'openai' },
-      profile: { systemPrompt: 'You are a test.', tools },
+      profile: { systemPrompt: 'You are a test.', tools: offered },
       content: { messages },
       attributes: { kind: 'loop', turnId: 1, step: 1, modelAlias: 'model' },
     } as unknown as LlmRequest;
@@ -82,12 +82,14 @@ describe('AgentLoopRequestObserver', () => {
     );
   });
 
-  it('writes the tools once and long texts never as JSON to fingerprint a request', () => {
+  it('writes the tools once and long texts never as JSON to fingerprint the requests of an agent', () => {
     const messages = [toolResult(`${'long output '.repeat(100)}end of the output`)];
+    const offered = structuredClone(tools);
     const stringify = vi.spyOn(JSON, 'stringify');
     onTestFinished(() => { stringify.mockRestore(); });
 
-    send(messages, 0);
+    send(messages, 0, offered);
+    send([...messages, toolResult('ok', 1)], 0, [...offered]);
 
     const written = stringify.mock.results.map(({ value }) => String(value));
     expect({

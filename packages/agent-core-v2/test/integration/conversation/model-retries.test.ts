@@ -113,9 +113,9 @@ it('a request the provider rejects for its shape is repaired and sent at once', 
 
 it('when every attempt fails, the user gets the last error, and the next message is answered', async () => {
   await open();
-  expect(await ask('Hi', httpError(429, { message: 'Slow down.', requestId: 'req-1', traceId: 'trace-1', retryAfterSeconds: 7 }), httpError(503, { message: 'Try later.', requestId: 'req-2', traceId: 'trace-2' }))).toMatchObject({
+  expect(await ask('Hi', httpError(429, { message: 'Slow down.', requestId: 'req-1', traceId: 'trace-1', retryAfterSeconds: 7 }), httpError(500, { message: 'Try later.', requestId: 'req-2', traceId: 'trace-2' }))).toMatchObject({
     reason: 'failed', interruptReason: 'error', requestId: 'req-2', modelSteps: [{ step: 1, requestId: 'req-2' }], continuation: 'none',
-    error: { code: 'provider.api_error', name: 'APIStatusError', message: 'Try later.', details: { statusCode: 503, requestId: 'req-2', traceId: 'trace-2' }, retryable: true },
+    error: { code: 'provider.api_error', name: 'APIStatusError', message: 'Try later.', details: { statusCode: 500, requestId: 'req-2', traceId: 'trace-2' }, retryable: true },
   });
   expect(events('turn.step.retrying')).toMatchObject([{ failedAttempt: 1, nextAttempt: 2, delayMs: 7000, errorName: 'rate_limit', errorMessage: 'Slow down.', statusCode: 429 }]);
   expect(events('turn.step.interrupted')).toMatchObject([{ turnId: 0, step: 1, reason: 'error', message: 'Try later.' }]);

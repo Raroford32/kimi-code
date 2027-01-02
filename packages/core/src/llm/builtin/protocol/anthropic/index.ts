@@ -1,8 +1,11 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { omit } from 'radashi';
 
 import type { ResolvedEndpoint } from '#/llm/endpoint';
 import { headersToRecord, requestIdFromHeader } from '#/llm/protocol/kit/http';
+import { withJsonBody } from '#/llm/protocol/kit/json-body';
 import { defineProtocol } from '#/llm/protocol/protocol';
+import { LONGEST_SDK_TIMEOUT_MS } from '#/llm/transport/patient-fetch';
 
 import { getAnthropicModelCapability } from './capability';
 import { createDecoder, decodeError, replay, type RawChunk, type RawResponse } from './decode';
@@ -14,6 +17,7 @@ import {
   type NativeTool,
   type Request,
 } from './lower';
+import { readAnthropicStream } from './stream';
 
 export { CONTEXT_MANAGEMENT_BETA } from './contract';
 export type {
@@ -71,16 +75,17 @@ function createClient(endpoint: ResolvedEndpoint): Anthropic {
     baseURL: endpoint.baseUrl ?? null,
     defaultHeaders: buildDefaultHeaders(endpoint.headers),
     maxRetries: 0,
+    timeout: LONGEST_SDK_TIMEOUT_MS,
     fetch: endpoint.fetch,
   });
 }
 
-function requestOptionsOf(request: Request, signal: AbortSignal) {
+function requestOptionsOf(request: Request, signal: AbortSignal, params: Request['params'] & { readonly stream: boolean }) {
   const headers =
     !request.useBetaApi && request.betas.length > 0
       ? { 'anthropic-beta': request.betas.join(',') }
       : undefined;
-  return { signal, headers };
+  return withJsonBody(request.useBetaApi ? omit(params as Record<string, unknown>, ['betas']) : params, { signal, headers });
 }
 
 export const anthropicProtocol = defineProtocol<
@@ -98,7 +103,7 @@ export const anthropicProtocol = defineProtocol<
   client: createClient,
   send: async (client: Anthropic, request: Request, signal) => {
     const params = { ...request.params, stream: false as const };
-    const options = requestOptionsOf(request, signal);
+    const options = requestOptionsOf(request, signal, params);
     const { data, response } = request.useBetaApi
       ? await client.beta.messages.create(params, options).withResponse()
       : await client.messages.create(params, options).withResponse();
@@ -109,12 +114,12 @@ export const anthropicProtocol = defineProtocol<
   },
   sendStream: async (client: Anthropic, request: Request, signal) => {
     const params = { ...request.params, stream: true as const };
-    const options = requestOptionsOf(request, signal);
-    const { data, response } = request.useBetaApi
-      ? await client.beta.messages.create(params, options).withResponse()
-      : await client.messages.create(params, options).withResponse();
+    const options = requestOptionsOf(request, signal, params);
+    const response = request.useBetaApi
+      ? await client.beta.messages.create(params, options).asResponse()
+      : await client.messages.create(params, options).asResponse();
     return {
-      body: data as AsyncIterable<RawChunk>,
+      body: readAnthropicStream<RawChunk>(response),
       headers: headersToRecord(response.headers) ?? {},
     };
   },

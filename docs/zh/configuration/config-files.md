@@ -188,7 +188,7 @@ registry = "llm-corp-example-com"
 | `model` | `string` | 是 | 调用 API 时实际传给服务端的模型 ID |
 | `max_context_size` | `integer` | 是 | 最大上下文长度（token 数），必须 ≥ 1 |
 | `max_input_size` | `integer` | 否 | 模型声明的单次请求输入上限；压缩、溢出检查与用量比率优先使用它，补全预算仍用总窗口 |
-| `max_output_size` | `integer` | 否 | 单次请求的输出 token 上限（对应 `max_tokens`），目前仅 `anthropic` 供应商读取 |
+| `max_output_size` | `integer` | 否 | 单次请求的输出 token 上限，按给定值发送；详见[输出上限](#输出上限) |
 | `capabilities` | `array<string>` | 否 | 显式追加的能力标签：`thinking`、`always_thinking`、`image_in`、`video_in`、`audio_in`、`tool_use`、`dynamically_loaded_tools`，只能追加不能移除 |
 | `support_efforts` | `array<string>` | 否 | 模型接受的 Thinking 档位；解析时配置值不受支持会回落到模型的 `default_effort` 并同步给 UI；选列表外的值会报错，managed 刷新会改写（固定请用 overrides） |
 | `default_effort` | `string` | 否 | 模型的默认 Thinking 档位；managed/open-platform 刷新可能改写，固定请用 [模型覆盖项](#模型覆盖项) |
@@ -208,6 +208,16 @@ provider = "openai"
 model = "gpt-4.1"
 max_context_size = 1047576
 ```
+
+### 输出上限
+
+`max_output_size` 限制模型在一次请求中最多可以输出多少 token，思考内容也计算在内。未设置时，Kimi Code 不会自行设限：
+
+- 使用 `openai`、`openai_responses`、`google-genai` 和 `vertexai` 时，请求不带上限，由端点决定。
+- `anthropic` 协议必须提供该值。Kimi Code 会请求上下文窗口中剩余的全部空间，Claude 模型则使用已知的输出上限。
+- 使用 `kimi` 时，Kimi Code 会请求整个上下文窗口。
+
+如果上限超出了模型的能力，或者提示词与上限加起来超出了上下文窗口，有些端点会返回错误。这时 Kimi Code 会改用更小的上限重新发送请求，协议允许时则不带上限，并在之后发往该端点的请求中沿用。
 
 ### 模型覆盖项
 
@@ -367,10 +377,6 @@ stream = false
 
 每个字段都有优先级更高的环境变量对应项：`stream` 对应 `KIMI_CODE_MODEL_STREAM`，其余对应 `KIMI_MODEL_TEMPERATURE`、`KIMI_MODEL_TOP_P`、`KIMI_MODEL_THINKING_KEEP`、`KIMI_MODEL_MAX_COMPLETION_TOKENS`，详见[环境变量](./env-vars.md#运行时开关)。
 
-::: warning 注意
-Anthropic 官方 SDK 会拒绝预计生成时间超过 10 分钟的非流式请求（例如 `max_tokens` 超过约 `21333` 或超出模型的非流式上限）。对 Anthropic 协议开启 `stream = false` 时，请通过模型的 `max_output_size` 或 `max_completion_tokens` 将输出上限控制在允许范围内；长时间思考的超时可配合 `KIMI_CODE_LLM_HEADERS_TIMEOUT_MS` 调整。
-:::
-
 ## `thinking`
 
 `thinking` 设置 Thinking 模式的全局默认行为。
@@ -400,13 +406,15 @@ Anthropic 官方 SDK 会拒绝预计生成时间超过 10 分钟的非流式请�
 | --- | --- | --- | --- |
 | `max_steps_per_turn` | `integer` | — | 单轮最大步数；不设或设为 `0` 则无上限 |
 | `max_attempts_per_step` | `integer` | `10` | 单步失败后的最大总尝试次数（含首次尝试） |
-| `reserved_context_size` | `integer` | — | 预留给模型输出的 token 数；上下文窗口剩余量低于此值时触发自动压缩 |
+| `reserved_context_size` | `integer` | `50000`，最多为上下文窗口的四分之一 | 预留给模型输出的 token 数；上下文窗口剩余量低于此值时触发自动压缩 |
 | `compaction_trigger_ratio` | `number` | `0.85` | 触发上下文自动压缩的用量比例；接受 `0.5` 到 `0.99`（含边界）的值 |
-| `compaction_max_attempts` | `integer` | `5` | 压缩请求失败后的最大总尝试次数（含首次尝试） |
+| `compaction_max_attempts` | `integer` | `10` | 压缩请求失败后的最大总尝试次数（含首次尝试） |
 
 `max_steps_per_turn` 可被环境变量 `KIMI_LOOP_MAX_STEPS_PER_TURN` 覆盖，`max_attempts_per_step` 可被 `KIMI_LOOP_MAX_ATTEMPTS_PER_STEP` 覆盖，`compaction_trigger_ratio` 可被 `KIMI_LOOP_COMPACTION_TRIGGER_RATIO` 覆盖，优先级均高于配置文件。旧的 `KIMI_LOOP_MAX_RETRIES_PER_STEP` 已废弃，但在新变量未设置时仍生效（启动时会给出警告）。
 
-重试仅针对瞬时故障：连接错误、超时、HTTP 429 限流和 5xx 服务端错误。账户额度耗尽或余额不足导致的 429 不会重试，会立即失败：在充值之前重试不可能成功。
+重试仅针对瞬时故障：连接错误、超时、HTTP 429 限流和 5xx 服务端错误。账户额度耗尽或余额不足导致的 429 不会重试，会立即失败：在充值之前重试不可能成功。连接被拒绝时也会立即失败，除非同一端点此前已经回答过请求。
+
+当端点暂时不接受任何请求时，例如正在重启或队列已满（HTTP 429、502、503、529 或连接被拒绝），subagent 的请求会[排队等待](../reference/tools.md#协作类)，直到端点恢复，不消耗重试次数。main agent 的请求约两分钟后放弃。
 
 ## `auto_review`
 
@@ -466,7 +474,7 @@ timeout_ms = 30000
 
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `timeout_ms` | `integer` | `7200000`（2 小时） | 单个 `Agent` subagent 允许运行的最长时间（毫秒）；超时以 `timed_out` 收尾，`0` 表示无超时 |
+| `timeout_ms` | `integer` | `0` | 单个 `Agent` subagent 允许运行的最长时间（毫秒）；超时以 `timed_out` 收尾，`0` 表示无超时 |
 
 `timeout_ms` 可被环境变量 `KIMI_SUBAGENT_TIMEOUT_MS` 覆盖，优先级高于配置文件。
 
@@ -476,11 +484,11 @@ timeout_ms = 30000
 
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `timeout_ms` | `integer` | `7200000`（2 小时） | `AgentSwarm` 单个 subagent 允许运行的最长时间（毫秒），请求排队等待模型供应商的时间不计入；超时后中止，聚合报告标记 `Subagent timed out.`；0 为无超时 |
+| `timeout_ms` | `integer` | `0` | `AgentSwarm` 单个 subagent 允许运行的最长时间（毫秒），请求排队等待模型供应商的时间不计入；超时后中止，聚合报告标记 `Subagent timed out.`；0 为无超时 |
 | `max_subagents` | `integer` | — | 一次 `AgentSwarm` 调用最多包含的 subagent 数量，新启动和恢复的合并计算。未设置时没有上限。修改后对之后新建或恢复的会话生效 |
 | `launch_interval_ms` | `integer` | — | 两次启动之间的固定间隔（毫秒）。未设置时，Kimi Code 以自身能达到的最快速度启动 subagent；有 subagent 因供应商限流而暂停后，新的 subagent 至少间隔 3 秒启动，直到重新收到回复。`0` 与未设置相同 |
 | `retry_max_delay_ms` | `integer` | `60000`（1 分钟） | 被限流的 subagent 重试前的最长等待时间（毫秒），供应商要求等待更久时以供应商为准；`0` 表示不设上限 |
-| `retry_budget_ms` | `integer` | — | subagent 持续被供应商拒绝多久（毫秒）后视为失败。未设置时，只要还有其他 subagent 在运行，或供应商拒绝了所有 subagent，就会一直重试；如果供应商响应了其他 subagent，却始终拒绝某一个，它会在其他 subagent 结束后视为失败。`0` 表示始终重试到成功 |
+| `retry_budget_ms` | `integer` | — | subagent 持续被供应商拒绝多久（毫秒）后视为失败。未设置时，只要还有其他 subagent 在运行，或供应商拒绝了所有 subagent，就会一直重试；如果供应商响应了其他 subagent，却始终拒绝某一个，它会在其他 subagent 结束后视为失败。`0` 表示始终重试到成功。供应商完全不接受请求或无法连接、请求因此排队等待时，这个上限同样有效，对 swarm 之外的 subagent 也是如此 |
 | `stop_grace_ms` | `integer` | `15000`（15 秒） | subagent 被停止后，swarm 等待它结束的时间（毫秒），超过后不再等它，继续运行；`0` 表示一直等待。手动中断 swarm 时固定等待 1 秒 |
 | `max_heap_percent` | `integer` | `70` | Kimi Code 在内存中保存的数据达到其进程可用上限的这一百分比（0–100）时，新的 subagent 先等待。如果运行中的 subagent 在历史变长后（按每个 5 MB 计算）会占用这么多内存，新的 subagent 也会等待；上限为 8 GB 时，可以同时运行 1000 多个。`0` 表示关闭此项检查 |
 | `min_available_memory_mb` | `integer` | 内存的 10%，最多 `4096` | 本机或所在容器的空闲内存（MB）低于此值时，新的 subagent 先等待；`0` 表示关闭此项检查 |

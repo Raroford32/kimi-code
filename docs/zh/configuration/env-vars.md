@@ -136,7 +136,7 @@ kimi
 | `KIMI_MODEL_MAX_CONTEXT_SIZE` | 否 | 最大上下文长度（token 数） | `262144`（256K） |
 | `KIMI_MODEL_CAPABILITIES` | 否 | 逗号分隔的能力标签，与自动探测的能力取并集 | `image_in,thinking` |
 | `KIMI_MODEL_DISPLAY_NAME` | 否 | 在 `/model` 中显示的名称 | 回退到 `KIMI_MODEL_NAME` |
-| `KIMI_MODEL_MAX_OUTPUT_SIZE` | 否 | 单次输出上限（仅 `anthropic`）；设置后会覆盖内置的 Claude 上限 | 模型默认值 |
+| `KIMI_MODEL_MAX_OUTPUT_SIZE` | 否 | 单次输出上限，等同于 [`max_output_size`](./config-files.md#输出上限)；会覆盖 Claude 模型已知的输出上限 | 不自行设限 |
 | `KIMI_MODEL_REASONING_KEY` | 否 | 推理字段名覆盖（仅 `openai`） | 自动探测 |
 | `KIMI_MODEL_THINKING_EFFORT` | 否 | Thinking 强度：`low`/`medium`/`high`/`xhigh`/`max` | — |
 | `KIMI_MODEL_ADAPTIVE_THINKING` | 否 | 强制开启或关闭 adaptive thinking（仅 `anthropic`） | 按模型名推断 |
@@ -154,6 +154,7 @@ kimi
 | `KIMI_CODE_SESSION_IDLE_RECLAIM_MS` | `kimi web` 会话空闲多久（毫秒）后从内存卸载；之后访问会自动恢复（默认 `1800000`；`0` 表示不卸载） | 非负整数；非法值会立即失败 |
 | `KIMI_CODE_SERVER_MAX_HEAP_MB` | `kimi web` 服务自身数据（会话、运行中的 Agent 等）最多使用多少内存（MB）。如果服务因为 [内存用尽](../guides/web.md#服务内存用尽了怎么办) 而停止，可以调大。默认是机器内存的一半；在容器或 systemd 单元里，是其内存上限的一半。通过 `NODE_OPTIONS` 设置的上限会取代默认值，这个变量又优先于两者。`0` 表示沿用 Node.js 的默认值（最多约 4 GB）。Agent 运行的命令不受影响 | 非负整数；非法值会立即失败 |
 | `KIMI_CODE_SERVER_COMMAND_PRIORITY` | 在 Linux 和 macOS 上，`kimi web` 里 Agent 运行的命令是否给服务让路。`low`（默认）时命令仍会用满空闲的 CPU 核心，但服务优先获得 CPU；在 Linux 上内存用尽时，系统也会先结束命令，再轮到服务。`normal` 时服务和命令同等对待 | `low` 或 `normal`；非法值会立即失败 |
+| `UV_THREADPOOL_SIZE` | Kimi Code 用于文件操作和域名解析的线程数。线程较多时，大量 Agent 同时工作也不会因为磁盘慢而互相等待。默认每个 CPU 4 个，最少 `64`，最多 `1024`，Agent 运行的命令不会带上这个变量。自行设置的值也会传给这些命令 | 正整数，最大 `1024` |
 | `KIMI_CODE_BACKGROUND_KEEP_ALIVE_ON_EXIT` | 会话关闭或退出时是否保留本机上仍在运行的后台 `Bash` 命令，优先级高于 `config.toml`。默认会停止它们 | 真值：`1`/`true`/`yes`/`on`；假值：`0`/`false`/`no`/`off` |
 | `KIMI_CODE_BACKGROUND_BASH_TASK_TIMEOUT_S` | 后台 `Bash` 任务的默认超时（秒），也用于前台命令转入后台后的重新计时，优先级高于 `[task] bash_task_timeout_s`；`0` 或未设置表示无超时 | 非负整数；非法值被忽略 |
 | `KIMI_CODE_BACKGROUND_PRINT_BACKGROUND_MODE` | `kimi -p` 主轮次结束后仍有后台任务待处理时的行为，优先级高于 `[task] print_background_mode` | `exit`、`drain` 或 `steer`；非法值被忽略 |
@@ -171,7 +172,7 @@ kimi
 | `KIMI_CODE_AGENT_SWARM_MAX_SUBAGENTS` | 一次 `AgentSwarm` 调用最多包含的 subagent 数量，优先级高于 `[swarm] max_subagents`（不设置则没有上限） | 正整数；非法值被忽略并给出警告 |
 | `KIMI_CODE_SWARM_LAUNCH_INTERVAL_MS` | swarm 两次启动 subagent 之间的固定间隔（毫秒），优先级高于 `[swarm] launch_interval_ms`（不设置或设为 `0` 时，以 Kimi Code 能达到的最快速度启动） | 非负整数；非法值被忽略并给出警告 |
 | `KIMI_CODE_SWARM_RETRY_MAX_DELAY_MS` | swarm 中被限流的 subagent 重试前的最长等待时间（毫秒），优先级高于 `[swarm] retry_max_delay_ms`（默认 `60000`；`0` 表示不设上限） | 非负整数；非法值被忽略并给出警告 |
-| `KIMI_CODE_SWARM_RETRY_BUDGET_MS` | swarm 的 subagent 持续被供应商拒绝多久（毫秒）后视为失败，优先级高于 `[swarm] retry_budget_ms`（未设置时，只有供应商响应了其他 subagent 却始终拒绝的 subagent，会在其他 subagent 结束后视为失败；`0` 表示始终重试到成功） | 非负整数；非法值被忽略并给出警告 |
+| `KIMI_CODE_SWARM_RETRY_BUDGET_MS` | subagent 持续被供应商拒绝、或供应商持续无法连接多久（毫秒）后视为失败，优先级高于 `[swarm] retry_budget_ms`（未设置时，只有供应商响应了其他 subagent 却始终拒绝的 subagent，会在其他 subagent 结束后视为失败；`0` 表示始终重试到成功） | 非负整数；非法值被忽略并给出警告 |
 | `KIMI_CODE_SWARM_STOP_GRACE_MS` | swarm 等待被停止的 subagent 结束的时间（毫秒），优先级高于 `[swarm] stop_grace_ms`（默认 `15000`；`0` 表示一直等待） | 非负整数；非法值被忽略并给出警告 |
 | `KIMI_CODE_SWARM_MAX_HEAP_PERCENT` | Kimi Code 保存的数据达到其可用内存上限的百分之多少时，swarm 的新 subagent 先等待，优先级高于 `[swarm] max_heap_percent`（默认 `70`；`0` 表示关闭） | `0` 到 `100` 的整数；非法值被忽略并给出警告 |
 | `KIMI_CODE_SWARM_MIN_AVAILABLE_MEMORY_MB` | 空闲内存（MB）低于此值时，swarm 的新 subagent 先等待，优先级高于 `[swarm] min_available_memory_mb`（默认为内存的 10%，最多 `4096`；`0` 表示关闭） | 非负整数；非法值被忽略并给出警告 |
@@ -213,13 +214,13 @@ kimi
 | `KIMI_WEB_FETCH_API_KEY` | 网页抓取（`FetchURL`）服务的 API 密钥；设置后同时替换配置中的 API 密钥和 OAuth 凭据 | 非空字符串；空白值被忽略 |
 | `KIMI_CODE_EXPERIMENTAL_FLAG` | 在当前进程启用所有 Beta 功能（持久配置等价于 `config.toml` 中 `[experimental.cli]` 或 `[experimental.desktop]` 下的 `beta = true`；单项 `KIMI_CODE_EXPERIMENTAL_<NAME>` 优先级更高，不开启 `Experimental` 阶段功能，且桌面端忽略登录 Shell 配置中的 `KIMI_CODE_EXPERIMENTAL_*`） | `1`、`true`、`yes`、`on` |
 | `KIMI_SHELL_PATH` | 指定 Windows 上使用的 Bash。未设置时，CLI 和桌面端会查找 Git Bash。如果 Git Bash 缺失、启动检查失败，或 Windows 使用自定义临时目录，桌面端会使用内置 Bash。 | `bash.exe` 的绝对路径 |
-| `KIMI_MODEL_MAX_COMPLETION_TOKENS` | 单步 LLM 请求的 `max_completion_tokens` 硬上限，仅对 `kimi` 供应商生效 | 正整数；`0` 或负数禁用 clamp |
+| `KIMI_MODEL_MAX_COMPLETION_TOKENS` | 每个 LLM 请求输出 token 的硬上限，对所有供应商生效 | 正整数；设为 `0` 或负数时，在协议允许的情况下不发送上限 |
 | `KIMI_MODEL_TEMPERATURE` | 每次请求的采样温度，仅对 `kimi` 供应商生效（全局生效，不依赖 `KIMI_MODEL_NAME`） | 数字，如 `0.3` |
 | `KIMI_MODEL_TOP_P` | 每次请求的核采样 `top_p`，仅对 `kimi` 供应商生效（全局生效） | 数字，如 `0.95` |
 | `KIMI_MODEL_THINKING_EFFORT` | 在线上强制使用指定的思考强度，绕过模型声明的 `support_efforts`；仅 `kimi` 供应商生效 | 思考强度值，如 `max` |
 | `KIMI_MODEL_THINKING_KEEP` | 保留思考透传；`kimi` 以 `thinking.keep` 发送，`anthropic` 以 `clear_thinking_20251015` 编辑发送；覆盖 `[thinking] keep` | API 接受的值，如 `all`；传入关值（`false`/`0`/`no`/`off`/`none`/`null`）可禁用 |
 | `KIMI_CODE_MODEL_STREAM` | 当前活跃模型的 LLM 请求是否使用流式；设为假值时改用非流式（每次请求一次性返回完整回复），全局生效（不依赖 `KIMI_MODEL_NAME`），按字段优先于 `config.toml` 的 `[model_overrides] stream`，不写回配置文件 | 真值：`1`/`true`/`yes`/`on`；假值：`0`/`false`/`no`/`off`；空白视为未设置，非法值报错 |
-| `KIMI_CODE_LLM_HEADERS_TIMEOUT_MS` | `openai` / `openai-responses` / `anthropic` 协议的 LLM 请求等待响应头（首字节）的最长时间（毫秒），替代 HTTP 客户端默认的 300 秒响应头超时——长时间非流式 thinking 可调大；未设置保持默认；SDK 自身的总请求超时（默认 10 分钟）仍对单次尝试生效；`google-genai` 不支持（其 SDK 没有 dispatcher 配置项）；SOCKS 代理下不生效（请求仍走代理） | 正整数，不超过 2147483647；非法值会使请求失败 |
+| `KIMI_CODE_LLM_HEADERS_TIMEOUT_MS` | LLM 请求等待响应头（首字节）的最长时间（毫秒），超过后本次尝试失败并重新发送请求。未设置表示不限时，因为端点可能让请求排队很久；已断开的连接仍会在约一分钟后失败 | 正整数，不超过 2147483647；非法值会使请求失败 |
 | `KIMI_CODE_NO_AUTO_UPDATE` | 关闭常规更新检查、提示和后台安装。启动交互式会话时，CLI 仍可能联网检查最低版本要求。如果看到 `Kimi Code Upgrade Required`，可在 10 秒倒计时结束后选择 `Skip for this run` 继续使用当前版本。下次启动时可能再次提示。旧名 `KIMI_CLI_NO_AUTO_UPDATE` 仍然有效。 | 真值：`1`/`true`/`yes`/`on` |
 | `KIMI_CODE_CLIPBOARD_OSC52` | 复制时同时交给终端（OSC 52），远程连接下复制不生效时可以试试。tmux 中还需设置 `set -g set-clipboard on` | `1` 表示启用 |
 | `KIMI_CODE_TUI_ANIMATION_FPS` | 终端界面中进行中标题扫光的帧率 | `1` 到 `60` 的整数；非法值被忽略，并在启动时提示 |

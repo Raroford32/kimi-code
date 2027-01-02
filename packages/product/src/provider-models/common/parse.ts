@@ -2,7 +2,15 @@ import type { FetchedProviderModel, FetchProviderModelsResult } from './types';
 
 export const NEXT_MODELS_CANDIDATE = 'nextCandidate';
 
-function modelIdFromEntry(entry: unknown): FetchedProviderModel | null {
+const CONTEXT_LENGTH_FIELDS = ['max_model_len', 'context_length', 'context_window', 'max_context_length', 'inputTokenLimit'];
+
+function contextLengthOf(record: Record<string, unknown>): number | undefined {
+  return CONTEXT_LENGTH_FIELDS.map((field) => record[field]).find(
+    (value): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0,
+  );
+}
+
+function modelFromEntry(entry: unknown): FetchedProviderModel | null {
   if (entry === null || typeof entry !== 'object') return null;
   const record = entry as Record<string, unknown>;
   const raw = record['slug'] ?? record['id'] ?? record['name'];
@@ -11,7 +19,12 @@ function modelIdFromEntry(entry: unknown): FetchedProviderModel | null {
   const id = stripped.trim();
   if (id === '') return null;
   const ownedBy = record['owned_by'];
-  return ownedBy === undefined ? { id } : { id, ...(typeof ownedBy === 'string' ? { ownedBy } : {}) };
+  const contextLength = contextLengthOf(record);
+  return {
+    id,
+    ...(typeof ownedBy === 'string' ? { ownedBy } : {}),
+    ...(contextLength === undefined ? {} : { contextLength }),
+  };
 }
 
 export function parseModelsResponseBody(body: string): FetchedProviderModel[] | null {
@@ -32,7 +45,7 @@ export function parseModelsResponseBody(body: string): FetchedProviderModel[] | 
   const models: FetchedProviderModel[] = [];
   const seen = new Set<string>();
   for (const entry of entries) {
-    const parsed = modelIdFromEntry(entry);
+    const parsed = modelFromEntry(entry);
     if (parsed === null || seen.has(parsed.id)) continue;
     seen.add(parsed.id);
     models.push(parsed);

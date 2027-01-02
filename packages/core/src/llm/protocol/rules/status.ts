@@ -37,7 +37,7 @@ export function toLlmTransportErrorMessage(message: string): LlmRemoteErrorMessa
 
 const CONTEXT_OVERFLOW_MESSAGE_PATTERNS = [
   /context[ _-]?length/,
-  /(?:context[ _-]?window.*exceed|exceed.*context[ _-]?window)/,
+  /(?:context[ _-]?(?:window|limit).*exceed|exceed.*context[ _-]?(?:window|limit))/,
   /maximum context/,
   /exceed(?:ed|s|ing)?\s+(?:the\s+)?max(?:imum)?\s+tokens?/,
   /(?:too many tokens.*(?:prompt|input|context)|(?:prompt|input|context).*too many tokens)/,
@@ -102,9 +102,8 @@ export function isContextOverflowStatusError(statusCode: number, message: string
 }
 
 export function isProviderOverloadStatusError(statusCode: number, message: string): boolean {
-  if (statusCode === 529) return true;
-  if (statusCode !== 500 && statusCode !== 503) return false;
-  return matchesAny(message, PROVIDER_OVERLOAD_MESSAGE_PATTERNS);
+  if (statusCode === 503 || statusCode === 529) return true;
+  return statusCode === 500 && matchesAny(message, PROVIDER_OVERLOAD_MESSAGE_PATTERNS);
 }
 
 export function isRequestTooLargeStatusError(statusCode: number, message: string): boolean {
@@ -151,21 +150,8 @@ export interface LlmStatusErrorInput {
 }
 
 export function isTransientHttpStatus(statusCode: number | undefined): boolean {
-  switch (statusCode) {
-    case 408:
-    case 409:
-    case 429:
-    case 500:
-    case 502:
-    case 503:
-    case 504:
-    case 529:
-      return true;
-    case undefined:
-      return false;
-    default:
-      return false;
-  }
+  if (statusCode === undefined) return false;
+  return statusCode >= 500 || statusCode === 408 || statusCode === 409 || statusCode === 429;
 }
 
 export function toLlmStreamErrorMessage(

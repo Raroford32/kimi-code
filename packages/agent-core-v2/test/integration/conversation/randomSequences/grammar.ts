@@ -98,7 +98,6 @@ interface HeldTurn {
   readonly turn: number;
   readonly text: string;
   readonly hold: Hold;
-  readonly retriesToolCalls: boolean;
 }
 
 const CRASHING_SHAPE = 'crash';
@@ -549,7 +548,7 @@ export class InterruptedPromptCommand implements SequenceCommand {
     state.turnPrompts.push(text);
     const hold = conversation.model.hold(holdName);
     const request = (await conversation.untilHeld(hold)) ? await hold.reached() : undefined;
-    const interrupted = request === undefined ? [] : await this.interrupt(state, conversation, { turn, text, hold, retriesToolCalls: retriedCalls.length > 0 });
+    const interrupted = request === undefined ? [] : await this.interrupt(state, conversation, { turn, text, hold });
     await conversation.settle();
     await syncPlan(state, conversation);
     const problems = request === undefined ? [] : [...interrupted, ...steerMissedRetry(conversation, request.index, retriedCalls)];
@@ -566,17 +565,14 @@ export class InterruptedPromptCommand implements SequenceCommand {
     return Math.min(this.hold.step, steps.length - 1);
   }
 
-  private async interrupt(state: SequenceState, conversation: Conversation, { turn, text, hold, retriesToolCalls }: HeldTurn): Promise<readonly string[]> {
+  private async interrupt(state: SequenceState, conversation: Conversation, { turn, text, hold }: HeldTurn): Promise<readonly string[]> {
     switch (this.hold.interruption) {
       case 'steer': {
         const steer = turnText(turn, 'Also look at the error shapes.');
         state.turnPrompts.push(steer);
         conversation.ledger.act();
         conversation.sending(steer);
-        if (!retriesToolCalls) {
-          await conversation.agent.rpc.steer({ input: [{ type: 'text', text: steer }] });
-          return [];
-        }
+        // A model that has begun to write a tool call gets to finish it, so the reply must not be held any longer.
         const steered = conversation.agent.onceAny(['prompt.steered']);
         const sent = conversation.agent.rpc.steer({ input: [{ type: 'text', text: steer }] });
         await steered;

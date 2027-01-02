@@ -3467,6 +3467,7 @@ function toFetchProviderModelsResult(
       models: data.models.map((model) => ({
         id: model.id,
         ...(model.owned_by !== undefined ? { ownedBy: model.owned_by } : {}),
+        ...(model.context_length !== undefined ? { contextLength: model.context_length } : {}),
       })),
     };
   }

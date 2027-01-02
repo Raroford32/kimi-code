@@ -162,7 +162,6 @@ function isBlankChunk(chunk: unknown): boolean {
 export const googleGenAIProtocol = defineProtocol({
   ...googleGenAIPipeline,
   capability: getGoogleGenAIModelCapability,
-  usesEndpointFetch: false,
   client: createClient,
   send: async (client: GenAIClient, request: Request, signal) => {
     try {

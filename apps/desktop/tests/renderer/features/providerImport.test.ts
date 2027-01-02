@@ -256,6 +256,17 @@ describe('fetching the model list of a provider', () => {
     expect(notices()).toEqual([['success', msg('providers.fetchModels.done', { count: 2 })]]);
   });
 
+  it('takes the context window that the endpoint states, and offers a usual one otherwise', async () => {
+    fake.fetchProviderModels.mockResolvedValue({ ok: true, models: [{ id: 'new-1', contextLength: 65_536 }, { id: 'new-2' }] });
+    await fetchModels();
+
+    expect(
+      visible<HTMLInputElement>('input')
+        .filter((input) => input.placeholder === msg('providers.modelContextPlaceholder'))
+        .map((input) => input.value),
+    ).toEqual(['64000', '65536', '256000']);
+  });
+
   it('says why the list could not be fetched and leaves the models as they were', async () => {
     fake.fetchProviderModels.mockResolvedValue({ ok: false, kind: 'auth' });
     await fetchModels();

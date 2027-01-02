@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { isManagedKimiCodeBaseUrl } from '@moonshot-ai/kimi-code-account';
 
 import { ILogService, type LogContext } from '#/_base/log/log';
@@ -15,6 +14,7 @@ import { countMediaParts } from '@moonshot-ai/core/llm/builtin/policy/media-degr
 import type { Message, ToolDescription as Tool } from '@moonshot-ai/core/llm/message';
 import type { LlmRequest, ThinkingEffort } from '@moonshot-ai/core/llm/request';
 import type { LlmRecoveryRecord } from '@moonshot-ai/core/llm/policy/recovery';
+import { hashOfText, hashOfTools } from '@moonshot-ai/core/llm/policy/request-hash';
 import { llmErrorRequestId, type LlmNoticeInput, type LlmOutcome, type LlmRunEvent, type LlmTiming } from '@moonshot-ai/core/llm/response';
 import { hasStrictStructureRecovery } from '@moonshot-ai/core/llm/policy/structure';
 import {
@@ -35,7 +35,7 @@ import { IEventDispatcher } from '#/state/eventDispatcher';
 import { ISessionUsageService } from '#/features/usage/session/sessionUsage';
 import { ISessionRequestAttributionService } from '#/session/requestAttribution/requestAttribution';
 import { defineState } from '#/state/state';
-import { llmRequestTraceKey, LlmToolsSnapshot, llmToolsSnapshotPayload } from './llmRequestOps';
+import { llmRequestTraceKey, LlmToolsSnapshot, requestToolSchemas } from './llmRequestOps';
 import type { AgentLLMRequestLogFields, AgentLLMRequestSource } from '#/features/usage/agent/usage';
 import type { LoopLlmRunObservation, LoopLlmRunObserver, LoopRequestRuntime } from '@moonshot-ai/core/loop/index';
 import { requestModelOf, type RequestModel } from '#/features/providerCatalog/catalog/requester';
@@ -71,13 +71,10 @@ interface ObserverLoopContext {
 
 const CACHE_BREAK_MIN_DROP_TOKENS = 2000;
 const CACHE_BREAK_DROP_RATIO = 0.95;
-const LONG_TEXT_CHARS = 512;
 
 interface RecordedRequestSnapshot {
   readonly toolsHash: string;
   readonly systemPromptHash: string;
-  readonly messageCount: number;
-  readonly historyHash: string;
   readonly messages: readonly Message[];
 }
 
@@ -127,6 +124,8 @@ export const llmRequesterEmittedThinkingEffortWarningsKey = defineState<Set<stri
 );
 
 export class AgentLoopRequestObserver implements LoopLlmRunObserver {
+  // Beside the agent state and not in it, because a state is there to be looked at.
+  private readonly messagesOf = new WeakMap<MeasuredRequest, readonly Message[]>();
   private loopContext: () => ObserverLoopContext = () => ({
     historyRevision: 0,
     infiniteRetry: false,
@@ -200,11 +199,10 @@ export class AgentLoopRequestObserver implements LoopLlmRunObserver {
   ): void {
     const request = observation.requireContext();
     observation.setRequestId(undefined);
-    const wireMessages = attemptRequest.content.messages.map(({ attributes: _attributes, ...message }) => message);
     const attemptInput = {
       systemPrompt: attemptRequest.profile?.systemPrompt ?? request.systemPrompt,
       tools: attemptRequest.profile?.tools,
-      messages: wireMessages,
+      messages: attemptRequest.content.messages,
     };
     const mediaRecovery = latestMediaRecovery(appliedRecoveries);
     const projection = projectionNameOf(appliedRecoveries, mediaRecovery);
@@ -244,22 +242,16 @@ export class AgentLoopRequestObserver implements LoopLlmRunObserver {
       messages: attemptInput.messages,
       fields,
     };
-    const toolsSnapshot = llmToolsSnapshotPayload(logInput.tools);
-    if (!this.states.get(llmRequestTraceKey).seenToolsHashes.includes(toolsSnapshot.hash)) {
+    const hashes = { toolsHash: hashOfTools(logInput.tools), systemPromptHash: hashOfText(logInput.systemPrompt) };
+    if (!this.states.get(llmRequestTraceKey).seenToolsHashes.includes(hashes.toolsHash)) {
       void this.dispatcher.dispatch(new LlmToolsSnapshot({
         agentId: this.scopeContext.agentId,
-        hash: toolsSnapshot.hash,
-        tools: toolsSnapshot.tools,
+        hash: hashes.toolsHash,
+        tools: requestToolSchemas(logInput.tools),
       }));
     }
-    const hashes = { toolsHash: toolsSnapshot.hash, systemPromptHash: fingerprint(logInput.systemPrompt) };
     this.logRequest(request, logInput, hashes);
-    observation.recorded = {
-      ...hashes,
-      messageCount: logInput.messages.length,
-      historyHash: historyFingerprint(logInput.messages),
-      messages: logInput.messages,
-    };
+    observation.recorded = { ...hashes, messages: logInput.messages };
   }
 
   reportEvent(
@@ -345,8 +337,6 @@ export class AgentLoopRequestObserver implements LoopLlmRunObserver {
         contextRevision: request.contextRevision,
         toolsHash: recorded.toolsHash,
         systemPromptHash: recorded.systemPromptHash,
-        messageCount: recorded.messageCount,
-        historyHash: recorded.historyHash,
         inputTokens,
         startedAt: observation.startedAt,
         finishedAt: Date.now(),
@@ -357,7 +347,8 @@ export class AgentLoopRequestObserver implements LoopLlmRunObserver {
         traceId: outcome.requestId,
         usage,
       };
-      this.trackCacheBreak(measured, recorded.messages);
+      this.messagesOf.set(measured, recorded.messages);
+      this.trackCacheBreak(measured);
       this.states.set(llmRequesterLastMeasuredRequestKey, measured);
     }
     void this.usage.record(
@@ -532,7 +523,7 @@ export class AgentLoopRequestObserver implements LoopLlmRunObserver {
     this.telemetry.track2('api_error', properties);
   }
 
-  private trackCacheBreak(curr: MeasuredRequest, messages: readonly Message[]): void {
+  private trackCacheBreak(curr: MeasuredRequest): void {
     const prev = this.states.get(llmRequesterLastMeasuredRequestKey);
     if (prev === undefined || prev.contextRevision !== curr.contextRevision) return;
     if (!isCacheReported(prev.usage) || !isCacheReported(curr.usage)) return;
@@ -571,7 +562,7 @@ export class AgentLoopRequestObserver implements LoopLlmRunObserver {
       cache_read_drop_ratio: prevRead === 0 ? undefined : readDrop / prevRead,
       tools_match: prev.toolsHash === curr.toolsHash,
       system_prompt_match: prev.systemPromptHash === curr.systemPromptHash,
-      history_prefix_match: historyPrefixMatches(prev, messages),
+      history_prefix_match: isPrefixOf(this.messagesOf.get(prev), this.messagesOf.get(curr)),
       gap_ms: curr.startedAt - prev.finishedAt,
       interval_ms: curr.finishedAt - prev.finishedAt,
     };
@@ -703,35 +694,14 @@ function projectionNameOf(
   return media.action === 'degraded' ? 'media-degraded' : 'media-stripped';
 }
 
-function fingerprint(content: string): string {
-  return createHash('sha256').update(content).digest('hex');
+function isPrefixOf(earlier: readonly Message[] | undefined, later: readonly Message[] | undefined): boolean {
+  if (earlier === undefined || later === undefined || earlier.length > later.length) return false;
+  return earlier.every((message, index) => isSentAlike(message, later[index]!));
 }
 
-/**
- * Equal exactly when the messages are equal as JSON. Escaping a long text costs about three times as much as
- * hashing it, so long texts go into the hash as they are, and the JSON holds their lengths. Texts with lone
- * surrogates stay in the JSON, because UTF-8 would make those all alike.
- */
-function historyFingerprint(messages: readonly Message[]): string {
-  const hash = createHash('sha256');
-  const json = JSON.stringify(messages, (_key, value: unknown) => {
-    if (typeof value !== 'string' || value.length < LONG_TEXT_CHARS || !isWellFormed(value)) return value;
-    hash.update(value);
-    return `\u0000${String(value.length)}`;
-  });
-  return hash.update(json).digest('hex');
-}
-
-// A standard method that the configured TypeScript library does not declare yet.
-function isWellFormed(text: string): boolean {
-  return (text as string & { isWellFormed(): boolean }).isWellFormed();
-}
-
-function historyPrefixMatches(baseline: MeasuredRequest, messages: readonly Message[]): boolean {
-  return (
-    baseline.messageCount <= messages.length &&
-    historyFingerprint(messages.slice(0, baseline.messageCount)) === baseline.historyHash
-  );
+/** Whether a provider gets the same. The attributes of a message are never sent. */
+function isSentAlike(left: Message, right: Message): boolean {
+  return left === right || JSON.stringify({ ...left, attributes: undefined }) === JSON.stringify({ ...right, attributes: undefined });
 }
 
 function apiStatusCode(error: unknown): number | undefined {

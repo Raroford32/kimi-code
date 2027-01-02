@@ -18,10 +18,7 @@ import { ISessionInstructionsProvider } from '#/session/sessionInstructions/inst
 import { normalizeUserPath } from '#/tool/path-access';
 import {
   AGENTS_MD_PLAIN_NAMES,
-  agentsMdCandidatePaths,
-  dirsRootToLeaf,
   findAgentsMdInDir,
-  findProjectRoot,
   extractAgentsMdPathsFromSystemPrompt,
   loadAgentsMdDetailed,
 } from '#/agent/profile/context';
@@ -50,6 +47,7 @@ import type { ToolExecutionEvent } from '@moonshot-ai/core/tool/types';
 import { IAgentAgentsMdReminderService } from './agentsMdReminder';
 import { registerAgentsMdContextReminder } from './agentsMdContextReminder';
 import { extractBashTargetDirs } from './bashTargets';
+import { instructionFolders } from './instructionFolders';
 
 const AGENTS_MD_BASENAMES: ReadonlySet<string> = new Set<string>(AGENTS_MD_PLAIN_NAMES);
 
@@ -365,14 +363,10 @@ export class AgentAgentsMdReminderService
       const fs = lease.environment.fs!;
       const anchor = await this.nearestExistingDir(fs, dir);
       if (anchor === undefined) return [];
-      const deps = { fs };
-      const projectRoot = await findProjectRoot(deps, anchor);
-      const chain = dirsRootToLeaf(anchor, projectRoot);
       const found: string[] = [];
-      for (const chainDir of chain) {
-        const candidates = agentsMdCandidatePaths(chainDir);
-        if (candidates.every((candidate) => this.known.has(normalize(candidate)))) continue;
-        for (const path of await findAgentsMdInDir(deps, chainDir)) {
+      for (const { path: folder, files } of await instructionFolders(fs, anchor)) {
+        if (files.every((file) => this.known.has(file))) continue;
+        for (const path of await findAgentsMdInDir({ fs }, folder)) {
           found.push(normalize(path));
         }
       }

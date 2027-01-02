@@ -6,7 +6,7 @@ import type {
   StreamedMessagePart,
   ToolCall,
 } from '#/llm/message';
-import type { ThinkingEffort } from '#/llm/request';
+import type { MaxOutputTokens, ThinkingEffort } from '#/llm/request';
 import type { TokenUsage } from '#/llm/usage';
 
 export type { FinishInfo, FinishReason } from '#/llm/message';
@@ -234,7 +234,7 @@ export interface LlmRequestSummary {
   readonly thinkingKeep?: string;
   readonly temperature?: number;
   readonly topP?: number;
-  readonly maxOutputTokens?: number | 'none';
+  readonly maxOutputTokens?: MaxOutputTokens;
   readonly systemPromptHash?: string;
   readonly toolsHash?: string;
   readonly messageCount: number;
@@ -252,7 +252,7 @@ export type LlmRunRequested = {
   readonly thinkingKeep?: string;
   readonly temperature?: number;
   readonly topP?: number;
-  readonly maxOutputTokens?: number | 'none';
+  readonly maxOutputTokens?: MaxOutputTokens;
   readonly systemPromptHash: string;
   readonly toolsHash: string;
   readonly messageCount: number;

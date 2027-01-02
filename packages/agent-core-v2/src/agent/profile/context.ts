@@ -111,10 +111,6 @@ export function dotKimiAgentsMdPath(dir: string): string {
   return join(dir, '.kimi-code', 'AGENTS.md');
 }
 
-export function agentsMdCandidatePaths(dir: string): string[] {
-  return [dotKimiAgentsMdPath(dir), ...AGENTS_MD_PLAIN_NAMES.map((name) => join(dir, name))];
-}
-
 export function extractAgentsMdPathsFromSystemPrompt(systemPrompt: string): string[] {
   const paths: string[] = [];
   const seen = new Set<string>();
@@ -163,6 +159,11 @@ async function isNonEmptyFile(
   }
 }
 
+/** The folder of Kimi Code and the one that the user shares between agents. */
+export function personalAgentsMdDirs(homeDir: string, brandHome?: string): readonly [brand: string, generic: string] {
+  return [brandHome ?? join(homeDir, '.kimi-code'), join(homeDir, '.agents')];
+}
+
 export async function loadAgentsMdForRoots(
   deps: ProfileContextDeps,
   brandHome: string | undefined,
@@ -188,16 +189,10 @@ export async function loadAgentsMdForRoots(
     return true;
   };
 
-  const realHome = deps.homeDir;
-  const brandDir = brandHome ?? join(realHome, '.kimi-code');
+  const [brandDir, genericDir] = personalAgentsMdDirs(deps.homeDir, brandHome);
   await collect(personalFs, join(brandDir, 'AGENTS.md'));
-
-  const genericDirs = [join(realHome, '.agents')];
-  const genericFiles = genericDirs.flatMap((dir) =>
-    AGENTS_MD_PLAIN_NAMES.map((name) => join(dir, name)),
-  );
-  for (const file of genericFiles) {
-    if (await collect(personalFs, file)) break;
+  for (const name of AGENTS_MD_PLAIN_NAMES) {
+    if (await collect(personalFs, join(genericDir, name))) break;
   }
   const personal = {
     content: renderAgentFiles(discovered),

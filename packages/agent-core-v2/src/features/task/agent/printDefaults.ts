@@ -1,8 +1,6 @@
 import { MAX_TIMER_DELAY_MS } from '#/_base/utils/timer';
-import { ConfigTarget, type ConfigInspectValue, type IConfigService } from '#/app/config/config';
+import { ConfigTarget, type IConfigService } from '#/app/config/config';
 import { LOOP_CONTROL_SECTION } from '#/agent/loop/configSection';
-import { SWARM_SECTION } from '#/features/swarm/configSection';
-import { SUBAGENT_SECTION } from '#/features/subagent/session/configSection';
 
 import { LEGACY_BACKGROUND_SECTION, TASK_SECTION } from './configSection';
 
@@ -12,20 +10,7 @@ export const PRINT_MAX_TURNS_DEFAULT = 100_000;
 
 export const PRINT_BASH_TASK_TIMEOUT_S_DEFAULT = 0;
 
-export const PRINT_SUBAGENT_TIMEOUT_MS_DEFAULT = 0;
-
-export const PRINT_SWARM_TIMEOUT_MS_DEFAULT = 0;
-
 type SectionValue = Record<string, unknown>;
-
-function isUnset(inspected: ConfigInspectValue<SectionValue>, key: string): boolean {
-  if (inspected.userValue?.[key] !== undefined) return false;
-  if (inspected.envValue?.[key] !== undefined) return false;
-  if (inspected.memoryValue?.[key] !== undefined) return false;
-  const effective = inspected.value?.[key];
-  if (effective === undefined) return true;
-  return inspected.defaultValue?.[key] === effective;
-}
 
 async function fillSectionDefault(
   config: IConfigService,
@@ -34,10 +19,9 @@ async function fillSectionDefault(
   value: number,
   legacyUserValue?: SectionValue,
 ): Promise<void> {
-  const inspected = config.inspect<SectionValue>(domain);
-  if (!isUnset(inspected, key)) return;
-  if (legacyUserValue?.[key] !== undefined) return;
-  await config.set(domain, { ...inspected.value, [key]: value }, ConfigTarget.Memory);
+  const section = config.inspect<SectionValue>(domain).value;
+  if (section?.[key] !== undefined || legacyUserValue?.[key] !== undefined) return;
+  await config.set(domain, { ...section, [key]: value }, ConfigTarget.Memory);
 }
 
 export async function applyPrintModeConfigDefaults(config: IConfigService): Promise<void> {
@@ -49,11 +33,4 @@ export async function applyPrintModeConfigDefaults(config: IConfigService): Prom
     config.inspect<SectionValue>(LEGACY_BACKGROUND_SECTION).userValue,
   );
   await fillSectionDefault(config, LOOP_CONTROL_SECTION, 'maxStepsPerTurn', 0);
-  await fillSectionDefault(
-    config,
-    SUBAGENT_SECTION,
-    'timeoutMs',
-    PRINT_SUBAGENT_TIMEOUT_MS_DEFAULT,
-  );
-  await fillSectionDefault(config, SWARM_SECTION, 'timeoutMs', PRINT_SWARM_TIMEOUT_MS_DEFAULT);
 }
